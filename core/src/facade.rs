@@ -1040,10 +1040,10 @@ impl Core {
 }
 
 /// Types only their author edits: posts, comments and messages (other
-/// members add children), and every per-user singleton
-/// (`06-object-types.md`, "Merge strategy per type").
+/// members add children), a member's own profile, and every per-user
+/// singleton (`06-object-types.md`, "Merge strategy per type").
 fn author_owned(object_type: ObjectType) -> bool {
-    matches!(object_type, ObjectType::Post | ObjectType::Comment | ObjectType::Message) || matches!(object_type.strategy(), crate::schema::Strategy::PerUserSingleton)
+    matches!(object_type, ObjectType::Post | ObjectType::Comment | ObjectType::Message | ObjectType::MemberProfile) || matches!(object_type.strategy(), crate::schema::Strategy::PerUserSingleton)
 }
 
 
@@ -1107,6 +1107,11 @@ mod tests {
         let settlement = block_on(a.create_object(g, Some(pool), ObjectBody::Settlement(Settlement { from: ua, to: ub, amount: 500, currency: "EUR".into(), date: 0 }))).unwrap();
         assert!(matches!(block_on(a.edit_object(g, settlement, ObjectBody::Settlement(Settlement { from: ua, to: ub, amount: 600, currency: "EUR".into(), date: 0 }))), Err(CoreError::Forbidden { .. })));
         assert!(matches!(block_on(a.edit_object(g, reply, ObjectBody::Comment(Comment { text: "edited".into() }))), Err(CoreError::Forbidden { .. })), "another member's comment");
+        let me = block_on(a.create_object(g, None, ObjectBody::MemberProfile(MemberProfile { display_name: "A".into(), ..Default::default() }))).unwrap();
+        assert_eq!(me, a.member_profile_id(g, ua));
+        block_on(a.sync()).unwrap();
+        block_on(b.sync()).unwrap();
+        assert!(matches!(block_on(b.edit_object(g, me, ObjectBody::MemberProfile(MemberProfile { display_name: "B?".into(), ..Default::default() }))), Err(CoreError::Forbidden { .. })), "another member's profile");
         block_on(b.edit_object(g, reply, ObjectBody::Comment(Comment { text: "edited".into() }))).unwrap();
 
         // A singleton created again is an edit: one reaction per user per

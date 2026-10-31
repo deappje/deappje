@@ -602,11 +602,16 @@ describe("object types", () => {
     done();
   });
 
-  it.skip("F33 member profile: another member's edit is refused with forbidden", () => {
-    // The core refuses another author's edit for Post, Comment, Message and
-    // the per-user-singleton types (Reaction, Vote); MemberProfile's
-    // strategy is Rebase (06-object-types.md), so another member's edit of
-    // a member profile is still accepted and pushed.
+  it("F33 member profile: another member's edit is refused with forbidden", async () => {
+    const { a, b, g, A, done } = await pair("Profiles, owned");
+    const mine = a.core.memberProfileId(g, A);
+    const anna: MemberProfile = { display_name: "Anna", avatar: [] };
+    await a.core.createObject(g, undefined, body("MemberProfile", anna));
+    await syncAll(a, b);
+    expect(await failure(b.core.editObject(g, mine, body("MemberProfile", { ...anna, display_name: "Not Anna" })))).toMatchObject({ kind: "forbidden" });
+    await syncAll(b, a);
+    expect(fields<MemberProfile>(await a.core.readObject(g, mine))).toEqual(anna);
+    done();
   });
 
   it("F34 invite secret", async () => {
