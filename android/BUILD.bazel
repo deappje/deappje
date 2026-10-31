@@ -43,27 +43,9 @@ platform(
 # over JNA's AAR (libjnidispatch.so per ABI), and for the host tests over
 # JNA's jar. A Kotlin call that no longer matches the core's exported
 # interface fails both here, before any emulator.
-# UniFFI names an error's fields as the Rust enum does, and three variants of
-# CoreError (Api, Login, Crypto) have one called `message`, which in a Kotlin
-# Exception collides with Throwable.message and does not compile. Until the
-# core renames them, the field is `detail` on this side: the backticked
-# `message` is written nowhere else in the file. (The exception's own
-# `message` still reads "code=..., message=...".)
-# The generated file is a `tools` entry, not a source: the generator reads a
-# HOST build of the core, and a source would be rebuilt in the Android
-# configuration of :app's split, where its libdeappje_core.so collides with
-# //core:core_android's. The exec configuration keeps it the host's.
-genrule(
-    name = "bindings_kotlin",
-    outs = ["bindings/uniffi/deappje_core/deappje_core.kt"],
-    cmd = "sed 's/`message`/`detail`/g' $(location //core:bindings_kotlin) > $@",
-    target_compatible_with = APPS,
-    tools = ["//core:bindings_kotlin"],
-)
-
 kt_android_library(
     name = "bindings",
-    srcs = [":bindings_kotlin"],
+    srcs = ["//core:bindings_kotlin"],
     custom_package = "uniffi.deappje_core",
     target_compatible_with = APPS,
     deps = [
@@ -74,7 +56,7 @@ kt_android_library(
 
 kt_jvm_library(
     name = "bindings_host",
-    srcs = [":bindings_kotlin"],
+    srcs = ["//core:bindings_kotlin"],
     target_compatible_with = APPS,
     deps = [
         "@maven_host//:net_java_dev_jna_jna",
@@ -192,7 +174,7 @@ kt_jvm_library(
         name = test,
         size = "small",
         srcs = ["src/test/kotlin/com/deappje/android/%s.kt" % test],
-        data = ["//core:core_host_library"],
+        data = ["//core:core_host"],
         target_compatible_with = APPS,
         test_class = "com.deappje.android.%s" % test,
         deps = TEST_DEPS,
@@ -211,7 +193,7 @@ kt_jvm_test(
     name = "OkHttpTransportTest",
     size = "small",
     srcs = ["src/test/kotlin/com/deappje/android/OkHttpTransportTest.kt"],
-    data = ["//core:core_host_library"],
+    data = ["//core:core_host"],
     target_compatible_with = APPS,
     test_class = "com.deappje.android.OkHttpTransportTest",
     deps = TEST_DEPS + [

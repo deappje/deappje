@@ -119,12 +119,3 @@ rust_shared_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
 )
 
-# The host library for the shells' tests (docs/01-deappje/03-testing.md, "App
-# shells"): the Kotlin tests put its directory on JNA's library path and load
-# it by the crate's name. :core_host itself stays as it is; this is its name
-# for android/.
-alias(
-    name = "core_host_library",
-    actual = ":core_host",
-    visibility = ["//android:__subpackages__"],
-)

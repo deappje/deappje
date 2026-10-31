@@ -224,6 +224,7 @@ class AppViewModel(private val graph: AppGraph) : ViewModel() {
         is CoreException.NotSignedIn -> "Sign in first."
         is CoreException.NoKey -> "This device holds no key of that group yet."
         is CoreException.Invalid -> e.reason
+        is CoreException.Forbidden -> e.reason
         is CoreException.Unknown -> "That object is not on this device."
         is CoreException.Login -> "Sign-in failed: ${e.detail}"
         is CoreException.Link -> "That is not an invite link."
