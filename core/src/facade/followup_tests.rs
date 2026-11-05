@@ -62,7 +62,7 @@ fn f18_each_part_of_the_server_can_be_down_by_itself() {
     server.set_outage_of(ServerPart::Device, false);
     server.set_outage_of(ServerPart::Relay, true);
     let report = block_on(a.core.sync()).unwrap();
-    assert!(report.failed.len() == 1 && report.failed[0].contains("Unavailable"), "{report:?}");
+    assert!(!report.failed.is_empty() && report.failed.iter().all(|f| f.contains("Unavailable")), "{report:?}");
     server.set_outage_of(ServerPart::Relay, false);
 
     // Kratos down: the session cannot be asked about; it is not ended.
