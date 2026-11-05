@@ -1,4 +1,4 @@
-export type { CoreError, GroupView, Identity, ObjectBody, ObjectView, PendingRequestView, SyncReport } from "../wasm/deappje_core.js";
+export type { CoreError, GroupView, Identity, Membership, ObjectBody, ObjectView, PendingRequestView, SyncReport } from "../wasm/deappje_core.js";
 export { type Client, ClientClosed, isClientClosed, openClient } from "./client";
 export { type CoreModule, loadCore } from "./load";
 export { COOKIE_SESSION, isRemembered, setRemembered, SIGN_OUT_URL, signInUrl } from "./session";

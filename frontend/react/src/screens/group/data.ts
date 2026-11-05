@@ -1,4 +1,4 @@
-import { type Client, describeError, type GroupView, isClientClosed, type ObjectView } from "../../core";
+import { type Client, describeError, type GroupView, isClientClosed, type Membership, type ObjectView } from "../../core";
 import { type Fields, isType, type Typed, type TypeName } from "../../core/objects";
 import type { SyncState } from "../../sync";
 import { type Read, useRead, useWrite, type Write } from "../use";
@@ -16,6 +16,8 @@ export class GroupData {
   constructor(
     /** The group as the server last described it; absent when it could not be asked, or the user is not in it. */
     readonly group: GroupView | undefined,
+    /** The group's members as the server last listed them; absent when it could not be asked. */
+    readonly members: Membership[] | undefined,
     /** Why the server could not be asked, if it could not. */
     readonly unreachable: string | undefined,
     /** Every live object the device holds, oldest first. */
@@ -68,11 +70,13 @@ export class GroupData {
     return this.memberProfile(userId)?.body.fields.display_name ?? userId.slice(0, 8);
   }
 
-  /** Everyone the device knows of in the group: the members with a profile, by name. */
+  /**
+   * Whom something can be given to: the members the server listed, or, when
+   * it could not be asked, those whose profile the device holds; by name.
+   */
   get people(): { id: string; name: string }[] {
-    return this.all("MemberProfile")
-      .map((p) => ({ id: p.author, name: p.body.fields.display_name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const ids = this.members?.map((m) => m.user_id) ?? this.all("MemberProfile").map((p) => p.author);
+    return ids.map((id) => ({ id, name: this.nameOf(id) })).sort((a, b) => a.name.localeCompare(b.name));
   }
 }
 
@@ -91,14 +95,16 @@ export function useGroup(client: Client, groupId: string, sync: SyncState): { re
     async () => {
       const objects = (await client.core.listObjects(groupId)).sort(oldestFirst);
       let group: GroupView | undefined;
+      let members: Membership[] | undefined;
       let unreachable: string | undefined;
       try {
         group = (await client.core.listGroups()).find((g) => g.id === groupId);
+        if (group) members = await client.core.listMembers(groupId);
       } catch (e) {
         if (isClientClosed(e)) throw e;
         unreachable = describeError(e);
       }
-      return new GroupData(group, unreachable, objects, client.core.groupProfileId(groupId));
+      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId));
     },
     [client, groupId],
   );

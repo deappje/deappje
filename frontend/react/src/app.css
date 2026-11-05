@@ -77,6 +77,13 @@ button.emoji[aria-pressed="true"] { background: rgba(56, 189, 248, 0.25); border
 .section h3 { margin: 0.5rem 0; }
 .section a { color: var(--accent); }
 .section a.tile { color: var(--text); }
+/* Todo lists. */
+.todo { list-style: none; padding: 0; margin: 1rem 0; }
+.todo > li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem 1rem; flex-wrap: wrap; padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+.tick { display: flex; gap: 0.5rem; align-items: center; overflow-wrap: anywhere; }
+.tick.done { color: var(--muted); text-decoration: line-through; }
+select { padding: 0.4rem; border-radius: 6px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.3); color: var(--text); font: inherit; max-width: 100%; }
+input[type="date"], input[type="datetime-local"], input[type="number"] { color-scheme: dark; }
 /* A group: the sections beside the one that is open; under the title at a phone's width. */
 .panel:has(.group) { max-width: 64rem; }
 .group { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 0 2rem; }

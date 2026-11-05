@@ -200,4 +200,98 @@ describe("sections", () => {
     expect((await ofType(b, g, "Comment")).map((c) => [c.parent_id, c.author === B])).toEqual([[theirs, false]]);
     done();
   });
+
+  it("F69 lists: a todo list's items in pos order; a tick toggles; a reorder holds after a sync", async () => {
+    const { a, b, g, B, done } = await pair("Todos");
+    const list = await a.core.createObject(g, undefined, body("TodoList", { title: "Shopping" }));
+    // Written out of order: the positions order the list, not the times.
+    const bread = await a.core.createObject(g, list, body("TodoItem", { text: "bread", done: false, pos: 3 }));
+    const milk = await a.core.createObject(g, list, body("TodoItem", { text: "milk", done: false, pos: 1 }));
+    const eggs = await a.core.createObject(g, list, body("TodoItem", { text: "eggs", done: false, pos: 2 }));
+    await syncAll(a, b);
+
+    open(a, `/g/${g}/lists`);
+    fireEvent.click(await screen.findByRole("link", { name: "Shopping" }));
+    expect(window.location.pathname).toBe(`/g/${g}/lists/${list}`);
+    expect(screen.getByRole("heading", { name: "Shopping", level: 3 })).toBeDefined();
+    const shown = () => screen.getAllByRole("checkbox").map((c) => c.closest("label")!.textContent);
+    expect(shown()).toEqual(["milk", "eggs", "bread"]);
+    const item = async (by: Browser, id: string) => fields<Fields["TodoItem"]>(await by.core.readObject(g, id));
+    const order = async (by: Browser) =>
+      (await ofType(by, g, "TodoItem"))
+        .map((o) => fields<Fields["TodoItem"]>(o))
+        .sort((x, y) => x.pos - y.pos)
+        .map((f) => f.text);
+
+    // A tick toggles, here and on the other device.
+    fireEvent.click(screen.getByRole("checkbox", { name: "eggs" }));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "eggs" })).toHaveProperty("checked", true));
+    expect(screen.getByRole("checkbox", { name: "milk" })).toHaveProperty("checked", false);
+    await settled();
+    await b.core.sync();
+    expect((await item(b, eggs)).done).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "eggs" }));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "eggs" })).toHaveProperty("checked", false));
+    await settled();
+    await b.core.sync();
+    expect((await item(b, eggs)).done).toBe(false);
+    // The other device's tick arrives with a sync.
+    await b.core.editObject(g, milk, body("TodoItem", { ...(await item(b, milk)), done: true }));
+    await b.core.sync();
+    focus();
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "milk" })).toHaveProperty("checked", true));
+
+    // A reorder: one item's position, between its new neighbours; it holds after a sync, on both devices.
+    expect(screen.getByRole("button", { name: "Move milk up" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Move bread down" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "Move bread up" }));
+    await waitFor(() => expect(shown()).toEqual(["milk", "bread", "eggs"]));
+    await settled();
+    expect((await item(a, bread)).pos).toBe(1.5);
+    expect([(await item(a, milk)).pos, (await item(a, eggs)).pos]).toEqual([1, 2]);
+    await b.core.sync();
+    expect(await order(b)).toEqual(["milk", "bread", "eggs"]);
+    focus();
+    await settled();
+    expect(shown()).toEqual(["milk", "bread", "eggs"]);
+    fireEvent.click(screen.getByRole("button", { name: "Move bread up" }));
+    await waitFor(() => expect(shown()).toEqual(["bread", "milk", "eggs"]));
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Move bread down" }));
+    await waitFor(() => expect(shown()).toEqual(["milk", "bread", "eggs"]));
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Move bread down" }));
+    await waitFor(() => expect(shown()).toEqual(["milk", "eggs", "bread"]));
+    await settled();
+    await b.core.sync();
+    expect(await order(b)).toEqual(["milk", "eggs", "bread"]);
+    expect(await ofType(b, g, "TodoItem")).toHaveLength(3);
+
+    // A new item goes to the end; who does it and when it is due are the item's.
+    fireEvent.change(screen.getByRole("textbox", { name: "A new item" }), { target: { value: "butter" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(shown()).toEqual(["milk", "eggs", "bread", "butter"]));
+    await settled();
+    expect(within(screen.getByRole("combobox", { name: "Who does butter" })).getAllByRole("option").map((o) => o.textContent)).toEqual(["Nobody", "Anna", "Bob"]);
+    fireEvent.change(screen.getByRole("combobox", { name: "Who does butter" }), { target: { value: B } });
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Who does butter" })).toHaveProperty("value", B));
+    await settled();
+    fireEvent.change(screen.getByLabelText("When butter is due"), { target: { value: "2026-12-24" } });
+    await waitFor(() => expect(screen.getByLabelText("When butter is due")).toHaveProperty("value", "2026-12-24"));
+    await settled();
+    const butter = (await seenBy(b, g, "TodoItem")).map((o) => fields<Fields["TodoItem"]>(o)).find((f) => f.text === "butter");
+    expect(butter).toEqual({ text: "butter", done: false, assignee: B, due: Date.UTC(2026, 11, 24), pos: 4 });
+
+    // An item deleted is gone from the list; the list deleted takes its items along.
+    fireEvent.click(screen.getByRole("button", { name: "Delete eggs" }));
+    await waitFor(() => expect(shown()).toEqual(["milk", "bread", "butter"]));
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Delete the list" }));
+    await screen.findByText("No lists yet.");
+    expect(window.location.pathname).toBe(`/g/${g}/lists`);
+    await settled();
+    expect(await seenBy(b, g, "TodoItem")).toEqual([]);
+    expect(await ofType(b, g, "TodoList")).toEqual([]);
+    done();
+  });
 });
