@@ -9,19 +9,27 @@ import uniffi.deappje_core.PollOption
 import uniffi.deappje_core.Uuid
 import uniffi.deappje_core.Vote
 
-/** One option of a poll, with the reader's own answer on it. */
+/** One option of a poll as the core tallies it, with the reader's own answer on it. */
 data class OptionRow(
     val id: Uuid,
     /** The text, for a choice. */
     val text: String,
     /** The slot, for a dates poll. */
     val slotMs: Long?,
-    val pos: Double,
     /** What the reader answered on it, if anything. */
     val mine: AnswerKind?,
+    /** How many said yes, maybe and no; an option a voter left unanswered counts as their no. */
+    val yes: Int = 0,
+    val maybe: Int = 0,
+    val no: Int = 0,
+    /** Who said yes, and who said maybe, by name. */
+    val yesNames: List<String> = emptyList(),
+    val maybeNames: List<String> = emptyList(),
+    /** Whether the core has it in the lead; several are on a tie, none before a vote. */
+    val leading: Boolean = false,
 )
 
-/** A poll with the reader's vote. The tally is the core's and comes with it. */
+/** A poll with its tally as the core derives it (`Core.pollTally`) and the reader's vote. */
 data class PollRow(
     val id: Uuid,
     val question: String,
@@ -31,7 +39,7 @@ data class PollRow(
     val options: List<OptionRow>,
     /** Whether the reader has voted. */
     val voted: Boolean,
-    /** Whether its closing time has passed: no vote is offered any more. */
+    /** Whether its closing time has passed by this phone's clock: no answer is offered any more. */
     val closed: Boolean,
     val author: Uuid,
     val authorName: String,
@@ -40,22 +48,28 @@ data class PollRow(
     val pending: Boolean,
     /** Whether its delete is offered: on one's own, and to a viewer never. */
     val editable: Boolean = own,
+    /** How many members have voted. */
+    val voters: Int = 0,
 )
 
-/** The group's polls, newest first, options in `pos` order. */
-internal fun polls(held: Held, nowMs: Long): List<PollRow> = held.objects
-    .mapNotNull { o ->
-        (o.body as? ObjectBody.Poll)?.v1?.let { poll ->
-            val mine = held.under(o.id).firstOrNull { it.body is ObjectBody.Vote && held.own(it) }?.body as? ObjectBody.Vote
-            val answers = mine?.v1?.answers.orEmpty().associate { it.optionId to it.answer }
-            val options = poll.options
-                .map { OptionRow(it.id, it.text, it.slot, it.pos, answers[it.id]) }
-                .sortedWith(compareBy({ it.pos }, { it.id }))
-            val closed = poll.closesAt?.let { it <= nowMs } ?: false
-            PollRow(o.id, poll.question, poll.kind, poll.multi, poll.closesAt, options, mine != null, closed, o.author, held.name(o.author), held.own(o), o.authoredAtMs, o.pending, held.editable(o))
-        }
-    }
+/** The group's polls, newest first, each as the core tallies it: its options in order, the counts, who leads. */
+internal suspend fun AppModel.polls(groupId: Uuid, held: Held): List<PollRow> = held.objects
+    .filter { it.body is ObjectBody.Poll }
     .sortedByDescending { it.authoredAtMs }
+    .mapNotNull { o ->
+        val poll = (o.body as ObjectBody.Poll).v1
+        val tally = core.pollTally(groupId, o.id) ?: return@mapNotNull null
+        val options = tally.options.map {
+            OptionRow(
+                it.optionId, it.text, it.slot, it.mine, it.yes.toInt(), it.maybe.toInt(), it.no.toInt(),
+                it.yesVoters.map(held::name), it.maybeVoters.map(held::name), it.optionId in tally.leading,
+            )
+        }
+        PollRow(
+            o.id, poll.question, tally.kind, tally.multi, poll.closesAt, options, tally.voted, tally.closed,
+            o.author, held.name(o.author), held.own(o), o.authoredAtMs, o.pending, held.editable(o), tally.voters.toInt(),
+        )
+    }
 
 /** What the poll form holds: a question and either choices or dates. */
 data class PollForm(

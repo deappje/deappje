@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.deappje.android.model.GroupState
 import com.deappje.android.model.PollForm
@@ -43,8 +44,8 @@ import uniffi.deappje_core.PollKind
 
 /**
  * Polls: a choice among options, or dates. Each shows the reader's own
- * answer and takes another; what everyone answered together is the core's
- * tally and comes with it.
+ * answer and takes another, and what everyone answered together as the
+ * core tallies it: the counts, who said what, which option leads.
  */
 @Composable
 fun PollsSection(state: UiState, group: GroupState, run: Run) {
@@ -86,10 +87,27 @@ private fun PollCard(group: GroupState, poll: PollRow, run: Run) {
                         val chosen = option.mine == AnswerKind.YES
                         if (poll.multi) Checkbox(checked = chosen, onCheckedChange = { run { vote(poll.id, option.id) } }, enabled = open)
                         else RadioButton(selected = chosen, onClick = { run { vote(poll.id, option.id) } }, enabled = open)
-                        Text(option.text)
+                        Column(Modifier.weight(1f)) {
+                            Text(option.text, fontWeight = if (option.leading) FontWeight.Bold else null)
+                            if (option.yes > 0) Text(option.yesNames.joinToString(), style = MaterialTheme.typography.bodySmall)
+                        }
+                        // The count is the core's tally; the one in the lead is the one it names.
+                        Text(if (option.leading) "${option.yes}, in the lead" else "${option.yes}", style = MaterialTheme.typography.bodyMedium)
                     }
                     PollKind.DATES -> Column(Modifier.padding(top = 8.dp)) {
-                        Text(option.slotMs?.let(::time) ?: option.text, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            listOfNotNull(option.slotMs?.let(::time) ?: option.text, if (option.leading) "in the lead" else null).joinToString(" · "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (option.leading) FontWeight.Bold else null,
+                        )
+                        Text(
+                            listOfNotNull(
+                                "yes ${option.yes}" + if (option.yesNames.isEmpty()) "" else " (${option.yesNames.joinToString()})",
+                                "maybe ${option.maybe}" + if (option.maybeNames.isEmpty()) "" else " (${option.maybeNames.joinToString()})",
+                                "no ${option.no}",
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         Row {
                             listOf(AnswerKind.YES to "Yes", AnswerKind.MAYBE to "Maybe", AnswerKind.NO to "No").forEach { (answer, title) ->
                                 FilterChip(
@@ -104,7 +122,18 @@ private fun PollCard(group: GroupState, poll: PollRow, run: Run) {
                     }
                 }
             }
-            if (!poll.voted && open) Text("You have not answered yet.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                listOfNotNull(
+                    when (poll.voters) {
+                        0 -> "Nobody has answered yet."
+                        1 -> "One has answered."
+                        else -> "${poll.voters} have answered."
+                    },
+                    if (!poll.voted && open) "You have not." else null,
+                ).joinToString(" "),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
             if (poll.editable) TextButton(onClick = { run { deletePoll(poll.id) } }) { Text("Delete") }
         }
     }

@@ -12,11 +12,13 @@ import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.TIMELINE_PAGE
 import com.deappje.android.model.ExpenseForm
+import com.deappje.android.model.PollForm
 import com.deappje.android.model.addSettlement
 import com.deappje.android.model.archivePool
 import com.deappje.android.model.comment
 import com.deappje.android.model.createAlbum
 import com.deappje.android.model.deleteAlbum
+import com.deappje.android.model.createPoll
 import com.deappje.android.model.createPool
 import com.deappje.android.model.follow
 import com.deappje.android.model.openPool
@@ -28,6 +30,7 @@ import com.deappje.android.model.settleUp
 import com.deappje.android.model.showMoreTimeline
 import com.deappje.android.model.showSection
 import com.deappje.android.model.split
+import com.deappje.android.model.vote
 import com.deappje.android.newGroup
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
@@ -36,11 +39,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.deappje_core.AnswerKind
 import uniffi.deappje_core.Expense
 import uniffi.deappje_core.ExpenseKind
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Participant
 import uniffi.deappje_core.Photo
+import uniffi.deappje_core.Poll
+import uniffi.deappje_core.PollKind
+import uniffi.deappje_core.PollOption
 import uniffi.deappje_core.Post
 import uniffi.deappje_core.ReactionCount
 import uniffi.deappje_core.Split
@@ -243,5 +250,71 @@ class DerivedFeatureTest : HostCoreTest() {
         s.appA.saveExpense(pool, null, ExpenseForm("one more", 400, "EUR", userA, both, date = date))
         assertFalse(s.groupA().pools.last().settled)
         assertEquals(s.a.core.balances(s.g, pool)!!.currencies.single().settleUp.map { it.amount }, s.groupA().pools.last().currencies.single().settleUp.map { it.amount })
+    }
+
+    @Test
+    fun `F73 poll tallies - the counts, the reader's own answer and the lead as the core tallies them`() = runBlocking {
+        val s = scene("Polls", Section.Polls)
+        val day = 86_400_000L
+        // A choice poll whose options are out of order in the value, and a dates poll.
+        val (pub, club) = "10000000-0000-4000-8000-0000000000c1" to "10000000-0000-4000-8000-0000000000c2"
+        val choice = s.a.core.createObject(s.g, null, ObjectBody.Poll(Poll("Where?", PollKind.CHOICE, listOf(PollOption(club, "Club", null, 2.0), PollOption(pub, "Pub", null, 1.0)), false, null)))
+        s.appA.createPoll(PollForm("When?", PollKind.DATES, slotsMs = listOf(50 * day, 51 * day), multi = true))
+        s.appA.refresh()
+        s.appB.refresh()
+        fun row(app: AppModel, id: String) = app.state.value.group!!.polls.first { it.id == id }
+        val dates = s.groupA().polls.first { it.kind == PollKind.DATES }.id
+
+        // Before a vote: the options in their order, no counts, nobody in the lead.
+        assertEquals(listOf("Pub", "Club"), row(s.appA, choice).options.map { it.text })
+        assertEquals(0, row(s.appA, choice).voters)
+        assertTrue(row(s.appA, choice).options.none { it.leading || it.yes > 0 })
+
+        // A and B vote for different options: the same counts on both, each one's own answer, a tie names both.
+        s.appA.vote(choice, pub)
+        s.appB.vote(choice, club)
+        s.appA.refresh()
+        for (app in listOf(s.appA, s.appB)) {
+            val tally = (if (app === s.appA) s.a else s.b).core.pollTally(s.g, choice)!!
+            val shown = row(app, choice)
+            assertEquals(tally.options.map { listOf(it.optionId, it.yes.toInt(), it.maybe.toInt(), it.no.toInt(), it.mine) }, shown.options.map { listOf(it.id, it.yes, it.maybe, it.no, it.mine) })
+            assertEquals(tally.leading.toSet(), shown.options.filter { it.leading }.map { it.id }.toSet())
+            assertEquals(listOf(tally.voters.toInt(), tally.voted, tally.closed), listOf(shown.voters, shown.voted, shown.closed))
+            assertTrue(shown.options.all { it.yes + it.maybe + it.no == shown.voters })
+        }
+        assertEquals(listOf(1 to true, 1 to true), row(s.appA, choice).options.map { it.yes to it.leading })
+        assertEquals(listOf(AnswerKind.YES, AnswerKind.NO), row(s.appA, choice).options.map { it.mine })
+        assertEquals(listOf(AnswerKind.NO, AnswerKind.YES), row(s.appB, choice).options.map { it.mine })
+        assertEquals(2, row(s.appA, choice).voters)
+
+        // Voting again changes the tally and not how many voted: B comes over to the pub.
+        s.appB.vote(choice, pub)
+        s.appA.refresh()
+        assertEquals(listOf(2 to true, 0 to false), row(s.appA, choice).options.map { it.yes to it.leading })
+        assertEquals(2, row(s.appA, choice).voters)
+        // Who said yes is named, by the names the members gave themselves.
+        s.appB.saveProfile("Bob", null)
+        s.appA.refresh()
+        assertTrue(row(s.appA, choice).options[0].yesNames.contains("Bob"))
+
+        // The dates poll leads by yes, then by maybe.
+        val slots = row(s.appA, dates).options.map { it.id }
+        s.appA.vote(dates, slots[0], AnswerKind.YES)
+        s.appA.vote(dates, slots[1], AnswerKind.YES)
+        s.appB.vote(dates, slots[0], AnswerKind.YES)
+        s.appB.vote(dates, slots[1], AnswerKind.MAYBE)
+        s.appA.refresh()
+        assertEquals(listOf(Triple(2, 0, true), Triple(1, 1, false)), row(s.appA, dates).options.map { Triple(it.yes, it.maybe, it.leading) })
+        assertEquals(s.a.core.pollTally(s.g, dates)!!.leading, row(s.appA, dates).options.filter { it.leading }.map { it.id })
+        assertEquals(listOf("Bob"), row(s.appA, dates).options[1].maybeNames)
+
+        // Closed follows the phone's clock past the closing time: no answer is taken in the screen any more.
+        s.appA.createPoll(PollForm("Quick?", choices = listOf("Yes", "No"), closesAtMs = world.clock.nowMs() + 60_000))
+        val quick = s.groupA().polls.first().id
+        assertFalse(row(s.appA, quick).closed)
+        world.clock.advance(120_000)
+        s.appA.refresh()
+        assertTrue(row(s.appA, quick).closed)
+        assertEquals(s.a.core.pollTally(s.g, quick)!!.closed, row(s.appA, quick).closed)
     }
 }

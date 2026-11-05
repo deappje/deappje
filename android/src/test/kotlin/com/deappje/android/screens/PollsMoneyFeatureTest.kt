@@ -98,9 +98,9 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         fun mine(app: AppModel, poll: String) = app.state.value.group!!.polls.first { it.id == poll }.options.map { it.mine }
         fun votes(by: Phone, poll: String) = runBlocking { ofType<ObjectBody.Vote>(by, s.g).filter { it.parentId == poll } }
 
-        // Voting shows one's own answer, and only one's own: the other phone's row shows nothing of it.
+        // Voting shows one's own answer (an option left unanswered is one's no, as the core counts it); who has not voted has none.
         s.appB.vote(where.id, where.options[0].id)
-        assertEquals(listOf(AnswerKind.YES, null), mine(s.appB, where.id))
+        assertEquals(listOf(AnswerKind.YES, AnswerKind.NO), mine(s.appB, where.id))
         assertTrue(s.groupB().polls.first { it.id == where.id }.voted)
         s.appA.refresh()
         assertEquals(listOf(null, null), mine(s.appA, where.id))
@@ -108,14 +108,14 @@ class PollsMoneyFeatureTest : HostCoreTest() {
 
         // Voting again changes it and adds none: still one vote of B's, now the other choice.
         s.appB.vote(where.id, where.options[1].id)
-        assertEquals(listOf(null, AnswerKind.YES), mine(s.appB, where.id))
+        assertEquals(listOf(AnswerKind.NO, AnswerKind.YES), mine(s.appB, where.id))
         assertEquals(1, votes(s.b, where.id).size)
         // A's own vote is a second object, beside B's.
         s.appA.vote(where.id, where.options[0].id)
-        assertEquals(listOf(AnswerKind.YES, null), mine(s.appA, where.id))
+        assertEquals(listOf(AnswerKind.YES, AnswerKind.NO), mine(s.appA, where.id))
         assertEquals(2, votes(s.a, where.id).size)
         s.appB.refresh()
-        assertEquals(listOf(null, AnswerKind.YES), mine(s.appB, where.id))
+        assertEquals(listOf(AnswerKind.NO, AnswerKind.YES), mine(s.appB, where.id))
 
         // A dates poll: each slot has its own answer; changing one leaves the other.
         s.appB.vote(whenPoll.id, whenPoll.options[0].id, AnswerKind.YES)
@@ -130,9 +130,9 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         val bring = s.groupA().polls.first()
         s.appA.vote(bring.id, bring.options[0].id)
         s.appA.vote(bring.id, bring.options[2].id)
-        assertEquals(listOf(AnswerKind.YES, null, AnswerKind.YES), mine(s.appA, bring.id))
+        assertEquals(listOf(AnswerKind.YES, AnswerKind.NO, AnswerKind.YES), mine(s.appA, bring.id))
         s.appA.vote(bring.id, bring.options[0].id)
-        assertEquals(listOf(null, null, AnswerKind.YES), mine(s.appA, bring.id))
+        assertEquals(listOf(AnswerKind.NO, AnswerKind.NO, AnswerKind.YES), mine(s.appA, bring.id))
         assertEquals(1, votes(s.a, bring.id).size)
 
         // A poll past its closing time says so.
