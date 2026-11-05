@@ -120,6 +120,7 @@ export interface SectionProps {
   userId: string;
   data: GroupData;
   write: Write;
+  sync: SyncState;
   /** The group's own path, `/g/<id>`. */
   base: string;
   /** What follows the section in the path: an album, a list, a note, a pool. */

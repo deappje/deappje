@@ -16,6 +16,12 @@ export interface SyncState {
    * the one in flight may have read the outbox before the caller's write.
    */
   syncNow: () => Promise<void>;
+  /**
+   * Registers what must be written before every sync pulls (a note's
+   * editing session ends before the device learns of other edits);
+   * answers how to take the registration back.
+   */
+  beforeSync: (finish: () => Promise<void>) => () => void;
 }
 
 /**
@@ -35,6 +41,11 @@ export function useSync(client: Client | undefined, enabled: boolean, periodMs =
   // The sync in flight, and the one asked for while it ran.
   const running = useRef<Promise<void> | undefined>(undefined);
   const next = useRef<Promise<void> | undefined>(undefined);
+  const before = useRef(new Set<() => Promise<void>>());
+  const beforeSync = useCallback((finish: () => Promise<void>) => {
+    before.current.add(finish);
+    return () => void before.current.delete(finish);
+  }, []);
   // The client the hook serves now; undefined once the screen is gone.
   const current = useRef<Client | undefined>(undefined);
   useEffect(() => {
@@ -57,6 +68,8 @@ export function useSync(client: Client | undefined, enabled: boolean, periodMs =
     const run = (async () => {
       setSyncing(true);
       try {
+        // A failure to finish is its screen's to show; the sync goes on.
+        await Promise.all([...before.current].map((finish) => finish().catch(() => {})));
         const report = await client.core.sync();
         if (!shown()) return;
         setLast(report);
@@ -95,5 +108,5 @@ export function useSync(client: Client | undefined, enabled: boolean, periodMs =
     };
   }, [client, enabled, periodMs, syncNow]);
 
-  return { tick, syncing, last, error, offline, syncNow };
+  return { tick, syncing, last, error, offline, syncNow, beforeSync };
 }

@@ -36,6 +36,9 @@ async function settled() {
   await waitFor(() => expect(document.querySelector(".pending")).toBeNull());
 }
 
+/** The open section, apart from the list of sections beside it. */
+const section = () => within(document.querySelector("section.section") as HTMLElement);
+
 /** What the other device has after its sync. */
 async function seenBy(b: Browser, g: string, type: Parameters<typeof ofType>[2]) {
   await b.core.sync();
@@ -292,6 +295,126 @@ describe("sections", () => {
     await settled();
     expect(await seenBy(b, g, "TodoItem")).toEqual([]);
     expect(await ofType(b, g, "TodoList")).toEqual([]);
+    done();
+  });
+
+  it("F80 notes: the notes by title; an edit saved on one device and another on a second merge after both sync", async () => {
+    const { a, b, g, done } = await pair("Notes");
+    await a.core.createObject(g, undefined, body("Note", { title: "Zebra crossing" }));
+    await a.core.createObject(g, undefined, body("Note", { title: "Agenda" }));
+    await syncAll(a, b);
+
+    open(a, `/g/${g}/notes`);
+    await screen.findByRole("link", { name: "Agenda" });
+    const titles = () => within(section().getByRole("list")).getAllByRole("link").map((l) => l.textContent);
+    expect(titles()).toEqual(["Agenda", "Zebra crossing"]);
+
+    // A new note opens in its editor, at its own path.
+    fireEvent.change(screen.getByRole("textbox", { name: "A new note's title" }), { target: { value: "Plan" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("heading", { name: "Plan", level: 3 });
+    const n = (await ofType(a, g, "Note")).find((o) => fields<Fields["Note"]>(o).title === "Plan")!.id;
+    expect(window.location.pathname).toBe(`/g/${g}/notes/${n}`);
+    const editor = () => screen.getByRole("textbox", { name: "The note" }) as HTMLTextAreaElement;
+    const type = (text: string) => fireEvent.change(editor(), { target: { value: text } });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
+    expect(editor().value).toBe("");
+
+    // Saved, the text is the note's on the other device.
+    type("milk\n");
+    expect(screen.getByRole("status").textContent).toBe("Not saved yet");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
+    await settled();
+    await b.core.sync();
+    expect(await b.core.readNote(g, n)).toBe("milk\n");
+
+    // By title, the new one among them; opened again, it holds what was saved.
+    fireEvent.click(section().getByRole("link", { name: "Notes" }));
+    expect(titles()).toEqual(["Agenda", "Plan", "Zebra crossing"]);
+    fireEvent.click(screen.getByRole("link", { name: "Plan" }));
+    await waitFor(() => expect(editor().value).toBe("milk\n"));
+
+    // Each device saves an edit of its own before it has the other's; after both sync they are one text.
+    expect(await b.core.saveNote(g, n, "bread\nmilk\n")).toBe(true);
+    type("milk\neggs\n");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
+    await settled();
+    await b.core.sync();
+    focus();
+    await waitFor(() => expect(editor().value).toBe("bread\nmilk\neggs\n"));
+    await b.core.sync();
+    expect(await b.core.readNote(g, n)).toBe("bread\nmilk\neggs\n");
+    expect(await a.core.readNote(g, n)).toBe("bread\nmilk\neggs\n");
+
+    // What is typed and not saved yet is written before the next sync pulls, so it merges the same way.
+    type("bread\nmilk\neggs\nbutter\n");
+    await b.core.saveNote(g, n, "jam\nbread\nmilk\neggs\n");
+    await b.core.sync();
+    focus();
+    await waitFor(() => expect(editor().value).toBe("jam\nbread\nmilk\neggs\nbutter\n"));
+    expect(screen.getByRole("status").textContent).toBe("Saved");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await settled();
+    await b.core.sync();
+    expect(await b.core.readNote(g, n)).toBe("jam\nbread\nmilk\neggs\nbutter\n");
+
+    // Text typed while a sync brings someone's change is kept and not saved over theirs: the person chooses.
+    const merged = "jam\nbread\nmilk\neggs\nbutter\n";
+    await b.core.saveNote(g, n, `${merged}tea\n`);
+    await b.core.sync();
+    focus();
+    type(`${merged}coffee\n`);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/changed on another device while you were typing/);
+    expect(editor().value).toBe(`${merged}coffee\n`);
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    focus();
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    expect(await a.core.readNote(g, n)).toBe(`${merged}tea\n`);
+    fireEvent.click(screen.getByRole("button", { name: "Take theirs" }));
+    expect(editor().value).toBe(`${merged}tea\n`);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Saved");
+
+    // The other choice: mine, as it stands, over theirs.
+    await b.core.saveNote(g, n, `${merged}tea\nsugar\n`);
+    await b.core.sync();
+    focus();
+    type(`${merged}tea\nhoney\n`);
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
+    await settled();
+    expect(editor().value).toBe(`${merged}tea\nhoney\n`);
+    await b.core.sync();
+    expect(await b.core.readNote(g, n)).toBe(`${merged}tea\nhoney\n`);
+
+    // Leaving the editor ends the session: what was typed is the note's.
+    type(`${merged}tea\nhoney\nleft unsaved\n`);
+    fireEvent.click(section().getByRole("link", { name: "Notes" }));
+    await waitFor(async () => expect(await a.core.readNote(g, n)).toBe(`${merged}tea\nhoney\nleft unsaved\n`));
+
+    // The title is the note's own field; the note deleted takes its updates along.
+    fireEvent.click(screen.getByRole("link", { name: "Plan" }));
+    await waitFor(() => expect(editor().value).toBe(`${merged}tea\nhoney\nleft unsaved\n`));
+    fireEvent.click(screen.getByRole("button", { name: "Rename the note" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "The note's title" }), { target: { value: "Breakfast" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save the title" }));
+    await screen.findByRole("heading", { name: "Breakfast", level: 3 });
+    await settled();
+    await b.core.sync();
+    expect(fields<Fields["Note"]>(await b.core.readObject(g, n)).title).toBe("Breakfast");
+    expect(await b.core.readNote(g, n)).toBe(`${merged}tea\nhoney\nleft unsaved\n`);
+    fireEvent.click(screen.getByRole("button", { name: "Delete the note" }));
+    await waitFor(() => expect(titles()).toEqual(["Agenda", "Zebra crossing"]));
+    expect(window.location.pathname).toBe(`/g/${g}/notes`);
+    await settled();
+    await b.core.sync();
+    expect(await b.core.readObject(g, n)).toBeUndefined();
+    expect(await ofType(b, g, "NoteUpdate")).toEqual([]);
     done();
   });
 });

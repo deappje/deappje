@@ -102,7 +102,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
         {page && Section ? (
           <>
             <h2 id="section-title">{page.title}</h2>
-            <Section client={client} groupId={groupId} userId={userId} data={data} write={write} base={base} rest={path.slice(1)} />
+            <Section client={client} groupId={groupId} userId={userId} data={data} write={write} sync={sync} base={base} rest={path.slice(1)} />
           </>
         ) : (
           <>
