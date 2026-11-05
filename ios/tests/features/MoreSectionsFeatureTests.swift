@@ -331,17 +331,39 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(placesA.myReaction(on: noodles)?.body.reaction?.emoji, "🍜")
         XCTAssertEqual(placesB.myReaction(on: noodles)?.body.reaction?.emoji, "👍")
 
-        // An edit moves a venue to its new category; a position another
-        // shell gave it is kept, though this one shows no map.
-        var onTheMap = try XCTUnwrap(placesA.snapshot[pub]?.body.venue)
-        onTheMap.geo = Geo(lat: 52.37, lng: 4.9)
-        try await a.core.editObject(groupId: g, id: pub, body: .venue(onTheMap))
-        await placesA.settle()
-        try await placesA.update(pub, name: "The Pub", category: .bar, address: "1 High Street", url: "https://pub.example", notes: "Loud on Fridays")
+        // An edit moves a venue to its new category. Its position is typed
+        // as coordinates until there is a map to pick it on: both numbers,
+        // or neither; whether they are on the map is the core's to say.
+        let typed = PlacesModel.position(latitude: "52,37", longitude: " 4.9 ")
+        XCTAssertEqual(try typed.get(), Geo(lat: 52.37, lng: 4.9))
+        XCTAssertEqual(try PlacesModel.position(latitude: "", longitude: " ").get(), nil)
+        XCTAssertThrowsError(try PlacesModel.position(latitude: "52.37", longitude: "").get()) { error in
+            XCTAssertEqual(error as? FormProblem, FormProblem("Give both a latitude and a longitude, as numbers, or neither."))
+        }
+        XCTAssertThrowsError(try PlacesModel.position(latitude: "north", longitude: "4.9").get())
+        XCTAssertThrowsError(try PlacesModel.position(latitude: "1.234,5", longitude: "4.9").get())
+        try await placesA.update(pub, name: "The Pub", category: .bar, address: "1 High Street", url: "https://pub.example", notes: "Loud on Fridays", geo: try typed.get())
         await placesB.settle()
         XCTAssertEqual(names(placesB), [["alto", "The Pub", "Zebra"], ["Noodles"], ["The bakery"]])
         XCTAssertEqual(placesB.snapshot[pub]?.body.venue?.geo, Geo(lat: 52.37, lng: 4.9))
         XCTAssertEqual(placesB.snapshot[pub]?.body.venue?.notes, "Loud on Fridays")
+        let shown = PlacesModel.text(of: Geo(lat: 52.37, lng: 4.9))
+        XCTAssertEqual([shown.latitude, shown.longitude], ["52.37", "4.9"])
+        // Off the map, the core says so and nothing changes; cleared, the
+        // venue has no position again.
+        do {
+            try await placesA.update(pub, name: "The Pub", category: .bar, address: "", url: "", notes: "", geo: Geo(lat: 91, lng: 0))
+            XCTFail("a position off the map was written")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.kind, "invalid")
+        }
+        XCTAssertEqual(placesA.lastError, "The position is off the map.")
+        XCTAssertEqual(placesA.snapshot[pub]?.body.venue?.geo, Geo(lat: 52.37, lng: 4.9))
+        let somewhere = try await placesA.addVenue(name: "Somewhere", category: .other, geo: Geo(lat: -33.9, lng: 18.4))
+        try await placesA.update(somewhere, name: "Somewhere", category: .other, address: "", url: "", notes: "", geo: nil)
+        XCTAssertNil(placesA.snapshot[somewhere]?.body.venue?.geo)
+        try await placesA.delete(somewhere)
+        await placesB.settle()
 
         // A venue's delete takes what was said under it.
         try await placesB.delete(noodles)

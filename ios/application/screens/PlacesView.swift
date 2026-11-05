@@ -86,6 +86,9 @@ public struct VenueView: View {
                             LabeledContent("Website", value: body.url)
                         }
                     }
+                    if let geo = body.geo {
+                        LabeledContent("Position", value: "\(PlacesModel.text(of: geo).latitude), \(PlacesModel.text(of: geo).longitude)")
+                    }
                     if !body.notes.isEmpty {
                         Text(body.notes)
                     }
@@ -131,6 +134,8 @@ private struct VenueForm: View {
     @State private var address: String
     @State private var url: String
     @State private var notes: String
+    @State private var latitude: String
+    @State private var longitude: String
     @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -138,6 +143,9 @@ private struct VenueForm: View {
         self.places = places
         self.existing = existing
         let venue = existing?.body.venue
+        let position = venue?.geo.map(PlacesModel.text(of:))
+        _latitude = State(initialValue: position?.latitude ?? "")
+        _longitude = State(initialValue: position?.longitude ?? "")
         _name = State(initialValue: venue?.name ?? "")
         _category = State(initialValue: venue?.category ?? .bar)
         _address = State(initialValue: venue?.address ?? "")
@@ -162,6 +170,18 @@ private struct VenueForm: View {
                         .autocorrectionDisabled()
                 }
                 Section {
+                    TextField("Latitude, like 52.3702", text: $latitude)
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
+                    TextField("Longitude, like 4.8952", text: $longitude)
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Position")
+                } footer: {
+                    Text("Optional. There is no map to pick the place on yet; these put it there once there is.")
+                }
+                Section {
                     TextField("Why go there", text: $notes, axis: .vertical)
                         .lineLimit(3...8)
                 } header: {
@@ -181,13 +201,21 @@ private struct VenueForm: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        let geo: Geo?
+                        switch PlacesModel.position(latitude: latitude, longitude: longitude) {
+                        case let .success(position):
+                            geo = position
+                        case let .failure(why):
+                            problem = why.message
+                            return
+                        }
                         Task {
                             let trimmed = (name.trimmingCharacters(in: .whitespacesAndNewlines), address.trimmingCharacters(in: .whitespacesAndNewlines), url.trimmingCharacters(in: .whitespacesAndNewlines), notes.trimmingCharacters(in: .whitespacesAndNewlines))
                             do {
                                 if let existing {
-                                    try await places.update(existing.id, name: trimmed.0, category: category, address: trimmed.1, url: trimmed.2, notes: trimmed.3)
+                                    try await places.update(existing.id, name: trimmed.0, category: category, address: trimmed.1, url: trimmed.2, notes: trimmed.3, geo: geo)
                                 } else {
-                                    _ = try await places.addVenue(name: trimmed.0, category: category, address: trimmed.1, url: trimmed.2, notes: trimmed.3)
+                                    _ = try await places.addVenue(name: trimmed.0, category: category, address: trimmed.1, url: trimmed.2, notes: trimmed.3, geo: geo)
                                 }
                                 dismiss()
                             } catch {

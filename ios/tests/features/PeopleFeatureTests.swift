@@ -489,4 +489,70 @@ final class PeopleFeatureTests: XCTestCase {
         let restored = try await a.core.restoreSession()
         XCTAssertNil(restored)
     }
+
+    func testF67SideChats() async throws {
+        let (userA, userB, userC) = world.users()
+        let a = try await world.phone(userA)
+        let b = try await world.phone(userB)
+        let c = try await world.phone(userC)
+        let g = try await newGroup(a, "Family")
+        try await addMember(a, b, g)
+        try await addMember(a, c, g)
+        let modelA = await appModel(a)
+        let modelB = await appModel(b)
+        let modelC = await appModel(c)
+        XCTAssertEqual(modelA.sideChats(of: g), [])
+
+        // A starts a side chat with B: a subgroup whose profile says
+        // `chat`. It is listed in the group's chat, not on the groups list.
+        let made = await modelA.createSideChat(name: "A present for C", in: g, with: [userB])
+        let side = try XCTUnwrap(made)
+        XCTAssertNil(modelA.lastError)
+        XCTAssertEqual(modelA.groupRows.map(\.id), [g])
+        XCTAssertEqual(modelA.sideChats(of: g).map(\.id), [side])
+        XCTAssertEqual(modelA.sideChats(of: g).map(\.name), ["A present for C"])
+        XCTAssertEqual(modelA.groupKinds[side], .chat)
+        let stored = await a.core.readObject(groupId: side, id: a.core.groupProfileId(groupId: side))
+        XCTAssertEqual(stored?.body.groupProfile?.kind, .chat)
+
+        // B is in it once a holder approved B's device; C never sees it.
+        await modelB.sync()
+        await modelA.refreshPending()
+        XCTAssertEqual(modelA.pending.map(\.groupId), [side])
+        await modelA.approve(modelA.pending[0])
+        await modelB.sync()
+        XCTAssertEqual(modelB.groupRows.map(\.id), [g])
+        XCTAssertEqual(modelB.sideChats(of: g).map(\.name), ["A present for C"])
+        await modelC.sync()
+        XCTAssertEqual(modelC.sideChats(of: g), [])
+        XCTAssertEqual(modelC.groupRows.map(\.id), [g])
+
+        // What is said there is not in the group's own chat, and is counted
+        // as unread on the side chat until it is shown.
+        let sideA = ChatModel(context: modelA.context(for: side))
+        let secret = try await sideA.send("A bicycle?")
+        await modelB.sync()
+        XCTAssertEqual(modelB.sideChats(of: g).map(\.unread), [1])
+        let groupChatB = ChatModel(context: modelB.context(for: g))
+        await groupChatB.load()
+        XCTAssertEqual(groupChatB.messages, [])
+        let sideB = ChatModel(context: modelB.context(for: side))
+        await sideB.load()
+        XCTAssertEqual(sideB.messages.map(\.id), [secret])
+        await b.core.markSeen(groupId: side, section: nil)
+        await modelB.refreshUnread()
+        XCTAssertEqual(modelB.sideChats(of: g).map(\.unread), [0])
+        await modelC.sync()
+        let unseen = await c.core.readObject(groupId: side, id: secret)
+        XCTAssertNil(unseen)
+
+        // Told in its settings that it is a group after all, it moves to
+        // the groups list under its parent.
+        let settings = GroupSettingsModel(context: modelA.context(for: side))
+        await settings.load()
+        try await settings.save(name: "A present for C", description: "", kind: .group, retentionMonths: nil, avatar: nil)
+        XCTAssertEqual(modelA.sideChats(of: g), [])
+        XCTAssertEqual(modelA.groupRows.map(\.id), [g, side])
+        XCTAssertEqual(modelA.groupRows.map(\.isSubgroup), [false, true])
+    }
 }

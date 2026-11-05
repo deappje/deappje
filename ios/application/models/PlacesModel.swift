@@ -2,10 +2,11 @@ import DeappjeCore
 import Foundation
 import Observation
 
-/// One group's venues, as a list by category. No map: every embedded map
-/// fetches tiles from a third party, which then sees the area a device
-/// looks at; the map comes with tiles the project serves itself
-/// (docs/01-deappje/07-shells.md).
+/// The Map section's list: the group's recommendations, its venues by
+/// category. No map yet: every embedded map fetches tiles from a third
+/// party, which then sees the area a device looks at; the map comes with
+/// tiles the project serves itself (docs/01-deappje/08-map.md). Until
+/// then a venue's position is typed as coordinates.
 @MainActor
 @Observable
 public final class PlacesModel: SectionModel {
@@ -49,17 +50,40 @@ public final class PlacesModel: SectionModel {
         }
     }
 
-    /// A new venue. Where it is on the map is not asked: there is no map
-    /// to put it on yet.
+    /// A position as a person types it: both empty is no position, both
+    /// numbers is one; whether it is on the map at all is the core's to say.
+    public static func position(latitude: String, longitude: String) -> Result<Geo?, FormProblem> {
+        let (lat, lng) = (latitude.trimmingCharacters(in: .whitespacesAndNewlines), longitude.trimmingCharacters(in: .whitespacesAndNewlines))
+        if lat.isEmpty, lng.isEmpty { return .success(nil) }
+        func number(_ text: String) -> Double? {
+            // A coordinate has one separator and no grouping: a point as a
+            // map writes it, or a comma as the person's keyboard may. Read
+            // by the phone's own number rules, "4.9" would be forty-nine
+            // where a point groups thousands.
+            Double(text.replacingOccurrences(of: ",", with: "."))
+        }
+        guard let latitude = number(lat), let longitude = number(lng) else {
+            return .failure(FormProblem("Give both a latitude and a longitude, as numbers, or neither."))
+        }
+        return .success(Geo(lat: latitude, lng: longitude))
+    }
+
+    /// A position as text, to read and to type again.
+    public static func text(of geo: Geo) -> (latitude: String, longitude: String) {
+        let style = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...6)).grouping(.never).locale(Locale(identifier: "en_US_POSIX"))
+        return (geo.lat.formatted(style), geo.lng.formatted(style))
+    }
+
+    /// A new venue; its position as coordinates, where the person typed
+    /// them. There is no map to pick it on yet.
     @discardableResult
-    public func addVenue(name: String, category: VenueCategory, address: String = "", url: String = "", notes: String = "") async throws -> Uuid {
-        let venue = Venue(name: name, category: category, address: address, geo: nil, url: url, notes: notes)
+    public func addVenue(name: String, category: VenueCategory, address: String = "", url: String = "", notes: String = "", geo: Geo? = nil) async throws -> Uuid {
+        let venue = Venue(name: name, category: category, address: address, geo: geo, url: url, notes: notes)
         return try await write { try await core.createObject(groupId: groupId, parentId: nil, body: .venue(venue)) }
     }
 
-    /// A venue changed through its form; a position another shell gave it stays.
-    public func update(_ id: Uuid, name: String, category: VenueCategory, address: String, url: String, notes: String) async throws {
-        let geo = snapshot[id]?.body.venue?.geo
+    /// A venue changed through its form.
+    public func update(_ id: Uuid, name: String, category: VenueCategory, address: String, url: String, notes: String, geo: Geo?) async throws {
         let venue = Venue(name: name, category: category, address: address, geo: geo, url: url, notes: notes)
         try await write { try await core.editObject(groupId: groupId, id: id, body: .venue(venue)) }
     }

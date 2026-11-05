@@ -55,6 +55,10 @@ public final class AppModel: WakeUpTarget {
     public private(set) var groups: [GroupView] = []
     /// Each group's name from its profile, where this device can read it.
     public private(set) var groupNames: [Uuid: String] = [:]
+    /// How each group says it is shown, from its profile: a subgroup of
+    /// kind `chat` is a side chat in its parent's chat, not a group on
+    /// the list.
+    public private(set) var groupKinds: [Uuid: GroupKind] = [:]
     /// What is unread in each group, per section, as the core counts it
     /// (`unreadCounts`): the numbers on the groups list.
     public private(set) var unread: [Uuid: GroupUnread] = [:]
@@ -385,13 +389,16 @@ public final class AppModel: WakeUpTarget {
         do {
             let groups = try await core.listGroups()
             var names: [Uuid: String] = [:]
+            var kinds: [Uuid: GroupKind] = [:]
             for group in groups where group.holdsKeys {
                 if case let .groupProfile(profile)? = await core.readObject(groupId: group.id, id: core.groupProfileId(groupId: group.id))?.body {
                     names[group.id] = profile.name
+                    kinds[group.id] = profile.kind
                 }
             }
             self.groups = groups
             groupNames = names
+            groupKinds = kinds
         } catch {
             report(error)
         }
@@ -441,11 +448,53 @@ public final class AppModel: WakeUpTarget {
         var rows: [GroupRow] = []
         for group in groups where group.parentGroupId.map({ !ids.contains($0) }) ?? true {
             rows.append(row(group, sub: false))
-            for child in groups where child.parentGroupId == group.id {
+            for child in groups where child.parentGroupId == group.id && !isSideChat(child) {
                 rows.append(row(child, sub: true))
             }
         }
         return rows
+    }
+
+    /// Whether a subgroup says of itself that it is a side chat.
+    private func isSideChat(_ group: GroupView) -> Bool {
+        group.parentGroupId != nil && groupKinds[group.id] == .chat
+    }
+
+    /// A side chat as its parent's chat lists it.
+    public struct SideChat: Identifiable, Equatable, Sendable {
+        public let id: Uuid
+        public let name: String
+        /// What is unread in it, as the core counts it.
+        public let unread: UInt32
+    }
+
+    /// The side chats of a group: its subgroups of kind `chat` that this
+    /// device can read, by name. A side chat is for those who are in it
+    /// (a present for someone who is not).
+    public func sideChats(of groupId: Uuid) -> [SideChat] {
+        groups.filter { $0.parentGroupId == groupId && isSideChat($0) }
+            .map { SideChat(id: $0.id, name: groupNames[$0.id] ?? "Side chat", unread: unread[$0.id]?.total ?? 0) }
+            .sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
+    }
+
+    /// A new side chat under a group: a subgroup whose profile says
+    /// `chat`, with the members of the parent picked for it. Their devices
+    /// ask for its keys at their next sync and a holder approves.
+    public func createSideChat(name: String, in parent: Uuid, with members: [Uuid]) async -> Uuid? {
+        do {
+            let id = try await core.createGroup(parentGroupId: parent)
+            let profile = GroupProfile(name: name, description: "", avatar: Data(), messageRetentionMonths: nil, kind: .chat)
+            _ = try await core.createObject(groupId: id, parentId: nil, body: .groupProfile(profile))
+            for member in members {
+                _ = try await core.addMember(groupId: id, userId: member, role: "member")
+            }
+            await sync()
+            return id
+        } catch {
+            report(error)
+            await sync()
+            return nil
+        }
     }
 
     /// What the screens of one group share. The sync after a write is this
@@ -516,6 +565,7 @@ public final class AppModel: WakeUpTarget {
         state = .signedOut
         groups = []
         groupNames = [:]
+        groupKinds = [:]
         unread = [:]
         gone = []
         notices = []

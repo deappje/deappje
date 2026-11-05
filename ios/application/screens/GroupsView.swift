@@ -57,7 +57,12 @@ struct GroupsView: View {
         }
         .navigationTitle("Groups")
         .navigationDestination(for: Uuid.self) { groupId in
-            GroupScreen(model: model, groupId: groupId)
+            // A subgroup that says it is a side chat opens as one.
+            if model.groupKinds[groupId] == .chat, model.groups.first(where: { $0.id == groupId })?.parentGroupId != nil {
+                SideChatScreen(app: model, groupId: groupId)
+            } else {
+                GroupScreen(model: model, groupId: groupId)
+            }
         }
         .navigationDestination(isPresented: $showingDevice) {
             ThisDeviceView(model: model)
