@@ -202,6 +202,45 @@ android_binary(
     ],
 )
 
+# --- The preview ---
+# The app's own screens over the core's in-memory server with a seeded
+# group: no network, no sign-in, no account (README.md, "Looking at the
+# screens"). A second APK under a package of its own, never shipped; the
+# memory seams are the tests'.
+kt_android_library(
+    name = "preview_lib",
+    testonly = True,
+    srcs = glob(["src/preview/kotlin/**/*.kt"]) + ["src/test/kotlin/com/deappje/android/MemorySeams.kt"],
+    custom_package = "com.deappje.android.preview",
+    plugins = [":compose_plugin"],
+    target_compatible_with = APPS,
+    deps = [
+        ":app_lib",
+        ":bindings",
+        "@maven_app//:androidx_activity_activity_compose",
+        "@maven_app//:androidx_compose_foundation_foundation",
+        "@maven_app//:androidx_compose_material3_material3",
+        "@maven_app//:androidx_compose_runtime_runtime",
+        "@maven_app//:androidx_compose_ui_ui",
+        "@maven_app//:androidx_lifecycle_lifecycle_runtime_compose",
+        "@maven_app//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@maven_app//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+android_binary(
+    name = "preview",
+    testonly = True,
+    custom_package = "com.deappje.android.preview",
+    manifest = "src/preview/AndroidManifest.xml",
+    resource_files = glob(["res/**"]),
+    target_compatible_with = APPS,
+    deps = [
+        ":preview_lib",
+        "//core:core_android",
+    ],
+)
+
 # --- The tests ---
 # Each seam against the bindings with the host core; one end-to-end run over
 # the in-memory server (two users, two devices, one group); and the feature
