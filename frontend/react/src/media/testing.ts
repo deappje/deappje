@@ -1,3 +1,4 @@
+import { decodeQR } from "qr/decode.js";
 import type { Picture, Raster } from "./image";
 
 // The tests' raster: a fixed image whose pixels are a function of their
@@ -84,4 +85,21 @@ export function testRaster(density = 1 / 64, stubborn = false): TestRaster {
     },
   };
   return raster;
+}
+
+/**
+ * What a scanner reads off a QR code the page drew (media/Qr.tsx): the
+ * SVG's rectangles painted on a bitmap, four pixels a module, and decoded.
+ */
+export function scanQr(svg: Element): string {
+  const size = Number(svg.getAttribute("viewBox")!.split(" ")[2]);
+  const scale = 4;
+  const edge = size * scale;
+  const data = new Uint8Array(edge * edge * 4).fill(255);
+  for (const [, x, y, run] of svg.querySelector("path")!.getAttribute("d")!.matchAll(/M(\d+) (\d+)h(\d+)v1h-\d+z/g)) {
+    for (let py = Number(y) * scale; py < (Number(y) + 1) * scale; py++) {
+      for (let px = Number(x) * scale; px < (Number(x) + Number(run)) * scale; px++) data.fill(0, (py * edge + px) * 4, (py * edge + px) * 4 + 3);
+    }
+  }
+  return decodeQR({ width: edge, height: edge, data });
 }
