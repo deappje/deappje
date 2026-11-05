@@ -74,7 +74,8 @@ private fun Sections(state: UiState, group: GroupState, run: Run) {
                 Tab(
                     selected = section == group.section,
                     onClick = { run { showSection(section) } },
-                    text = { Text(section.title) },
+                    // What is new in a section since it was last shown, as the core counts it.
+                    text = { Text(group.unread[section]?.let { "${section.title} ($it)" } ?: section.title) },
                 )
             }
         }

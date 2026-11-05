@@ -3,6 +3,7 @@ package com.deappje.android.model
 import java.time.YearMonth
 import kotlinx.coroutines.flow.update
 import uniffi.deappje_core.GroupKind
+import uniffi.deappje_core.GroupSection
 import uniffi.deappje_core.MemberProfile
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.ObjectView
@@ -25,6 +26,21 @@ enum class Section(val title: String) {
 
     /** The recommendations as a list today; the map itself and live positions come with docs/01-deappje/08-map.md. */
     Map("Map"),
+    ;
+
+    /** The section as the core's unread counts name it. */
+    internal val counted: GroupSection
+        get() = when (this) {
+            Timeline -> GroupSection.TIMELINE
+            Chat -> GroupSection.CHAT
+            Photos -> GroupSection.PHOTOS
+            Lists -> GroupSection.LISTS
+            Notes -> GroupSection.NOTES
+            Calendar -> GroupSection.CALENDAR
+            Polls -> GroupSection.POLLS
+            Money -> GroupSection.MONEY
+            Map -> GroupSection.PLACES
+        }
 }
 
 /** What of a group is on the screen: its sections, or one of the pages beside them. */
@@ -82,6 +98,8 @@ data class GroupState(
     val openPool: Uuid? = null,
     /** A file fetched for the person to look at (a ticket), until the screen has handed it to a viewer. */
     val openFile: OpenFile? = null,
+    /** What is new in each section since this phone last showed it, as the core counts it; a section with nothing new is not in it. */
+    val unread: kotlin.collections.Map<Section, Int> = emptyMap(),
     /** The subgroups of this group that are side chats: listed in its chat (06-object-types.md, `group_profile.kind`). */
     val sideChats: List<SideChat> = emptyList(),
 ) {
@@ -152,7 +170,7 @@ internal class Held(val objects: List<ObjectView>, val me: Uuid?, val canWrite: 
 
 /** Re-reads the open group from the store; no server is asked. */
 internal suspend fun AppModel.reloadGroup() {
-    val id = mutable.value.group?.id ?: return
+    val id = mutable.value.group?.id ?: return reloadUnread()
     val role = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.role ?: mutable.value.group?.role.orEmpty()
     val held = Held(core.listObjects(id), mutable.value.userId, canWrite = role != "viewer")
     val profile = held[core.groupProfileId(id)]?.body as? ObjectBody.GroupProfile
@@ -187,6 +205,7 @@ internal suspend fun AppModel.reloadGroup() {
             note = note,
         )
         // What was open and is gone (deleted here or elsewhere) closes.
+        // (The unread counts follow below, once the section on the screen is marked seen.)
         val photoGone = next.openPhoto != null && next.photo == null
         s.copy(
             group = next.copy(
@@ -200,6 +219,7 @@ internal suspend fun AppModel.reloadGroup() {
             ),
         )
     }
+    reloadUnread()
 }
 
 /** The members as the server lists them; kept as they were while it cannot be reached. */
@@ -239,10 +259,37 @@ internal suspend fun AppModel.write(block: suspend (groupId: Uuid) -> Unit) = ac
 /** Changes what of the open group is on the screen. */
 internal fun AppModel.inGroup(change: (GroupState) -> GroupState) = mutable.update { s -> s.copy(group = s.group?.let(change)) }
 
-/** Shows one section's list. */
-fun AppModel.showSection(section: Section) = inGroup {
-    if (section in it.sections) it.copy(page = GroupPage.Sections, section = section, openPhoto = null, photoFull = null) else it
+/** Shows one section's list, which marks what is in it as seen. */
+suspend fun AppModel.showSection(section: Section) = quiet {
+    inGroup { if (section in it.sections) it.copy(page = GroupPage.Sections, section = section, openPhoto = null, photoFull = null) else it }
+    reloadUnread()
+}
+
+/**
+ * The unread counts as the core has them (`Core.unread`, `unreadCounts`),
+ * after telling it what is on the screen: a section that is shown is seen
+ * (`markSeen`), and only while the app itself is in view.
+ */
+internal suspend fun AppModel.reloadUnread() {
+    val open = mutable.value.group
+    if (open != null && visible && open.page == GroupPage.Sections && mutable.value.screen is Screen.Group) {
+        core.markSeen(open.id, open.section.counted)
+    }
+    val totals = core.unreadCounts().associate { it.groupId to it.total.toInt() }
+    val sections = open?.let { group ->
+        val counted = core.unread(group.id).sections.associate { it.section to it.count.toInt() }
+        Section.entries.mapNotNull { section -> counted[section.counted]?.takeIf { it > 0 }?.let { section to it } }.toMap()
+    }
+    mutable.update { s ->
+        s.copy(
+            groups = s.groups.map { it.copy(unread = totals[it.view.id] ?: 0) },
+            group = s.group?.let { if (it.id == open?.id) it.copy(unread = sections.orEmpty()) else it },
+        )
+    }
 }
 
 /** Shows the sections, or one of the pages beside them: the members, the invite, the settings. */
-fun AppModel.showPage(page: GroupPage) = inGroup { it.copy(page = page) }
+suspend fun AppModel.showPage(page: GroupPage) = quiet {
+    inGroup { it.copy(page = page) }
+    reloadUnread()
+}

@@ -32,7 +32,14 @@ sealed interface Screen {
  * A group as the list shows it: the core's view, its profile's name when
  * this device can read it, and how deep under its parents it sits.
  */
-data class GroupRow(val view: GroupView, val name: String?, val depth: Int, val kind: GroupKind = GroupKind.GROUP) {
+data class GroupRow(
+    val view: GroupView,
+    val name: String?,
+    val depth: Int,
+    val kind: GroupKind = GroupKind.GROUP,
+    /** How much is new in the group since this phone last showed it, as the core counts it. */
+    val unread: Int = 0,
+) {
     /** Joined, and no member has approved this device yet: nothing to read. */
     val waiting: Boolean get() = !view.holdsKeys
 }
@@ -141,6 +148,9 @@ class AppModel(
 
     /** The kept session could not be checked yet (no network at the start): asked again at every refresh. */
     @Volatile private var awaitingSession = false
+
+    /** Whether the app is on the screen: only then is what a section shows seen. A push that syncs behind the screen marks nothing. */
+    @Volatile internal var visible = true
 
     /** An invite link the phone was opened with before anyone was signed in: joined once someone is. */
     private var openedLink: String? = null
@@ -271,6 +281,11 @@ class AppModel(
     suspend fun pushToken(provider: String, token: String) = quiet {
         pushToken = provider to token
         if (mutable.value.signedIn) reaching { core.setPushToken(provider, token) }
+    }
+
+    /** The app came into view, or left it. */
+    fun shown(visible: Boolean) {
+        this.visible = visible
     }
 
     // ---- Keeping up ----

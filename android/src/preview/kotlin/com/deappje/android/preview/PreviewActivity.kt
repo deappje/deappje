@@ -99,8 +99,8 @@ class PreviewActivity : ComponentActivity() {
                     "Groups" -> open(Screen.Groups)
                     else -> if (extras.containsKey("section") || extras.containsKey("page") || extras.containsKey("open")) {
                         open(Screen.Group(world.group))
-                        extras.getString("section")?.let { name -> Section.entries.firstOrNull { it.name == name }?.let(::showSection) }
-                        extras.getString("page")?.let { name -> GroupPage.entries.firstOrNull { it.name == name }?.let(::showPage) }
+                        extras.getString("section")?.let { name -> Section.entries.firstOrNull { it.name == name }?.let { showSection(it) } }
+                        extras.getString("page")?.let { name -> GroupPage.entries.firstOrNull { it.name == name }?.let { showPage(it) } }
                         val group = state.value.group
                         when (extras.getString("open")) {
                             "album" -> group?.albums?.firstOrNull { it.photos.isNotEmpty() }?.let { showSection(Section.Photos); openAlbum(it.id) }

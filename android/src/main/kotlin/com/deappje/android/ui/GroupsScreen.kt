@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -79,6 +80,7 @@ fun GroupsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                 items(state.groups, key = { it.view.id }) { group ->
                     ListItem(
                         headlineContent = { Text(group.name ?: if (group.waiting) "A group you joined" else "Unnamed group") },
+                        trailingContent = if (group.unread > 0) ({ Badge { Text(group.unread.toString()) } }) else null,
                         supportingContent = {
                             Text(
                                 when {

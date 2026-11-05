@@ -12,11 +12,14 @@ import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.TIMELINE_PAGE
 import com.deappje.android.model.ExpenseForm
+import com.deappje.android.model.GroupPage
 import com.deappje.android.model.PollForm
+import com.deappje.android.model.addItem
 import com.deappje.android.model.addSettlement
 import com.deappje.android.model.archivePool
 import com.deappje.android.model.comment
 import com.deappje.android.model.createAlbum
+import com.deappje.android.model.createList
 import com.deappje.android.model.deleteAlbum
 import com.deappje.android.model.createPoll
 import com.deappje.android.model.createPool
@@ -26,10 +29,13 @@ import com.deappje.android.model.post
 import com.deappje.android.model.react
 import com.deappje.android.model.saveExpense
 import com.deappje.android.model.saveProfile
+import com.deappje.android.model.sendMessage
 import com.deappje.android.model.settleUp
 import com.deappje.android.model.showMoreTimeline
+import com.deappje.android.model.showPage
 import com.deappje.android.model.showSection
 import com.deappje.android.model.split
+import com.deappje.android.model.toggleItem
 import com.deappje.android.model.vote
 import com.deappje.android.newGroup
 import java.time.LocalDate
@@ -316,5 +322,86 @@ class DerivedFeatureTest : HostCoreTest() {
         s.appA.refresh()
         assertTrue(row(s.appA, quick).closed)
         assertEquals(s.a.core.pollTally(s.g, quick)!!.closed, row(s.appA, quick).closed)
+    }
+
+    @Test
+    fun `F74 unread - what is new per section and per group as the core counts it, a section shown is seen`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        val appA = app(a)
+        val appB = app(b)
+        fun unread(app: AppModel) = app.state.value.groups.first { it.view.id == g }.unread
+        // After joining, nothing is unread: history is not news.
+        assertEquals(0 to 0, unread(appA) to unread(appB))
+
+        // A posts and sends two messages: nothing unread on A; on B the groups list says three.
+        appA.open(Screen.Group(g))
+        appA.post("news")
+        appA.showSection(Section.Chat)
+        appA.sendMessage("one")
+        appA.sendMessage("two")
+        appA.showSection(Section.Timeline)
+        assertEquals(0, unread(appA))
+        assertTrue(appA.state.value.group!!.unread.isEmpty())
+        appB.refresh()
+        assertEquals(b.core.unreadCounts().first { it.groupId == g }.total.toInt(), unread(appB))
+        assertEquals(3, unread(appB))
+
+        // B opens the group on its timeline: the timeline is seen, the chat still counts two, as the core has it.
+        appB.open(Screen.Group(g))
+        assertEquals(mapOf(Section.Chat to 2), appB.state.value.group!!.unread)
+        assertEquals(b.core.unread(g).sections.filter { it.count > 0u }.map { it.count.toInt() }, appB.state.value.group!!.unread.values.toList())
+        assertEquals(2, unread(appB))
+        // Showing the chat marks it seen, and that holds when the app is opened again.
+        appB.showSection(Section.Chat)
+        assertTrue(appB.state.value.group!!.unread.isEmpty())
+        assertEquals(0, unread(appB))
+        val reopened = app(world.phone(userB, b.kept))
+        assertEquals(0, reopened.state.value.groups.first { it.view.id == g }.unread)
+
+        // A comment under the post counts in the timeline, a reaction does not; what arrives in the section on the screen is seen as it comes.
+        appA.comment(appA.state.value.group!!.posts.single().id, "and more")
+        appA.react(appA.state.value.group!!.posts.single().id, "👍")
+        appB.refresh()
+        assertEquals(mapOf(Section.Timeline to 1), appB.state.value.group!!.unread)
+        appA.showSection(Section.Chat)
+        appA.sendMessage("three")
+        appB.refresh()
+        assertEquals(mapOf(Section.Timeline to 1), appB.state.value.group!!.unread)
+
+        // With the app out of view, a sync marks nothing seen: a push that wakes the phone is not a look at the screen.
+        appB.shown(false)
+        appA.sendMessage("four")
+        appB.refresh()
+        assertEquals(mapOf(Section.Timeline to 1, Section.Chat to 1), appB.state.value.group!!.unread)
+        assertEquals(2, unread(appB))
+        appB.shown(true)
+        appB.refresh()
+        assertEquals(mapOf(Section.Timeline to 1), appB.state.value.group!!.unread)
+
+        // On a page beside the sections nothing is being shown: the members page marks nothing.
+        appB.showPage(GroupPage.Members)
+        appA.sendMessage("five")
+        appB.refresh()
+        assertEquals(mapOf(Section.Timeline to 1, Section.Chat to 1), appB.state.value.group!!.unread)
+        // Back on the groups list the group says two; opening its timeline leaves the chat's one.
+        appB.open(Screen.Groups)
+        assertEquals(2, unread(appB))
+        appB.open(Screen.Group(g))
+        assertEquals(mapOf(Section.Chat to 1), appB.state.value.group!!.unread)
+
+        // B's todo item ticked by A is unread in the lists on B, and not on A.
+        appB.createList("Shopping")
+        val list = appB.state.value.group!!.lists.single().id
+        appB.addItem(list, "milk")
+        appA.refresh()
+        appA.showSection(Section.Lists)
+        appA.toggleItem(appA.state.value.group!!.lists.single().items.single().id)
+        appB.refresh()
+        assertEquals(1, appB.state.value.group!!.unread[Section.Lists])
+        assertNull(appA.state.value.group!!.unread[Section.Lists])
     }
 }
