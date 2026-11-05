@@ -522,4 +522,137 @@ describe("sections", () => {
     expect((await ofType(b, g, "Event")).map((o) => fields<Fields["Event"]>(o).title).sort()).toEqual(["Christmas dinner", "Concert", "Drinks", "Mum", "New Year"]);
     done();
   });
+
+  it("F82 polls: a choice poll and a dates poll; voting shows one's own answer; voting again changes it and adds none", async () => {
+    const { a, b, g, A, B, done } = await pair("Polls");
+    open(a, `/g/${g}/polls`);
+    await screen.findByText("No polls yet.");
+    const form = () => within(screen.getByRole("form", { name: "A new poll" }));
+    const poll = (question: string) => within(screen.getByRole("article", { name: question }));
+    const votes = async (by: Browser, of: string) => (await ofType(by, g, "Vote")).filter((v) => v.parent_id === of);
+    const answers = async (by: Browser, of: string, user: string) => fields<Fields["Vote"]>((await votes(by, of)).find((v) => v.author === user)).answers;
+
+    // A choice poll, from the form.
+    fireEvent.change(form().getByLabelText("Question"), { target: { value: "Where?" } });
+    fireEvent.change(form().getByLabelText("Option 1"), { target: { value: "Pub" } });
+    fireEvent.change(form().getByLabelText("Option 2"), { target: { value: "Club" } });
+    fireEvent.click(form().getByRole("button", { name: "Another option" }));
+    fireEvent.change(form().getByLabelText("Option 3"), { target: { value: "Home" } });
+    fireEvent.click(form().getByRole("button", { name: "Start the poll" }));
+    await screen.findByRole("article", { name: "Where?" });
+    await settled();
+    const where = (await ofType(a, g, "Poll"))[0];
+    const choice = fields<Fields["Poll"]>(where);
+    expect(choice).toMatchObject({ question: "Where?", kind: "Choice", multi: false });
+    expect(choice.closes_at).toBeUndefined();
+    expect(choice.options.map((o) => [o.text, o.pos])).toEqual([["Pub", 1], ["Club", 2], ["Home", 3]]);
+    const [pub, club] = choice.options.map((o) => o.id);
+    expect(poll("Where?").getAllByRole("radio").map((r) => [r.closest("label")!.textContent, (r as HTMLInputElement).checked])).toEqual([["Pub", false], ["Club", false], ["Home", false]]);
+    expect(poll("Where?").getByRole("status").textContent).toBe("You have not answered yet.");
+
+    // Voting shows one's own answer.
+    fireEvent.click(poll("Where?").getByRole("radio", { name: "Pub" }));
+    await waitFor(() => expect(poll("Where?").getByRole("status").textContent).toBe("Your answer: Pub"));
+    expect(poll("Where?").getByRole("radio", { name: "Pub" })).toHaveProperty("checked", true);
+    await settled();
+    expect(await answers(a, where.id, A)).toEqual([{ option_id: pub, answer: "Yes" }]);
+
+    // Voting again changes it and adds none: one vote per person per poll.
+    fireEvent.click(poll("Where?").getByRole("radio", { name: "Club" }));
+    await waitFor(() => expect(poll("Where?").getByRole("status").textContent).toBe("Your answer: Club"));
+    expect(poll("Where?").getAllByRole("radio").map((r) => (r as HTMLInputElement).checked)).toEqual([false, true, false]);
+    await settled();
+    expect(await votes(a, where.id)).toHaveLength(1);
+    expect(await answers(a, where.id, A)).toEqual([{ option_id: club, answer: "Yes" }]);
+    await b.core.sync();
+    expect(await votes(b, where.id)).toHaveLength(1);
+    expect(await answers(b, where.id, A)).toEqual([{ option_id: club, answer: "Yes" }]);
+
+    // Another member's vote is theirs: this screen shows one's own, and adds nothing up.
+    await b.core.createObject(g, where.id, body("Vote", { answers: [{ option_id: pub, answer: "Yes" }] }));
+    await b.core.sync();
+    focus();
+    await waitFor(async () => expect(await votes(a, where.id)).toHaveLength(2));
+    await settled();
+    expect(poll("Where?").getByRole("status").textContent).toBe("Your answer: Club");
+    expect(poll("Where?").getAllByRole("radio").map((r) => (r as HTMLInputElement).checked)).toEqual([false, true, false]);
+    expect(screen.getByRole("article", { name: "Where?" }).textContent).not.toMatch(/Bob|\d answers?|votes?/);
+
+    // A dates poll: a yes, maybe or no on each date.
+    fireEvent.change(form().getByLabelText("Kind"), { target: { value: "Dates" } });
+    fireEvent.change(form().getByLabelText("Question"), { target: { value: "When?" } });
+    fireEvent.change(form().getByLabelText("Date 1"), { target: { value: "2026-12-30T19:00" } });
+    fireEvent.change(form().getByLabelText("Date 2"), { target: { value: "2026-12-31T19:00" } });
+    fireEvent.change(form().getByLabelText("Closes (optional)"), { target: { value: "2099-01-01T00:00" } });
+    fireEvent.click(form().getByRole("button", { name: "Start the poll" }));
+    await screen.findByRole("article", { name: "When?" });
+    await settled();
+    const when = (await ofType(a, g, "Poll")).find((p) => fields<Fields["Poll"]>(p).kind === "Dates")!;
+    const dates = fields<Fields["Poll"]>(when);
+    expect(dates).toMatchObject({ question: "When?", multi: true, closes_at: new Date("2099-01-01T00:00").getTime() });
+    expect(dates.options.map((o) => [o.text, o.slot, o.pos])).toEqual([["", new Date("2026-12-30T19:00").getTime(), 1], ["", new Date("2026-12-31T19:00").getTime(), 2]]);
+    const [d1, d2] = dates.options.map((o) => o.id);
+    // Newest first.
+    expect(screen.getAllByRole("article").map((p) => p.getAttribute("aria-label"))).toEqual(["When?", "Where?"]);
+    const slots = () => poll("When?").getAllByRole("group").map((slot) => within(slot));
+    expect(slots()).toHaveLength(2);
+    expect(slots()[0].getAllByRole("radio").map((r) => r.closest("label")!.textContent)).toEqual(["Yes", "Maybe", "No"]);
+    fireEvent.click(slots()[0].getByRole("radio", { name: "Yes" }));
+    await waitFor(() => expect(slots()[0].getByRole("radio", { name: "Yes" })).toHaveProperty("checked", true));
+    await settled();
+    fireEvent.click(slots()[1].getByRole("radio", { name: "Maybe" }));
+    await waitFor(() => expect(slots()[1].getByRole("radio", { name: "Maybe" })).toHaveProperty("checked", true));
+    await settled();
+    expect(await answers(a, when.id, A)).toEqual([{ option_id: d1, answer: "Yes" }, { option_id: d2, answer: "Maybe" }]);
+    fireEvent.click(slots()[0].getByRole("radio", { name: "No" }));
+    await waitFor(() => expect(slots()[0].getByRole("radio", { name: "No" })).toHaveProperty("checked", true));
+    expect(slots()[0].getByRole("radio", { name: "Yes" })).toHaveProperty("checked", false);
+    await settled();
+    expect(await votes(a, when.id)).toHaveLength(1);
+    await b.core.sync();
+    expect((await answers(b, when.id, A)).sort((x, y) => (x.option_id === d1 ? -1 : y.option_id === d1 ? 1 : 0))).toEqual([{ option_id: d1, answer: "No" }, { option_id: d2, answer: "Maybe" }]);
+    // The choice poll's vote is untouched by all of this.
+    expect(await answers(b, where.id, A)).toEqual([{ option_id: club, answer: "Yes" }]);
+
+    // Several answers where the poll allows them; taking one's answer back leaves none.
+    fireEvent.change(form().getByLabelText("Kind"), { target: { value: "Choice" } });
+    fireEvent.change(form().getByLabelText("Question"), { target: { value: "What to bring?" } });
+    fireEvent.change(form().getByLabelText("Option 1"), { target: { value: "Wine" } });
+    fireEvent.change(form().getByLabelText("Option 2"), { target: { value: "Cheese" } });
+    fireEvent.click(form().getByLabelText("Several answers allowed"));
+    fireEvent.click(form().getByRole("button", { name: "Start the poll" }));
+    await screen.findByRole("article", { name: "What to bring?" });
+    await settled();
+    const bring = (await ofType(a, g, "Poll")).find((p) => fields<Fields["Poll"]>(p).question === "What to bring?")!;
+    expect(fields<Fields["Poll"]>(bring).multi).toBe(true);
+    fireEvent.click(poll("What to bring?").getByRole("checkbox", { name: "Wine" }));
+    await waitFor(() => expect(poll("What to bring?").getByRole("status").textContent).toBe("Your answer: Wine"));
+    await settled();
+    fireEvent.click(poll("What to bring?").getByRole("checkbox", { name: "Cheese" }));
+    await waitFor(() => expect(poll("What to bring?").getByRole("status").textContent).toBe("Your answer: Wine, Cheese"));
+    await settled();
+    fireEvent.click(poll("What to bring?").getByRole("checkbox", { name: "Wine" }));
+    await waitFor(() => expect(poll("What to bring?").getByRole("status").textContent).toBe("Your answer: Cheese"));
+    await settled();
+    expect(await votes(a, bring.id)).toHaveLength(1);
+    fireEvent.click(poll("What to bring?").getByRole("button", { name: "Take my answer back" }));
+    await waitFor(() => expect(poll("What to bring?").getByRole("status").textContent).toBe("You have not answered yet."));
+    await settled();
+    expect(await votes(a, bring.id)).toEqual([]);
+
+    // Another member's poll is voted on like one's own, and is theirs to delete.
+    const theirs = await b.core.createObject(g, undefined, body("Poll", { question: "Bob asks", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "Fine", pos: 1 }], multi: false }));
+    await b.core.sync();
+    focus();
+    await screen.findByRole("article", { name: "Bob asks" });
+    expect(poll("Bob asks").queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(poll("Where?").getByRole("button", { name: "Delete" })).toBeDefined();
+    fireEvent.click(poll("Bob asks").getByRole("radio", { name: "Fine" }));
+    await waitFor(() => expect(poll("Bob asks").getByRole("status").textContent).toBe("Your answer: Fine"));
+    await settled();
+    await b.core.sync();
+    expect((await votes(b, theirs)).map((v) => v.author)).toEqual([A]);
+    expect((await votes(b, where.id)).map((v) => v.author).sort()).toEqual([A, B].sort());
+    done();
+  });
 });
