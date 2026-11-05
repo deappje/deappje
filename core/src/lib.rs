@@ -21,12 +21,13 @@
 //! [`kratos`] (signing in), [`harness`] (the in-memory models the tests
 //! drive). Beside them the derivations, pure functions over what the
 //! device holds that every shell shows and none computes: [`civil`]
-//! (dates), [`timeline`].
+//! (dates), [`timeline`], [`calendar`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod api;
+pub mod calendar;
 pub mod civil;
 pub mod connect;
 pub mod crypto;

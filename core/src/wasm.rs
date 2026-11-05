@@ -267,6 +267,44 @@ export interface TimelineEntry {
     reactions: ReactionCount[];
 }
 
+/** A position on the map, degrees. */
+export interface Geo {
+    lat: number;
+    lng: number;
+}
+
+/**
+ * One entry of the calendar: an event, one occurrence of a yearly event, or a member's birthday in one year.
+ * An all-day entry is its days (`first_day` to `last_day`, both inclusive, wherever the reader is); a timed
+ * one its instants, and which local day it falls on is the shell's to say.
+ */
+export interface CalendarEntry {
+    /** Names the entry among a group's, the same on every device: the object's id, with `@<year>` for a yearly occurrence. */
+    key: string;
+    kind: "event" | "birthday";
+    /** The event, or the member profile the birthday comes from. */
+    object_id: string;
+    /** A birthday only: whose. */
+    user_id?: string;
+    /** The event's title; a birthday's is the member's display name. */
+    title: string;
+    all_day: boolean;
+    /** The instant, or midnight UTC of `first_day`. */
+    starts_ms: number;
+    /** The instant, or midnight UTC of `last_day`. */
+    ends_ms: number;
+    /** `YYYY-MM-DD`: an all-day entry's own first day; a timed one's UTC date. */
+    first_day: string;
+    /** `YYYY-MM-DD`, inclusive. */
+    last_day: string;
+    location: string;
+    geo?: Geo;
+    /** One occurrence of an entry that recurs every year. */
+    yearly: boolean;
+    /** A yearly entry only: the years since its first; the age a birthday brings, absent without a birth year. */
+    years?: number;
+}
+
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
     kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
@@ -857,6 +895,17 @@ impl WasmCore {
     pub async fn timeline(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "TimelineKind[] | undefined")] kinds: JsValue, offset: Option<u32>, limit: Option<u32>) -> Result<JsValue, JsValue> {
         let kinds = if kinds.is_undefined() || kinds.is_null() { Vec::new() } else { deserialize(kinds, "kinds")? };
         serialize(&self.inner.timeline(id(&group_id, "groupId")?, kinds, offset.unwrap_or(0), limit.unwrap_or(0)).await)
+    }
+
+    /// A group's calendar over a range: events and member birthdays,
+    /// `yearly` expanded, by start. `firstDay` and `lastDay` are the local
+    /// days shown (`YYYY-MM-DD`, inclusive: all-day entries are matched
+    /// against them); `fromMs` and `toMs` the instants those days begin
+    /// and end at here (`toMs` exclusive: timed entries are matched
+    /// against them).
+    #[wasm_bindgen(unchecked_return_type = "CalendarEntry[]")]
+    pub async fn calendar(&self, group_id: String, first_day: String, last_day: String, from_ms: f64, to_ms: f64) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.calendar(id(&group_id, "groupId")?, first_day, last_day, from_ms as i64, to_ms as i64).await.map_err(js_error)?)
     }
 
     // ---- Notes ----

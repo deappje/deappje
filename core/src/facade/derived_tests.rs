@@ -6,7 +6,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::*;
-use crate::civil::{DAY_MS, HOUR_MS};
+use crate::calendar::CalendarKind;
+use crate::civil::{DAY_MS, Date, HOUR_MS};
 use crate::harness::{ModelServer, block_on};
 use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, SoftwareDeviceKey};
 use crate::timeline::{TimelineEntry, TimelineKind};
@@ -170,4 +171,62 @@ fn f70_the_timeline_is_the_same_on_every_device_and_folds_activity() {
     a.sync();
     b.sync();
     assert_eq!(block_on(b.core.timeline(g, Vec::new(), 0, 0)).iter().map(|e| e.kind).collect::<Vec<_>>(), vec![TimelineKind::Post]);
+}
+
+// ---- F71: the calendar ----
+
+fn at(year: i64, month: u32, day: u32, hour: i64) -> i64 {
+    Date::new(year, month, day).expect("a date").to_ms() + hour * HOUR_MS
+}
+
+#[test]
+fn f71_the_calendar_is_events_and_birthdays_with_yearly_expanded() {
+    let (_server, a, b, g) = two_in_a_group();
+    let dinner = a.create(g, None, ObjectBody::Event(Event { title: "Dinner".into(), starts: at(2026, 11, 20, 18), ends: at(2026, 11, 20, 22), location: "Home".into(), geo: Some(Geo { lat: 52.37, lng: 4.9 }), ..Default::default() }));
+    let trip = a.create(g, None, ObjectBody::Event(Event { title: "Trip".into(), starts: at(2026, 11, 28, 0), ends: at(2026, 12, 1, 0), all_day: true, ..Default::default() }));
+    let oma = a.create(g, None, ObjectBody::Event(Event { title: "Oma".into(), starts: at(1950, 11, 30, 0), ends: at(1950, 11, 30, 0), all_day: true, yearly: true, ..Default::default() }));
+    let anna = a.create(g, None, ObjectBody::MemberProfile(MemberProfile { display_name: "Anna".into(), birthday: Some(Birthday { month: 11, day: 5, year: Some(1990) }), ..Default::default() }));
+    let bob = b.create(g, None, ObjectBody::MemberProfile(MemberProfile { display_name: "Bob".into(), birthday: Some(Birthday { month: 2, day: 29, year: None }), ..Default::default() }));
+    b.sync();
+    a.sync();
+    b.sync();
+
+    // November 2026 as a reader in Amsterdam sees it (UTC+1).
+    let november = |d: &Device| block_on(d.core.calendar(g, "2026-11-01".into(), "2026-11-30".into(), at(2026, 10, 31, 23), at(2026, 11, 30, 23))).unwrap();
+    let found = november(&a);
+    assert_eq!(found, november(&b), "one calendar for every device");
+    assert_eq!(found.iter().map(|e| (e.kind, e.title.as_str(), e.first_day.as_str(), e.last_day.as_str())).collect::<Vec<_>>(), vec![
+        (CalendarKind::Birthday, "Anna", "2026-11-05", "2026-11-05"),
+        (CalendarKind::Event, "Dinner", "2026-11-20", "2026-11-20"),
+        (CalendarKind::Event, "Trip", "2026-11-28", "2026-12-01"),
+        (CalendarKind::Event, "Oma", "2026-11-30", "2026-11-30"),
+    ]);
+    assert_eq!((found[0].key.clone(), found[0].object_id, found[0].user_id, found[0].years, found[0].all_day, found[0].yearly), (format!("{anna}@2026"), anna, Some(ANNA), Some(36), true, true));
+    assert_eq!((found[1].key.clone(), found[1].starts_ms, found[1].ends_ms, found[1].all_day, found[1].location.as_str(), found[1].geo.clone()), (dinner.to_string(), at(2026, 11, 20, 18), at(2026, 11, 20, 22), false, "Home", Some(Geo { lat: 52.37, lng: 4.9 })));
+    assert_eq!((found[2].key.clone(), found[2].all_day, found[2].yearly, found[2].years), (trip.to_string(), true, false, None));
+    assert_eq!((found[3].key.clone(), found[3].years), (format!("{oma}@2026"), Some(76)));
+
+    // Bob's 29 February: the 28th in a year without one, the 29th in a leap year.
+    let february = |year: i64, last: u32| block_on(a.core.calendar(g, format!("{year}-02-01"), format!("{year}-02-{last}"), at(year, 2, 1, 0), at(year, 3, 1, 0))).unwrap();
+    assert_eq!(february(2027, 28).iter().map(|e| (e.object_id, e.first_day.clone(), e.years)).collect::<Vec<_>>(), vec![(bob, "2027-02-28".to_owned(), None)]);
+    assert_eq!(february(2028, 29)[0].first_day, "2028-02-29");
+
+    // An all-day entry is its days: a reader west of UTC showing 27 November
+    // does not get the trip that starts on the 28th, though their day runs
+    // into the 28th in UTC.
+    let west = block_on(a.core.calendar(g, "2026-11-27".into(), "2026-11-27".into(), at(2026, 11, 27, 8), at(2026, 11, 28, 8))).unwrap();
+    assert!(west.is_empty(), "{west:?}");
+
+    // What is no range is refused.
+    for (first, last, from, to) in [("2026-11-31", "2026-12-01", 0, 1), ("2026-11-02", "2026-11-01", at(2026, 11, 1, 0), at(2026, 11, 2, 0)), ("2026-11-01", "2026-11-30", 0, at(2026, 11, 30, 0)), ("2026-11-01", "2026-11-30", at(2026, 11, 1, 0), i64::MAX)] {
+        assert!(matches!(block_on(a.core.calendar(g, first.into(), last.into(), from, to)), Err(CoreError::Invalid { .. })), "{first} {last}");
+    }
+
+    // An edit moves the entry on both; a delete takes it away.
+    a.edit(g, dinner, ObjectBody::Event(Event { title: "Dinner".into(), starts: at(2026, 12, 20, 18), ends: at(2026, 12, 20, 22), ..Default::default() }));
+    block_on(a.core.delete_object(g, oma)).unwrap();
+    a.sync();
+    b.sync();
+    assert_eq!(november(&b).iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["Anna", "Trip"]);
+    assert_eq!(b.user, BOB);
 }

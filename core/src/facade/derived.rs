@@ -7,8 +7,14 @@
 
 use uuid::Uuid;
 
-use super::Core;
+use super::{Core, CoreError};
+use crate::calendar::CalendarEntry;
+use crate::civil::{DAY_MS, Date};
 use crate::timeline::{TimelineEntry, TimelineKind};
+
+fn invalid(reason: &str) -> CoreError {
+    CoreError::Invalid { reason: reason.to_owned() }
+}
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 impl Core {
@@ -26,5 +32,30 @@ impl Core {
         let inner = self.inner.lock().await;
         let groups: Vec<(Uuid, Vec<super::ObjectView>)> = inner.with_subgroups(group_id).into_iter().map(|g| (g, inner.views(g))).collect();
         crate::timeline::project(&groups, inner.user_id, &kinds, offset, limit)
+    }
+
+    // ---- The calendar ----
+
+    /// A group's calendar over a range: its events and its members'
+    /// birthdays, `yearly` expanded into one entry per year, by start
+    /// ([`crate::calendar`]). The range is said twice, because the core
+    /// knows no time zone: `first_day` and `last_day` are the local days
+    /// the shell shows (`YYYY-MM-DD`, both inclusive), which all-day
+    /// entries and birthdays are matched against; `from_ms` and `to_ms`
+    /// are the instants those days begin and end at where the shell is
+    /// (`to_ms` exclusive), which timed entries are matched against.
+    /// `Invalid` when a day is not a date, the range runs backwards, or
+    /// the instants are more than two days off the days.
+    pub async fn calendar(&self, group_id: Uuid, first_day: String, last_day: String, from_ms: i64, to_ms: i64) -> Result<Vec<CalendarEntry>, CoreError> {
+        let first = Date::parse(&first_day).ok_or_else(|| invalid("first_day is not a date (YYYY-MM-DD)"))?;
+        let last = Date::parse(&last_day).ok_or_else(|| invalid("last_day is not a date (YYYY-MM-DD)"))?;
+        if last < first || to_ms < from_ms {
+            return Err(invalid("the range ends before it starts"));
+        }
+        if from_ms < first.to_ms() - 2 * DAY_MS || to_ms > last.to_ms() + 3 * DAY_MS {
+            return Err(invalid("from_ms and to_ms are not the instants of the days named"));
+        }
+        let inner = self.inner.lock().await;
+        Ok(crate::calendar::calendar(&inner.views(group_id), &crate::calendar::Range { first_day: first, last_day: last, from_ms, to_ms }))
     }
 }
