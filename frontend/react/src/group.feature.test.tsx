@@ -242,10 +242,13 @@ describe("a group's members, invites and settings", () => {
 
     // The upload quality for this group is this browser's own: nothing of it is written to the group.
     const before = (await b.core.listObjects(g)).map((o) => [o.id, o.edited_at_ms]);
-    expect(uploadQuality(g)).toBe("medium");
-    fireEvent.change(screen.getByLabelText("Upload quality for this group"), { target: { value: "small" } });
-    expect(uploadQuality(g)).toBe("small");
-    expect(uploadQuality("another-group")).toBe("medium");
+    expect(uploadQuality(g)).toBe("standard");
+    expect(within(screen.getByLabelText("Upload quality for this group")).getAllByRole("option").map((o) => o.textContent)).toEqual(["As this browser's: Standard (1600 px)", "Standard (1600 px)", "High (2560 px)", "Original (the file as picked)"]);
+    // The setting says what original keeps.
+    expect(screen.getByText(/Original uploads the file whole/)).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Upload quality for this group"), { target: { value: "high" } });
+    expect(uploadQuality(g)).toBe("high");
+    expect(uploadQuality("another-group")).toBe("standard");
     expect((await b.core.listObjects(g)).map((o) => [o.id, o.edited_at_ms])).toEqual(before);
     cleanup();
 
@@ -271,11 +274,12 @@ describe("a group's members, invites and settings", () => {
     expect(copied).toEqual([pairing]);
     expect(screen.getByText(await a.core.deviceId())).toBeDefined();
     // This browser's upload quality, for every group without one of its own.
-    expect(screen.getByLabelText("Upload quality")).toHaveProperty("value", "medium");
-    fireEvent.change(screen.getByLabelText("Upload quality"), { target: { value: "large" } });
-    expect(deviceQuality()).toBe("large");
-    expect(uploadQuality("another-group")).toBe("large");
-    expect(uploadQuality(g)).toBe("small");
+    expect(screen.getByLabelText("Upload quality")).toHaveProperty("value", "standard");
+    expect(screen.getByText(/Original uploads the file whole/)).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Upload quality"), { target: { value: "original" } });
+    expect(deviceQuality()).toBe("original");
+    expect(uploadQuality("another-group")).toBe("original");
+    expect(uploadQuality(g)).toBe("high");
 
     // Sign out returns to sign-in: the core's session is over and the browser's is ended by Kratos.
     expect(screen.getByRole("link", { name: "Groups" })).toBeDefined();

@@ -45,13 +45,13 @@ describe("media", () => {
       return { entry, post, photos };
     };
 
-    // At the default quality, medium: 2048 on the longest edge.
+    // At the default quality, standard: 1600 on the longest edge.
     const first = await postWith("the harbour", fixedImage(source.width, source.height));
     expect(first.photos).toHaveLength(1);
     const photo = first.photos[0];
     const f = fields<Fields["Photo"]>(photo);
     expect(photo).toMatchObject({ author: A, pending: false });
-    expect([f.width, f.height, f.caption]).toEqual([2048, 1536, ""]);
+    expect([f.width, f.height, f.caption]).toEqual([1600, 1200, ""]);
 
     // The thumbnail: inside the value, at the fixed size, within the core's 64 KiB.
     expect(f.thumbnail.length).toBeGreaterThan(0);
@@ -69,23 +69,26 @@ describe("media", () => {
     const full = await b.core.downloadFile(g, photo.id, seen.full!);
     expect(f.full!.size).toBe(full.length + 24 + 16);
     const decoded = readEncoded(full);
-    expect(decoded).toMatchObject({ width: 2048, height: 1536, quality: QUALITIES.medium.jpeg });
-    for (const i of [0, 99, decoded.samples.length - 1]) expect(decoded.samples[i]).toBe(sampleAt(i, decoded.samples.length, 2048, 1536, source));
+    expect(decoded).toMatchObject({ width: 1600, height: 1200, quality: QUALITIES.standard.resize!.jpeg });
+    for (const i of [0, 99, decoded.samples.length - 1]) expect(decoded.samples[i]).toBe(sampleAt(i, decoded.samples.length, 1600, 1200, source));
     // One decode for the one file, let go of afterwards; the form is empty again.
     expect([raster.decoded, raster.closed]).toEqual([1, 1]);
     expect(screen.getByRole("textbox", { name: "Write a post" })).toHaveProperty("value", "");
     expect((screen.getByLabelText("Photos") as HTMLInputElement).files).toHaveLength(0);
 
     // This device's quality, then the group's own on top of it; several images at once.
-    setDeviceQuality("small");
+    setDeviceQuality("high");
     const second = await postWith("two more", fixedImage(source.width, source.height), fixedImage(600, 800));
-    expect(second.photos.map((p) => fields<Fields["Photo"]>(p)).map((p) => [p.width, p.height]).sort()).toEqual([[1280, 960], [600, 800]].sort());
+    expect(second.photos.map((p) => fields<Fields["Photo"]>(p)).map((p) => [p.width, p.height]).sort()).toEqual([[2560, 1920], [600, 800]].sort());
     expect(within(second.entry).getAllByRole("img")).toHaveLength(2);
-    setGroupQuality(g, "large");
-    const third = await postWith("as it is", fixedImage(source.width, source.height));
-    const large = fields<Fields["Photo"]>(third.photos[0]);
-    expect([large.width, large.height]).toEqual([4000, 3000]);
-    expect(readEncoded(await a.core.downloadFile(g, third.photos[0].id, large.full!))).toMatchObject({ width: 4000, height: 3000, quality: QUALITIES.large.jpeg });
+    // Original: the file as picked, whole and not encoded again; its size and its thumbnail are still the photo's.
+    setGroupQuality(g, "original");
+    const picked = fixedImage(source.width, source.height);
+    const third = await postWith("as it is", picked);
+    const whole = fields<Fields["Photo"]>(third.photos[0]);
+    expect([whole.width, whole.height]).toEqual([4000, 3000]);
+    expect(await a.core.downloadFile(g, third.photos[0].id, whole.full!)).toEqual(new Uint8Array(await picked.arrayBuffer()));
+    expect(readEncoded(Uint8Array.from(whole.thumbnail))).toMatchObject({ width: 320, height: 240 });
     for (const p of [...second.photos, ...third.photos]) expect(fields<Fields["Photo"]>(p).thumbnail.length).toBeLessThanOrEqual(THUMBNAIL_MAX_BYTES);
 
     // A file that is no image, and an upload that does not get through: said, and nothing is left behind.

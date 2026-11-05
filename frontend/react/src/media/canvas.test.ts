@@ -28,15 +28,15 @@ describe("the canvas raster", () => {
     });
 
     const file = new File([new Uint8Array(8)], "photo.heic");
-    const prepared = await prepare(file, "medium", canvasRaster);
+    const prepared = await prepare(file, "standard", canvasRaster);
     expect(decode).toHaveBeenCalledWith(file, { imageOrientation: "from-image" });
-    expect([prepared.width, prepared.height]).toEqual([2048, 1536]);
-    expect([...prepared.full]).toEqual([0xff, 0xd8, 2048 >> 8, 1536 >> 8]);
+    expect([prepared.width, prepared.height]).toEqual([1600, 1200]);
+    expect([...prepared.full]).toEqual([0xff, 0xd8, 1600 >> 8, 1200 >> 8]);
     expect([...prepared.thumbnail]).toEqual([0xff, 0xd8, 320 >> 8, 240 >> 8]);
     expect(calls).toEqual([
-      ["fillRect", "#fff", 0, 0, 2048, 1536],
-      ["drawImage", bitmap, 0, 0, 2048, 1536],
-      ["toBlob", 2048, 1536, "image/jpeg", 0.85],
+      ["fillRect", "#fff", 0, 0, 1600, 1200],
+      ["drawImage", bitmap, 0, 0, 1600, 1200],
+      ["toBlob", 1600, 1200, "image/jpeg", 0.82],
       ["fillRect", "#fff", 0, 0, 320, 240],
       ["drawImage", bitmap, 0, 0, 320, 240],
       ["toBlob", 320, 240, "image/jpeg", 0.8],
@@ -48,13 +48,13 @@ describe("the canvas raster", () => {
 
   it("says so when the browser cannot read the file or cannot encode", async () => {
     vi.stubGlobal("createImageBitmap", () => Promise.reject(new DOMException("The source image could not be decoded.")));
-    await expect(prepare(new File([], "empty"), "medium", canvasRaster)).rejects.toThrow("This file is not an image the browser can read.");
+    await expect(prepare(new File([], "empty"), "standard", canvasRaster)).rejects.toThrow("This file is not an image the browser can read.");
 
     const bitmap = { width: 10, height: 10, close: vi.fn() };
     vi.stubGlobal("createImageBitmap", async () => bitmap);
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ({ fillRect() {}, drawImage() {} }) as unknown as CanvasRenderingContext2D);
     vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(null));
-    await expect(prepare(new File([], "x"), "medium", canvasRaster)).rejects.toThrow("This browser could not encode the image.");
+    await expect(prepare(new File([], "x"), "standard", canvasRaster)).rejects.toThrow("This browser could not encode the image.");
     expect(bitmap.close).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { type Client, hasWebCryptoX25519, type Identity } from "../core";
-import { isQuality, QUALITIES } from "../media/image";
+import { isQuality, QUALITIES, QUALITY_NOTE } from "../media/image";
 import { Qr } from "../media/Qr";
 import { deviceQuality, setDeviceQuality } from "../media/quality";
 import type { SyncState } from "../sync";
@@ -92,7 +92,7 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
           ))}
         </select>
       </label>
-      <p className="notice">A photo is resized to this before it is encrypted, in every group that has no quality of its own.</p>
+      <p className="notice">For the photos you add in every group that has no quality of its own. {QUALITY_NOTE}</p>
       <label className="check">
         <input type="checkbox" checked={remember} onChange={(e) => onRemember(e.target.checked)} />
         Remember this browser

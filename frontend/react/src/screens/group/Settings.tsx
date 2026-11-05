@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { body, type GroupKind } from "../../core/objects";
-import { isQuality, QUALITIES, thumbnail } from "../../media/image";
+import { isQuality, QUALITIES, QUALITY_NOTE, thumbnail } from "../../media/image";
 import { useRaster } from "../../media/platform";
 import { deviceQuality, groupQuality, setGroupQuality } from "../../media/quality";
 import { inlineImage } from "../../media/show";
@@ -53,7 +53,7 @@ export function Settings(ctx: SectionProps) {
             ))}
           </select>
         </label>
-        <p className="meta">A photo is resized before it is encrypted, so this sets what every member gets of the photos you add here.</p>
+        <p className="meta">This sets what every member gets of the photos you add here. {QUALITY_NOTE}</p>
       </div>
     </>
   );

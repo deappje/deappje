@@ -25,8 +25,8 @@ describe("fit", () => {
 
 describe("prepare", () => {
   it("resizes the fixed image to each upload quality and encodes it at that quality", async () => {
-    for (const [quality, edge, jpeg] of [["small", 1280, 0.8], ["medium", 2048, 0.85], ["large", 4096, 0.9]] as const) {
-      expect(QUALITIES[quality]).toMatchObject({ edge, jpeg });
+    for (const [quality, edge, jpeg] of [["standard", 1600, 0.82], ["high", 2560, 0.88]] as const) {
+      expect(QUALITIES[quality].resize).toEqual({ edge, jpeg });
       const raster = testRaster();
       const prepared = await prepare(fixedImage(6000, 4000), quality, raster);
       const size = { width: edge, height: Math.round((edge * 4000) / 6000) };
@@ -37,11 +37,27 @@ describe("prepare", () => {
     }
   });
 
+  it("uploads the file as picked at original: its own bytes, its own size, and still a thumbnail", async () => {
+    expect(QUALITIES.original.resize).toBeUndefined();
+    const raster = testRaster();
+    const file = fixedImage(6000, 4000);
+    const prepared = await prepare(file, "original", raster);
+    expect(prepared.full).toEqual(new Uint8Array(await file.arrayBuffer()));
+    expect([prepared.width, prepared.height]).toEqual([6000, 4000]);
+    // The only thing encoded is the thumbnail, at its fixed size.
+    expect(raster.encodes).toEqual([{ width: 320, height: 213, quality: 0.8 }]);
+    expect(readEncoded(prepared.thumbnail)).toMatchObject({ width: 320, height: 213 });
+    expect(prepared.thumbnail.length).toBeLessThanOrEqual(THUMBNAIL_MAX_BYTES);
+    expect([raster.decoded, raster.closed]).toEqual([1, 1]);
+    // What is no image is refused at original too: a photo has a size and a thumbnail.
+    await expect(prepare(new File([new Uint8Array(40)], "notes.txt"), "original", raster)).rejects.toThrow("not an image");
+  });
+
   it("draws the whole image, not a part of it", async () => {
     const source = { width: 4000, height: 3000 };
-    const prepared = await prepare(fixedImage(source.width, source.height), "small", testRaster());
+    const prepared = await prepare(fixedImage(source.width, source.height), "standard", testRaster());
     const { width, height, samples } = readEncoded(prepared.full);
-    expect([width, height]).toEqual([1280, 960]);
+    expect([width, height]).toEqual([1600, 1200]);
     for (const i of [0, 1, 17, samples.length >> 1, samples.length - 1]) expect(samples[i]).toBe(sampleAt(i, samples.length, width, height, source));
     // The last sample is from the image's far corner region, the first from its origin.
     expect(samples[0]).toBe(0);
@@ -50,32 +66,32 @@ describe("prepare", () => {
   });
 
   it("uploads an image already inside the quality at its own size, and a portrait upright", async () => {
-    const small = await prepare(fixedImage(800, 600), "medium", testRaster());
+    const small = await prepare(fixedImage(800, 600), "high", testRaster());
     expect([small.width, small.height]).toEqual([800, 600]);
     expect(readEncoded(small.full)).toMatchObject({ width: 800, height: 600 });
-    const portrait = await prepare(fixedImage(3000, 4000), "medium", testRaster());
-    expect([portrait.width, portrait.height]).toEqual([1536, 2048]);
+    const portrait = await prepare(fixedImage(3000, 4000), "high", testRaster());
+    expect([portrait.width, portrait.height]).toEqual([1920, 2560]);
     expect(readEncoded(portrait.thumbnail)).toMatchObject({ width: 240, height: 320 });
   });
 
   it("makes the thumbnail at the fixed size, whatever the upload quality", async () => {
-    for (const quality of ["small", "medium", "large"] as const) {
+    for (const quality of ["standard", "high", "original"] as const) {
       const prepared = await prepare(fixedImage(4000, 3000), quality, testRaster());
       expect(readEncoded(prepared.thumbnail)).toMatchObject({ width: THUMBNAIL_EDGE, height: 240, quality: 0.8 });
       expect(prepared.thumbnail.length).toBeLessThanOrEqual(THUMBNAIL_MAX_BYTES);
     }
     // A small image's thumbnail is the image: nothing is enlarged.
-    expect(readEncoded((await prepare(fixedImage(100, 80), "medium", testRaster())).thumbnail)).toMatchObject({ width: 100, height: 80 });
+    expect(readEncoded((await prepare(fixedImage(100, 80), "standard", testRaster())).thumbnail)).toMatchObject({ width: 100, height: 80 });
   });
 
   it("lets go of the picture when the encoder fails, and refuses what is no image", async () => {
     const raster = testRaster();
-    await expect(prepare(new File([new Uint8Array(40)], "notes.txt"), "medium", raster)).rejects.toThrow("not an image");
+    await expect(prepare(new File([new Uint8Array(40)], "notes.txt"), "standard", raster)).rejects.toThrow("not an image");
     expect([raster.decoded, raster.closed]).toEqual([0, 0]);
     const failing = testRaster();
     const decode = failing.decode;
     failing.decode = async (file) => ({ ...(await decode(file)), encode: () => Promise.reject(new Error("out of memory")) });
-    await expect(prepare(fixedImage(10, 10), "medium", failing)).rejects.toThrow("out of memory");
+    await expect(prepare(fixedImage(10, 10), "standard", failing)).rejects.toThrow("out of memory");
     expect([failing.decoded, failing.closed]).toEqual([1, 1]);
   });
 });
@@ -115,7 +131,7 @@ describe("the thumbnail's budget", () => {
   it("holds for every shape of image at every quality", async () => {
     for (const [w, h] of [[4000, 3000], [3000, 4000], [12_000, 500], [320, 240], [64, 64], [1, 1]]) {
       for (const density of [1 / 64, 1, 2.5]) {
-        const prepared = await prepare(fixedImage(w, h), "small", testRaster(density, density > 2));
+        const prepared = await prepare(fixedImage(w, h), "standard", testRaster(density, density > 2));
         expect(prepared.thumbnail.length, `${w}x${h} at ${density}`).toBeLessThanOrEqual(THUMBNAIL_MAX_BYTES);
         const thumb = readEncoded(prepared.thumbnail);
         expect(Math.max(thumb.width, thumb.height)).toBeLessThanOrEqual(THUMBNAIL_EDGE);
@@ -130,28 +146,29 @@ describe("the upload quality", () => {
     return { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k) };
   }
 
-  it("is medium until chosen, per device, and a group's own choice comes first", () => {
+  it("is standard until chosen, per device, and a group's own choice comes first", () => {
     const s = store();
-    expect(deviceQuality(s)).toBe("medium");
-    expect(uploadQuality("g1", s)).toBe("medium");
-    setDeviceQuality("small", s);
-    expect(deviceQuality(s)).toBe("small");
-    expect(uploadQuality("g1", s)).toBe("small");
-    setGroupQuality("g1", "large", s);
-    expect(groupQuality("g1", s)).toBe("large");
-    expect(uploadQuality("g1", s)).toBe("large");
-    expect(uploadQuality("g2", s)).toBe("small");
+    expect(deviceQuality(s)).toBe("standard");
+    expect(uploadQuality("g1", s)).toBe("standard");
+    setDeviceQuality("high", s);
+    expect(deviceQuality(s)).toBe("high");
+    expect(uploadQuality("g1", s)).toBe("high");
+    setGroupQuality("g1", "original", s);
+    expect(groupQuality("g1", s)).toBe("original");
+    expect(uploadQuality("g1", s)).toBe("original");
+    expect(uploadQuality("g2", s)).toBe("high");
     setGroupQuality("g1", undefined, s);
     expect(groupQuality("g1", s)).toBeUndefined();
-    expect(uploadQuality("g1", s)).toBe("small");
+    expect(uploadQuality("g1", s)).toBe("high");
   });
 
   it("falls back to the default over a store that refuses or holds something else", () => {
     const refusing = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); }, removeItem: () => { throw new Error("denied"); } };
-    expect(uploadQuality("g1", refusing)).toBe("medium");
-    expect(() => setDeviceQuality("large", refusing)).not.toThrow();
+    expect(uploadQuality("g1", refusing)).toBe("standard");
+    expect(() => setDeviceQuality("high", refusing)).not.toThrow();
     const s = store();
-    s.setItem("deappje.quality", "enormous");
-    expect(deviceQuality(s)).toBe("medium");
+    // A choice of before the three were settled is no choice any more.
+    s.setItem("deappje.quality", "medium");
+    expect(deviceQuality(s)).toBe("standard");
   });
 });
