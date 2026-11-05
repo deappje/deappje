@@ -82,6 +82,24 @@ kt_jvm_library(
     ],
 )
 
+# --- The model ---
+# The screens' state holder (model/): every call into the core and what each
+# screen shows, in plain Kotlin with no Android and no Compose in it, so the
+# feature suite drives it on the JVM over the in-memory server
+# (docs/01-deappje/03-testing.md, "Screens"). The app compiles the same
+# sources.
+MODEL_SRCS = glob(["src/main/kotlin/com/deappje/android/model/*.kt"])
+
+kt_jvm_library(
+    name = "model_host",
+    srcs = MODEL_SRCS,
+    target_compatible_with = APPS,
+    deps = [
+        ":bindings_host",
+        "@maven_host//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
 # --- The app ---
 # The Compose compiler, built for the toolchain's Kotlin.
 kt_compiler_plugin(
@@ -143,27 +161,35 @@ android_binary(
 )
 
 # --- The tests ---
-# Each seam against the bindings with the host core, and one end-to-end run
-# over the in-memory server (two users, two devices, one group). The host
-# core is a data dependency; HostCore.kt puts its directory on JNA's path.
+# Each seam against the bindings with the host core; one end-to-end run over
+# the in-memory server (two users, two devices, one group); and the feature
+# suite every shell carries (docs/01-deappje/03-testing.md, "Feature
+# suites"), each scenario a test named by its F number, in a handful of
+# targets. The host core is a data dependency; HostCore.kt puts its
+# directory on JNA's path.
 TEST_DEPS = [
     ":bindings_host",
+    ":model_host",
     ":shell_host",
     ":test_support",
     "@maven_host//:junit_junit",
     "@maven_host//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
 ]
 
+TESTS = "src/test/kotlin/com/deappje/android/"
+
 kt_jvm_library(
     name = "test_support",
     testonly = True,
     srcs = [
-        "src/test/kotlin/com/deappje/android/HostCore.kt",
-        "src/test/kotlin/com/deappje/android/MemorySeams.kt",
+        TESTS + "HostCore.kt",
+        TESTS + "MemorySeams.kt",
+        TESTS + "World.kt",
     ],
     target_compatible_with = APPS,
     deps = [
         ":bindings_host",
+        ":model_host",
         ":shell_host",
         "@maven_host//:junit_junit",
     ],
@@ -173,7 +199,7 @@ kt_jvm_library(
     kt_jvm_test(
         name = test,
         size = "small",
-        srcs = ["src/test/kotlin/com/deappje/android/%s.kt" % test],
+        srcs = [TESTS + "%s.kt" % test],
         data = ["//core:core_host"],
         target_compatible_with = APPS,
         test_class = "com.deappje.android.%s" % test,
@@ -192,7 +218,7 @@ kt_jvm_library(
 kt_jvm_test(
     name = "OkHttpTransportTest",
     size = "small",
-    srcs = ["src/test/kotlin/com/deappje/android/OkHttpTransportTest.kt"],
+    srcs = [TESTS + "OkHttpTransportTest.kt"],
     data = ["//core:core_host"],
     target_compatible_with = APPS,
     test_class = "com.deappje.android.OkHttpTransportTest",
@@ -200,4 +226,49 @@ kt_jvm_test(
         "@maven_host//:com_squareup_okhttp3_mockwebserver",
         "@maven_host//:com_squareup_okhttp3_okhttp",
     ],
+)
+
+# The feature suite. A target is one JUnit suite or class; `test_summary =
+# detailed` (.bazelrc) prints every scenario by its F number.
+#   CoreFeatureSuite   F01-F17 and F40-F43: the core through the bindings.
+#   ObjectsFeatureTest F20-F35: every object type.
+#   ShellFeatureSuite  F50 and F60 on: the dispatcher and the screens' model.
+kt_jvm_test(
+    name = "CoreFeatureSuite",
+    size = "small",
+    srcs = [
+        TESTS + "ConflictsFeatureTest.kt",
+        TESTS + "CoreSuite.kt",
+        TESTS + "GroupsFeatureTest.kt",
+        TESTS + "HistoryFeatureTest.kt",
+        TESTS + "SessionFeatureTest.kt",
+    ],
+    data = ["//core:core_host"],
+    target_compatible_with = APPS,
+    test_class = "com.deappje.android.CoreFeatureSuite",
+    deps = TEST_DEPS,
+)
+
+kt_jvm_test(
+    name = "ObjectsFeatureTest",
+    size = "small",
+    srcs = [TESTS + "ObjectsFeatureTest.kt"],
+    data = ["//core:core_host"],
+    target_compatible_with = APPS,
+    test_class = "com.deappje.android.ObjectsFeatureTest",
+    deps = TEST_DEPS,
+)
+
+kt_jvm_test(
+    name = "ShellFeatureSuite",
+    size = "small",
+    srcs = [
+        TESTS + "ScreensFeatureTest.kt",
+        TESTS + "ShellSuite.kt",
+        TESTS + "WakeUpsFeatureTest.kt",
+    ],
+    data = ["//core:core_host"],
+    target_compatible_with = APPS,
+    test_class = "com.deappje.android.ShellFeatureSuite",
+    deps = TEST_DEPS,
 )

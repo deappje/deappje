@@ -31,11 +31,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.deappje.android.model.Screen
+import com.deappje.android.model.UiState
 
 /** The groups the user is in, a new one, joining by a pasted link, and the way to the approvals. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GroupsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostState) {
+fun GroupsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
     var newGroup by remember { mutableStateOf<String?>(null) }
     var link by remember { mutableStateOf("") }
     Scaffold(
@@ -43,10 +45,10 @@ fun GroupsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostStat
             TopAppBar(
                 title = { Text("Groups") },
                 actions = {
-                    TextButton(onClick = { model.show(Screen.Approvals) }) {
+                    TextButton(onClick = { run { open(Screen.Approvals) } }) {
                         Text(if (state.pending.isEmpty()) "Approvals" else "Approvals (${state.pending.size})")
                     }
-                    TextButton(onClick = model::logout) { Text("Sign out") }
+                    TextButton(onClick = { run { logout() } }) { Text("Sign out") }
                 },
             )
         },
@@ -54,6 +56,7 @@ fun GroupsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostStat
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding)) {
+            SyncIndicator(state)
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = link,
@@ -63,7 +66,7 @@ fun GroupsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostStat
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { model.join(link); link = "" }, enabled = link.isNotBlank() && !state.busy) { Text("Join") }
+                Button(onClick = { val pasted = link; run { join(pasted) }; link = "" }, enabled = link.isNotBlank() && !state.busy) { Text("Join") }
             }
             Text(
                 "Signed in as ${state.email ?: state.userId.orEmpty()}. Device key: ${state.deviceKeyBackend}.",
@@ -74,17 +77,19 @@ fun GroupsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostStat
             LazyColumn {
                 items(state.groups, key = { it.view.id }) { group ->
                     ListItem(
-                        headlineContent = { Text(group.name ?: group.view.id) },
+                        headlineContent = { Text(group.name ?: if (group.waiting) "A group you joined" else "Unnamed group") },
                         supportingContent = {
                             Text(
                                 when {
-                                    !group.view.holdsKeys -> "Waiting for a member to approve this device"
+                                    group.waiting -> "Waiting for a member to approve this device"
                                     group.view.phase == "catching_up" -> "Catching up"
                                     else -> "Up to date"
                                 },
                             )
                         },
-                        modifier = Modifier.clickable(enabled = group.view.holdsKeys) { model.show(Screen.Group(group.view.id)) },
+                        modifier = Modifier
+                            .padding(start = (16 * group.depth).dp)
+                            .clickable(enabled = !group.waiting) { run { open(Screen.Group(group.view.id)) } },
                     )
                 }
             }
@@ -96,7 +101,7 @@ fun GroupsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostStat
             title = { Text("New group") },
             text = { OutlinedTextField(value = name, onValueChange = { newGroup = it }, label = { Text("Name") }, singleLine = true) },
             confirmButton = {
-                TextButton(onClick = { model.createGroup(name); newGroup = null }, enabled = name.isNotBlank()) { Text("Create") }
+                TextButton(onClick = { run { createGroup(name) }; newGroup = null }, enabled = name.isNotBlank()) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = { newGroup = null }) { Text("Cancel") } },
         )

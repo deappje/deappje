@@ -5,11 +5,11 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.deappje.android.AppGraph
 import com.deappje.android.DeappjeApplication
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -22,20 +22,20 @@ import kotlinx.coroutines.launch
  * re-read each time since no sync lists it.
  */
 class MainActivity : ComponentActivity() {
-    private val model: AppViewModel by viewModels { AppViewModel.factory((application as DeappjeApplication).graph) }
+    private val graph: AppGraph get() = (application as DeappjeApplication).graph
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         returned(intent)
         setContent {
             DeappjeTheme {
-                DeappjeApp(model, onSignIn = { model.signIn(::openInBrowser) })
+                DeappjeApp(graph.model, graph::run, onSignIn = ::signIn)
             }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
-                    model.refresh()
+                    graph.run { refresh() }
                     delay(SYNC_INTERVAL_MS)
                 }
             }
@@ -52,12 +52,15 @@ class MainActivity : ComponentActivity() {
     private fun returned(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == "deappje" && data.host == "auth") {
-            data.getQueryParameter("code")?.let(model::finishLogin)
+            data.getQueryParameter("code")?.let { code -> graph.run { finishLogin(code) } }
         }
     }
 
-    private fun openInBrowser(url: Uri) {
-        CustomTabsIntent.Builder().build().launchUrl(this, url)
+    /** The core starts the flow; the browser it continues in is a Custom Tab. */
+    private fun signIn() {
+        lifecycleScope.launch {
+            graph.model.signIn()?.let { url -> CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, Uri.parse(url)) }
+        }
     }
 
     private companion object {

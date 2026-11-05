@@ -17,9 +17,10 @@ object value, never holds a group key and never calls the server itself.
 | `maven_app_install.json`, `maven_host_install.json` | The pinned Maven graphs of the app and of the host tests (`MODULE.bazel`, the `# --- android/ ---` block). |
 | `src/main/kotlin/com/deappje/android/shell/` | The six seams in plain Kotlin, no Android API: `SecureRandomSource`, `SystemClock`, `FileStorage`, `EncryptedFileSecrets`, `SoftwareDeviceKey` with `X25519`, `OkHttpTransport`. The same sources are compiled for the host tests. |
 | `src/main/kotlin/com/deappje/android/keystore/` | The Android Keystore parts: the AES key the secrets file is sealed under, the X25519 key inside the Keystore (API 33+), and `DeviceKeys`, which decides between them. |
-| `src/main/kotlin/com/deappje/android/ui/` | `MainActivity` (the Custom Tab, the `deappje://auth` return, the foreground sync loop), `AppViewModel` (every call into the core), the Compose screens. |
+| `src/main/kotlin/com/deappje/android/model/` | `AppModel`: the screens' state and every call into the core, in plain Kotlin with no Android and no Compose in it; `WakeUps`, the push dispatcher. The same sources are compiled for the host tests. |
+| `src/main/kotlin/com/deappje/android/ui/` | `MainActivity` (the Custom Tab, the `deappje://auth` return, the foreground sync loop) and the Compose screens, which draw the model's state and turn a tap into one of its calls. |
 | `src/main/kotlin/com/deappje/android/push/` | The push-token seam; no provider is in the build. |
-| `src/test/kotlin/com/deappje/android/` | One `kt_jvm_test` per seam, and `EndToEndTest` over the in-memory server. |
+| `src/test/kotlin/com/deappje/android/` | One `kt_jvm_test` per seam, `EndToEndTest` over the in-memory server, and the feature suite (below). |
 
 ## The seams, as chosen
 
@@ -47,6 +48,34 @@ object value, never holds a group key and never calls the server itself.
   implements the interface and hands the token to `setPushToken("fcm", ...)`.
   Until then wake-ups are the foreground and the 30-second timer, which the
   core is designed for (`core/AGENTS.md`, "Wake-ups").
+
+## Tests
+
+Every test is a `kt_jvm_test` against the generated bindings with the host
+build of the core on JNA's path (`HostCore.kt`), so a Kotlin call that no
+longer matches the core's exported interface fails on a laptop or the Linux
+runner, before any emulator.
+
+The feature suite of `docs/01-deappje/03-testing.md` ("Feature suites") is
+here scenario by scenario, each test named by its F number, over the core's
+in-memory `ModelServer` with the seams in memory (`World.kt`) and nothing
+mocked in the core:
+
+| Target | Scenarios |
+|---|---|
+| `CoreFeatureSuite` | F01-F05 session and device, F06-F12 groups, F13-F17 history and the window, F40-F43 conflicts |
+| `ObjectsFeatureTest` | F20-F34 every object type (F35 is skipped by the document's own rule) |
+| `ShellFeatureSuite` | F50 the wake-up dispatcher, F60 and up the screens |
+
+**How a screen is tested.** The screen scenarios drive the screen's state
+holder, `AppModel`, and assert what it holds: Compose is not rendered in a
+test. Rendering Compose on the JVM under Bazel means Robolectric with an
+Android runtime jar per API level, or a second copy of every screen against
+Compose for desktop; neither builds cleanly beside rules_android's Starlark
+rules today. So the split is strict instead: `model/` holds every decision
+(what a row says, whether an action is offered, what a tap does) and is
+plain Kotlin the tests compile; `ui/` only draws it. A screen that grows a
+decision of its own is a screen the suite no longer covers.
 
 ## Building
 
