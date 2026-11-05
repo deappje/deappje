@@ -67,8 +67,11 @@ requesting device's public key before the tap, in order of how often they happen
    `invite_secret` object) recomputes the tag; a match proves the request came through that link
    and that the key is the one the joining device holds. A server cannot forge it.
 2. **By QR scan** (same room: a user's own new device, a friend sitting next to them). The
-   requesting device shows `{ device_id, fingerprint }`; the holder scans and approves the pending
-   request whose public key hashes to it.
+   requesting device shows a QR whose text is `deappje://pair/<device id>/<SHA-256 of its public
+   key, 64 hex>` (the core's `pairingCode`); the holder scans it and the core approves that
+   device's pending requests whose public key hashes to it (`approvePairing`), refusing a
+   mismatch. The whole hash, not the short fingerprint, so a swapped key is caught on 256 bits;
+   the fingerprint a person reads is the start of the same hash.
 3. **By comparing the code** over a channel the two people trust, as the fallback. Until compared
    the holder's client marks the device unverified and does not wrap.
 
