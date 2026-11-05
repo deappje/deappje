@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.deappje.android.media.rememberFilePicker
 import com.deappje.android.media.viewFile
 import com.deappje.android.model.Amounts
+import com.deappje.android.model.CurrencyRow
 import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.ExpenseRow
 import com.deappje.android.model.GroupState
@@ -52,6 +53,8 @@ import com.deappje.android.model.openPool
 import com.deappje.android.model.openTicketFile
 import com.deappje.android.model.saveExpense
 import com.deappje.android.model.setShareStatus
+import com.deappje.android.model.settleUp
+import com.deappje.android.model.split
 import com.deappje.android.model.transferShare
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -92,11 +95,15 @@ fun MoneySection(state: UiState, group: GroupState, run: Run) {
                     headlineContent = { Text(row.title) },
                     supportingContent = {
                         Text(
-                            when {
-                                row.archived -> "Archived"
-                                row.general -> "Everything that has no pool of its own"
-                                else -> "Settled on its own"
-                            },
+                            listOfNotNull(
+                                when {
+                                    row.archived -> "Archived"
+                                    row.general -> "Everything that has no pool of its own"
+                                    else -> "Settled on its own"
+                                },
+                                // Whether everyone is even is the core's to say, and only of a pool with something in it.
+                                if (row.expenses.isEmpty() && row.settlements.isEmpty()) null else if (row.settled) "everyone is even" else "not settled yet",
+                            ).joinToString(" · "),
                         )
                     },
                     modifier = Modifier.clickable { run { openPool(row.id) } },
@@ -115,12 +122,14 @@ private fun Pool(state: UiState, group: GroupState, pool: PoolRow, run: Run) {
     // The expense in the form: its id (null for a new one) and the row it was opened from.
     var editing by remember { mutableStateOf<Pair<Uuid?, ExpenseRow?>?>(null) }
     var settling by remember { mutableStateOf(false) }
+    // The currency whose proposed payments wait for a yes.
+    var proposing by remember { mutableStateOf<CurrencyRow?>(null) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 8.dp)) {
             TextButton(onClick = { run { openPool(null) } }) { Text("Pools") }
-            if (group.canWrite && pool.created && !pool.general) {
-                TextButton(onClick = { run { archivePool(pool.id, !pool.archived) } }) { Text(if (pool.archived) "Bring back" else "Archive") }
-            }
+            // Archiving is offered when the core says the pool may be: settled, with something in it, and not the general pool.
+            if (group.canWrite && pool.archivable) TextButton(onClick = { run { archivePool(pool.id, true) } }) { Text("Archive") }
+            if (group.canWrite && pool.archived) TextButton(onClick = { run { archivePool(pool.id, false) } }) { Text("Bring back") }
         }
         Text(pool.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp))
         if (group.canWrite) {
@@ -131,6 +140,17 @@ private fun Pool(state: UiState, group: GroupState, pool: PoolRow, run: Run) {
         }
         if (pool.expenses.isEmpty() && pool.settlements.isEmpty()) Empty("Nothing in this pool yet.")
         LazyColumn {
+            items(pool.currencies, key = { "balances/${it.currency}" }) { currency -> Balances(group, currency, state.busy) { proposing = currency } }
+            if (pool.skipped > 0) {
+                item(key = "skipped") {
+                    Text(
+                        if (pool.skipped == 1) "One expense does not add up and is not counted." else "${pool.skipped} expenses do not add up and are not counted.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
             items(pool.expenses, key = { it.id }) { expense -> ExpenseCard(state, group, expense, run) { editing = expense.id to expense } }
             items(pool.settlements, key = { it.id }) { settlement ->
                 ListItem(
@@ -144,6 +164,20 @@ private fun Pool(state: UiState, group: GroupState, pool: PoolRow, run: Run) {
     }
     editing?.let { (id, row) ->
         ExpenseDialog(group.members, row, state.busy, onDismiss = { editing = null }, onSave = { form -> run { saveExpense(pool.id, id, form) }; editing = null }, onDelete = { id?.let { run { deleteExpense(it) } }; editing = null })
+    }
+    proposing?.let { currency ->
+        AlertDialog(
+            onDismissRequest = { proposing = null },
+            title = { Text("Settle up") },
+            text = {
+                Column {
+                    Text("This writes down these payments as made today. Money does not move here: make them outside the app.")
+                    currency.settleUp.forEach { Text("${it.fromName} pays ${it.toName} ${Amounts.format(it.amount, currency.currency)}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 8.dp)) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { run { settleUp(pool.id, currency.currency) }; proposing = null }) { Text("They are made") } },
+            dismissButton = { TextButton(onClick = { proposing = null }) { Text("Cancel") } },
+        )
     }
     if (settling) {
         SettlementDialog(group.members, pool.expenses.firstOrNull()?.currency ?: DEFAULT_CURRENCY, state.busy, onDismiss = { settling = false }) { from, to, amount, currency, date ->
@@ -159,6 +193,32 @@ private fun Split.title(): String = when (this) {
     Split.EQUAL -> "split equally"
     Split.WEIGHTS -> "split by weights"
     Split.EXACT -> "split in exact amounts"
+}
+
+/** A pool's balances in one currency, as the core derives them: who is owed, who owes, and the payments that would settle it. */
+@Composable
+private fun Balances(group: GroupState, currency: CurrencyRow, busy: Boolean, onSettle: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Spent in all: ${Amounts.format(currency.total, currency.currency)}", style = MaterialTheme.typography.titleSmall)
+            currency.balances.forEach { balance ->
+                Text(
+                    when {
+                        balance.net > 0 -> "${balance.name} is owed ${Amounts.format(balance.net, currency.currency)}"
+                        balance.net < 0 -> "${balance.name} owes ${Amounts.format(-balance.net, currency.currency)}"
+                        else -> "${balance.name} is even"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            if (currency.settleUp.isEmpty()) {
+                Text("Everyone is even.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("To settle: " + currency.settleUp.joinToString { "${it.fromName} pays ${it.toName} ${Amounts.format(it.amount, currency.currency)}" }, style = MaterialTheme.typography.bodySmall)
+                if (group.canWrite) TextButton(onClick = onSettle, enabled = !busy) { Text("Settle up") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -182,6 +242,9 @@ private fun ExpenseCard(state: UiState, group: GroupState, expense: ExpenseRow, 
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (expense.owes.isNotEmpty()) {
+                Text("Shares: " + expense.owes.joinToString { "${it.name} ${Amounts.format(it.amount, expense.currency)}" }, style = MaterialTheme.typography.bodySmall)
+            }
             if (expense.kind == ExpenseKind.TICKET) Tickets(state, group, expense, run)
             if (group.canWrite && expense.editable) TextButton(onClick = onEdit) { Text("Edit") }
         }
@@ -275,6 +338,8 @@ private fun ExpenseDialog(members: List<MemberRow>, row: ExpenseRow?, busy: Bool
         Split.WEIGHTS -> shares[user]?.trim()?.toLongOrNull() ?: 1
         Split.EXACT -> shares[user]?.let { Amounts.parse(it, currency) } ?: 0
     }
+    fun form() = ExpenseForm(description, parsed ?: 0, currency, paidBy, members.filter { it.userId in among }.map { it.userId to share(it.userId) }, split, kind, date)
+    val model = LocalModel.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (row == null) "An expense" else "Expense") },
@@ -311,11 +376,18 @@ private fun ExpenseDialog(members: List<MemberRow>, row: ExpenseRow?, busy: Bool
                     }
                 }
                 if (parsed == null) Text("Type the amount, like 12.50.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                // What each would bear, as the core splits the form as it stands; nothing while it does not add up.
+                val shares = model.split(form())
+                if (shares.isNotEmpty()) {
+                    Text("Shares: " + shares.joinToString { "${it.name} ${Amounts.format(it.amount, currency)}" }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                } else if (parsed != null && among.isNotEmpty()) {
+                    Text("This does not add up yet.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(ExpenseForm(description, parsed ?: 0, currency, paidBy, members.filter { it.userId in among }.map { it.userId to share(it.userId) }, split, kind, date)) },
+                onClick = { onSave(form()) },
                 enabled = parsed != null && among.isNotEmpty() && !busy,
             ) { Text("Save") }
         },

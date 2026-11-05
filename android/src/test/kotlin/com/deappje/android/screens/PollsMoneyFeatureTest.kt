@@ -152,10 +152,10 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         val s = scene("Money", Section.Money)
         val (userA, userB) = s.a.userId to s.b.userId
         val date = LocalDate.of(2026, 12, 10)
-        // The pools: the general pool first, there before anyone needed it; then the others by title.
+        // The pools: the general pool first, there before anyone needed it; then the others as the core orders them, oldest first.
         s.appA.createPool("Ski trip")
         s.appA.createPool("Dinners")
-        assertEquals(listOf("General", "Dinners", "Ski trip"), s.groupA().pools.map { it.title })
+        assertEquals(listOf("General", "Ski trip", "Dinners"), s.groupA().pools.map { it.title })
         val general = s.groupA().pools[0]
         assertTrue(general.general)
         assertFalse(general.created)
@@ -238,7 +238,7 @@ class PollsMoneyFeatureTest : HostCoreTest() {
 
         // Archived pools go last; back leaves the pool, then the group.
         s.appA.archivePool(s.groupA().pools[1].id, true)
-        assertEquals(listOf("General", "Ski trip", "Dinners"), s.groupA().pools.map { it.title })
+        assertEquals(listOf("General", "Dinners", "Ski trip"), s.groupA().pools.map { it.title })
         assertEquals(listOf(false, false, true), s.groupA().pools.map { it.archived })
         s.appA.back()
         assertNull(s.groupA().openPool)

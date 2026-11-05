@@ -11,27 +11,41 @@ import com.deappje.android.model.PostRow
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.TIMELINE_PAGE
+import com.deappje.android.model.ExpenseForm
+import com.deappje.android.model.addSettlement
+import com.deappje.android.model.archivePool
 import com.deappje.android.model.comment
 import com.deappje.android.model.createAlbum
 import com.deappje.android.model.deleteAlbum
+import com.deappje.android.model.createPool
 import com.deappje.android.model.follow
+import com.deappje.android.model.openPool
 import com.deappje.android.model.post
 import com.deappje.android.model.react
+import com.deappje.android.model.saveExpense
 import com.deappje.android.model.saveProfile
+import com.deappje.android.model.settleUp
 import com.deappje.android.model.showMoreTimeline
 import com.deappje.android.model.showSection
+import com.deappje.android.model.split
 import com.deappje.android.newGroup
+import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.deappje_core.Expense
+import uniffi.deappje_core.ExpenseKind
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.Participant
 import uniffi.deappje_core.Photo
 import uniffi.deappje_core.Post
 import uniffi.deappje_core.ReactionCount
+import uniffi.deappje_core.Split
 import uniffi.deappje_core.TimelineKind
+import uniffi.deappje_core.splitExpense
 
 /**
  * Feature suite, "Derivations" (docs/01-deappje/03-testing.md, F70-F79):
@@ -152,5 +166,82 @@ class DerivedFeatureTest : HostCoreTest() {
         assertEquals(TIMELINE_PAGE + 2, s.groupA().timeline.size)
         assertFalse(s.groupA().timelineHasMore)
         assertEquals("the trip", s.groupA().posts.last().text)
+    }
+
+    @Test
+    fun `F72 balances - shares, balances and settle up as the core derives them, archiving when it says so`() = runBlocking {
+        val s = scene("Money", Section.Money)
+        val (userA, userB) = s.a.userId to s.b.userId
+        val date = LocalDate.of(2026, 11, 10)
+        s.appA.createPool("Trip")
+        val pool = s.groupA().pools.last().id
+        s.appA.openPool(pool)
+        val both = listOf(userA to 0L, userB to 0L)
+
+        // The form shows the shares the core would give, before anything is written; none for a form without participants.
+        val equal = ExpenseForm("dinner", 10_001, "EUR", userA, both, Split.EQUAL, date = date)
+        val asExpense = Expense(10_001, "EUR", userA, both.map { Participant(it.first, it.second) }, Split.EQUAL, ExpenseKind.EXPENSE, "dinner", date.toEpochDay() * 86_400_000)
+        assertEquals(splitExpense(asExpense).map { it.userId to it.amount }, s.appA.split(equal).map { it.userId to it.amount })
+        assertEquals(10_001L, s.appA.split(equal).sumOf { it.amount })
+        assertTrue(s.appA.split(equal.copy(participants = emptyList())).isEmpty())
+        assertTrue(s.appA.split(equal.copy(split = Split.EXACT, participants = listOf(userA to 1L, userB to 1L))).isEmpty())
+        assertTrue(s.groupA().pool!!.expenses.isEmpty())
+
+        // An equal expense of 100.01 for two, one by weights 1:2 and one in exact amounts.
+        s.appA.saveExpense(pool, null, equal)
+        s.appA.saveExpense(pool, null, ExpenseForm("taxi", 3_000, "EUR", userB, listOf(userA to 1L, userB to 2L), Split.WEIGHTS, date = date))
+        s.appA.saveExpense(pool, null, ExpenseForm("wine", 2_500, "EUR", userA, listOf(userA to 1_000L, userB to 1_500L), Split.EXACT, date = date))
+        s.appB.refresh()
+        s.appB.openPool(pool)
+
+        // Each expense shows what each bears, from the core: the odd cent of the equal one goes to the lower user id.
+        val dinner = s.groupA().pool!!.expenses.first { it.description == "dinner" }
+        assertEquals(s.a.core.expenseShares(s.g, dinner.id).map { it.userId to it.amount }, dinner.owes.map { it.userId to it.amount })
+        assertEquals(s.appA.split(equal).map { it.amount }, dinner.owes.map { it.amount })
+        assertEquals(mapOf(minOf(userA, userB) to 5_001L, maxOf(userA, userB) to 5_000L), dinner.owes.associate { it.userId to it.amount })
+        assertEquals(listOf(1_000L, 2_000L), s.groupA().pool!!.expenses.first { it.description == "taxi" }.owes.map { it.amount })
+
+        // The pool's balances are the core's, the same on both phones: the total, each one's standing, the payments that settle it.
+        val derived = s.a.core.balances(s.g, pool)!!.currencies.single()
+        val shown = s.groupA().pool!!.currencies.single()
+        assertEquals(listOf("EUR", derived.total), listOf(shown.currency, shown.total))
+        assertEquals(derived.balances.map { listOf(it.userId, it.paid, it.share, it.sent, it.received, it.net) }, shown.balances.map { listOf(it.userId, it.paid, it.share, it.sent, it.received, it.net) })
+        assertEquals(derived.settleUp.map { Triple(it.from, it.to, it.amount) }, shown.settleUp.map { Triple(it.from, it.to, it.amount) })
+        assertEquals(15_501L, shown.total)
+        assertEquals(0L, shown.balances.sumOf { it.net })
+        assertEquals(s.groupA().pool!!.currencies, s.groupB().pool!!.currencies)
+        assertFalse(s.groupA().pool!!.settled)
+        assertFalse(s.groupA().pool!!.archivable)
+        // The pools are listed in the core's order, the general pool first.
+        assertEquals(s.a.core.poolBalances(s.g).map { it.poolId }, s.groupA().pools.filter { it.created }.map { it.id })
+
+        // Settle up writes the payments the core names; then the pool is settled on both phones, and may be archived.
+        val proposed = shown.settleUp.single()
+        s.appB.settleUp(pool, "EUR")
+        val written = s.groupB().pool!!.settlements.single()
+        assertEquals(listOf(proposed.from, proposed.to, proposed.amount, "EUR"), listOf(written.from, written.to, written.amount, written.currency))
+        s.appA.refresh()
+        for (group in listOf(s.groupA(), s.groupB())) {
+            assertTrue(group.pool!!.settled)
+            assertTrue(group.pool!!.archivable)
+            assertTrue(group.pool!!.currencies.single().settleUp.isEmpty())
+            assertTrue(group.pool!!.currencies.single().balances.all { it.net == 0L })
+        }
+        // Settling again writes nothing: there is nothing left to propose.
+        s.appA.settleUp(pool, "EUR")
+        assertEquals(1, s.groupA().pool!!.settlements.size)
+
+        // The general pool is never archivable; an archived pool sorts last, and a new expense in it makes it unsettled again.
+        s.appA.saveExpense(s.groupA().pools.first().id, null, ExpenseForm("bread", 300, "EUR", userA, both, date = date))
+        s.appB.addSettlement(s.groupA().pools.first().id, userB, userA, 150, "EUR", date)
+        s.appA.refresh()
+        assertEquals(listOf(true, true, false), s.groupA().pools.first().let { listOf(it.general, it.settled, it.archivable) })
+        s.appA.createPool("Later")
+        s.appA.archivePool(pool, true)
+        assertEquals(listOf("General", "Later", "Trip"), s.groupA().pools.map { it.title })
+        assertFalse(s.groupA().pools.last().archivable)
+        s.appA.saveExpense(pool, null, ExpenseForm("one more", 400, "EUR", userA, both, date = date))
+        assertFalse(s.groupA().pools.last().settled)
+        assertEquals(s.a.core.balances(s.g, pool)!!.currencies.single().settleUp.map { it.amount }, s.groupA().pools.last().currencies.single().settleUp.map { it.amount })
     }
 }

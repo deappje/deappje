@@ -156,7 +156,7 @@ internal suspend fun AppModel.reloadGroup() {
     val role = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.role ?: mutable.value.group?.role.orEmpty()
     val held = Held(core.listObjects(id), mutable.value.userId, canWrite = role != "viewer")
     val profile = held[core.groupProfileId(id)]?.body as? ObjectBody.GroupProfile
-    val general = core.generalPoolId(id)
+    val pools = pools(id, held)
     val note = reloadNote(id, held)
     val nowMs = now()
     val timeline = timeline(id, held, mutable.value.group?.timelineLimit ?: TIMELINE_PAGE)
@@ -182,7 +182,7 @@ internal suspend fun AppModel.reloadGroup() {
             days = days,
             mirror = mirrored(id),
             polls = polls(held, nowMs),
-            pools = pools(held, general),
+            pools = pools,
             places = places(held),
             note = note,
         )

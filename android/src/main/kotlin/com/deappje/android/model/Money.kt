@@ -16,6 +16,7 @@ import uniffi.deappje_core.ShareStatus
 import uniffi.deappje_core.Split
 import uniffi.deappje_core.TicketShare
 import uniffi.deappje_core.Uuid
+import uniffi.deappje_core.splitExpense
 
 /** Who an expense is split among, with the weight or the exact amount the split needs. */
 data class ParticipantRow(val userId: Uuid, val name: String, val share: Long)
@@ -33,7 +34,19 @@ data class TicketShareRow(
     val pending: Boolean,
 )
 
-/** An expense in a pool. What each owes is the core's balance derivation and comes with it. */
+/** What one participant bears of an expense, as the core splits it. */
+data class ShareRow(val userId: Uuid, val name: String, val amount: Long)
+
+/** One member's standing in a pool in one currency, as the core derives it. Positive [net] is owed to them. */
+data class BalanceRow(val userId: Uuid, val name: String, val paid: Long, val share: Long, val sent: Long, val received: Long, val net: Long)
+
+/** A payment that would help settle a pool, as the core proposes it. */
+data class TransferRow(val from: Uuid, val fromName: String, val to: Uuid, val toName: String, val amount: Long)
+
+/** A pool's balances in one currency: who stands where, and the payments that would settle it. */
+data class CurrencyRow(val currency: String, val total: Long, val balances: List<BalanceRow>, val settleUp: List<TransferRow>)
+
+/** An expense in a pool, with what each participant bears of it as the core splits it. */
 data class ExpenseRow(
     val id: Uuid,
     val description: String,
@@ -46,8 +59,11 @@ data class ExpenseRow(
     val split: Split,
     val kind: ExpenseKind,
     val dateMs: Long,
+    /** The tickets of a ticket expense. */
     val shares: List<TicketShareRow>,
     val pending: Boolean,
+    /** What each participant bears, from `Core.expenseShares`; empty for an expense the core cannot split. */
+    val owes: List<ShareRow> = emptyList(),
 ) {
     /** An expense is anyone's to correct. */
     val editable: Boolean get() = true
@@ -81,30 +97,53 @@ data class PoolRow(
     val expenses: List<ExpenseRow>,
     val settlements: List<SettlementRow>,
     val pending: Boolean,
+    /** The pool's balances per currency, as the core derives them. */
+    val currencies: List<CurrencyRow> = emptyList(),
+    /** Whether everyone is even in every currency. */
+    val settled: Boolean = true,
+    /** Whether the core says the pool may be archived: settled, with something in it, and not the general pool. */
+    val archivable: Boolean = false,
+    /** How many of its expenses the core could not count, because they do not add up. */
+    val skipped: Int = 0,
 )
 
 /** The name the general pool gets when this phone is the first to need it. */
 const val GENERAL_POOL_TITLE = "General"
 
-/** The group's pools: the general pool first, then the others by title, archived ones last. */
-internal fun pools(held: Held, generalId: Uuid): List<PoolRow> {
-    val rows = held.objects.mapNotNull { o ->
-        (o.body as? ObjectBody.ExpensePool)?.v1?.let { pool ->
-            PoolRow(o.id, pool.title.ifBlank { GENERAL_POOL_TITLE }, pool.archived, o.id == generalId, true, expenses(held, o.id), settlements(held, o.id), o.pending)
-        }
+/**
+ * The group's pools as the core answers them (`Core.poolBalances`): the
+ * general pool first, the open ones, the archived ones, each with its
+ * balances per currency and the payments that would settle it. The
+ * general pool is listed before it exists: every expense has a pool.
+ */
+internal suspend fun AppModel.pools(groupId: Uuid, held: Held): List<PoolRow> {
+    val generalId = core.generalPoolId(groupId)
+    val rows = core.poolBalances(groupId).map { pool ->
+        PoolRow(
+            pool.poolId, pool.title.ifBlank { GENERAL_POOL_TITLE }, pool.archived, pool.general, true,
+            expenses(groupId, held, pool.poolId), settlements(held, pool.poolId), held[pool.poolId]?.pending ?: false,
+            pool.currencies.map { c ->
+                CurrencyRow(
+                    c.currency, c.total,
+                    c.balances.map { BalanceRow(it.userId, held.name(it.userId), it.paid, it.share, it.sent, it.received, it.net) },
+                    c.settleUp.map { TransferRow(it.from, held.name(it.from), it.to, held.name(it.to), it.amount) },
+                )
+            },
+            pool.settled, pool.archivable, pool.skipped.size,
+        )
     }
-    val general = rows.firstOrNull { it.general } ?: PoolRow(generalId, GENERAL_POOL_TITLE, false, true, false, emptyList(), emptyList(), false)
-    return listOf(general) + rows.filter { !it.general }.sortedWith(compareBy({ it.archived }, { it.title.lowercase() }))
+    return if (rows.any { it.general }) rows else listOf(PoolRow(generalId, GENERAL_POOL_TITLE, false, true, false, emptyList(), emptyList(), false)) + rows
 }
 
-/** A pool's expenses, newest day first. */
-private fun expenses(held: Held, pool: Uuid): List<ExpenseRow> = held.under(pool)
+/** A pool's expenses, newest day first, each with its shares as the core splits it. */
+private suspend fun AppModel.expenses(groupId: Uuid, held: Held, pool: Uuid): List<ExpenseRow> = held.under(pool)
     .mapNotNull { o ->
         (o.body as? ObjectBody.Expense)?.v1?.let { e ->
             ExpenseRow(
                 o.id, e.description, e.amount, e.currency, e.paidBy, held.name(e.paidBy),
                 e.participants.map { ParticipantRow(it.userId, held.name(it.userId), it.share) },
                 e.split, e.kind, e.date, shares(held, o.id), o.pending,
+                core.expenseShares(groupId, o.id).map { ShareRow(it.userId, held.name(it.userId), it.amount) },
             ) to o.authoredAtMs
         }
     }
@@ -194,17 +233,40 @@ private suspend fun AppModel.ensurePool(groupId: Uuid, pool: Uuid) {
 
 /** Saves the form as a new expense in [pool], or over [id]. */
 suspend fun AppModel.saveExpense(pool: Uuid, id: Uuid?, form: ExpenseForm) = write { g ->
-    val expense = ObjectBody.Expense(
-        Expense(
-            form.amount, form.currency.trim().uppercase(), form.paidBy, form.participants.map { Participant(it.first, it.second) },
-            form.split, form.kind, form.description.trim(), dayMs(form.date),
-        ),
-    )
+    val expense = ObjectBody.Expense(form.expense())
     if (id == null) {
         ensurePool(g, pool)
         core.createObject(g, pool, expense)
     } else {
         core.editObject(g, id, expense)
+    }
+}
+
+/** The expense a form would save. */
+private fun ExpenseForm.expense(): Expense = Expense(
+    amount, currency.trim().uppercase(), paidBy, participants.map { Participant(it.first, it.second) }, split, kind, description.trim(), dayMs(date),
+)
+
+/**
+ * What each participant would bear of the expense in the form, as the
+ * core splits it (`splitExpense`), before anything is saved; nothing
+ * while the form does not add up.
+ */
+fun AppModel.split(form: ExpenseForm): List<ShareRow> {
+    val names = mutable.value.group?.members.orEmpty().associate { it.userId to it.name }
+    return splitExpense(form.expense()).map { ShareRow(it.userId, names[it.userId] ?: it.userId.take(8), it.amount) }
+}
+
+/**
+ * Settles a pool in one currency: writes down, as made today, the
+ * payments the core proposes for it. Nothing is worked out here; what is
+ * written is `Core.balances`' `settle_up` as it stands when asked.
+ */
+suspend fun AppModel.settleUp(pool: Uuid, currency: String) = write { g ->
+    val proposed = core.balances(g, pool)?.currencies?.firstOrNull { it.currency == currency }?.settleUp.orEmpty()
+    val today = dayMs(java.time.Instant.ofEpochMilli(now()).atZone(zone).toLocalDate())
+    for (payment in proposed) {
+        core.createObject(g, pool, ObjectBody.Settlement(Settlement(payment.from, payment.to, payment.amount, currency, today)))
     }
 }
 
