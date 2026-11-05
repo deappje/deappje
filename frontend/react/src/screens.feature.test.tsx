@@ -202,7 +202,10 @@ describe("screens", () => {
     await make(body("Album", { title: "An album" }));
     await make(body("TodoList", { title: "A list" }));
     await make(body("Note", { title: "A note" }));
-    await make(body("Event", { title: "An event", starts: 1_800_000_000_000, ends: 1_800_003_600_000, all_day: false, location: "", yearly: false }));
+    // Today, so the calendar shows it in the month it opens on.
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    await make(body("Event", { title: "An event", starts: today, ends: today + 86_400_000, all_day: true, location: "", yearly: false }));
     await make(body("Poll", { question: "A poll?", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "Yes", pos: 1 }], multi: false }));
     await make(body("ExpensePool", { title: "A pool", archived: false }));
     await make(body("Venue", { name: "A place", category: "Pub", address: "", url: "", notes: "" }));
@@ -393,7 +396,7 @@ describe("screens", () => {
       ...[...main().querySelectorAll("form, textarea, select, input:not([disabled])")].filter((e) => !e.closest("label")?.textContent?.startsWith("Show")),
       ...within(main())
         .queryAllByRole("button")
-        .filter((x) => !/^(Show .* (full size|small)|Fetch the ticket of .*|Leave the group)$/.test(x.getAttribute("aria-label") ?? x.textContent ?? "")),
+        .filter((x) => !/^(Show .* (full size|small)|Fetch the ticket of .*|Leave the group|Export .*)$/.test(x.getAttribute("aria-label") ?? x.textContent ?? "")),
     ].map((e) => `${e.tagName.toLowerCase()} ${e.getAttribute("aria-label") ?? e.textContent}`);
 
     const pages: [string, string][] = [
@@ -406,7 +409,7 @@ describe("screens", () => {
       [`/lists/${list}`, "an item"],
       ["/notes", "A note"],
       [`/notes/${note}`, "A note"],
-      ["/calendar", "An event"],
+      ["/calendar/2026-12", "An event"],
       ["/polls", "An option"],
       ["/money", "General"],
       [`/money/${pool}`, "a concert"],

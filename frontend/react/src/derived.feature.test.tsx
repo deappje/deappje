@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { TimelineEntry } from "./core";
-import { body } from "./core/objects";
-import { addMember, type Browser, HOUR_MS, newGroup, post, profile, syncAll, World } from "./core/testing";
+import type { CalendarEntry, TimelineEntry } from "./core";
+import { body, type Fields } from "./core/objects";
+import { addMember, type Browser, fields, HOUR_MS, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { monthOf } from "./screens/group/dates";
 import { PAGE } from "./screens/group/Timeline";
-import { focus, indicator, leave, open, PNG } from "./screens/testing";
+import { downloads, focus, go, indicator, leave, open, PNG } from "./screens/testing";
 
 // Feature suite, "Derivations" on the screens (F70-F79 of
 // docs/01-deappje/03-testing.md): what a screen shows that no object
@@ -155,6 +156,137 @@ describe("derivations on the screens", () => {
     await screen.findByText("Nothing of this kind yet.");
     expect(await b.core.timeline(g, ["photo_added", "album_created"])).toEqual([]);
     await settled();
+    done();
+  });
+
+  it("F71 calendar: a month as the core derives it, events with a yearly one's occurrence and the members' birthdays by date; the .ics holds the same entries (F89)", async () => {
+    const { a, b, g, A, B, done } = await pair("Calendar");
+    const at = (local: string) => new Date(local).getTime();
+    const day = (y: number, m: number, d: number) => Date.UTC(y, m - 1, d);
+    const event = (by: Browser, f: Partial<Fields["Event"]> & { title: string; starts: number; ends: number }) => by.core.createObject(g, undefined, body("Event", { all_day: false, location: "", yearly: false, ...f }));
+    // A timed event, an all-day one over four days, a yearly all-day one from 1950, and two birthdays: one with a year, one on 29 February without.
+    const dinner = await event(a, { title: "Dinner", starts: at("2026-11-14T18:00"), ends: at("2026-11-14T20:00"), location: "The Pub, upstairs" });
+    const trip = await event(a, { title: "Trip", starts: day(2026, 11, 10), ends: day(2026, 11, 14), all_day: true });
+    const founded = await event(a, { title: "Founding day", starts: day(1950, 11, 20), ends: day(1950, 11, 21), all_day: true, yearly: true });
+    await a.core.createObject(g, undefined, body("MemberProfile", { display_name: "Anna", avatar: [], birthday: { month: 11, day: 5, year: 1990 } }));
+    await b.core.createObject(g, undefined, body("MemberProfile", { display_name: "Bob", avatar: [], birthday: { month: 2, day: 29 } }));
+    await syncAll(a, b, a);
+    const annas = a.core.memberProfileId(g, A);
+    const bobs = a.core.memberProfileId(g, B);
+
+    /** The calendar as the screen draws it: each date with the keys of the entries under it. */
+    const drawn = () => [...document.querySelectorAll("section.day")].map((d) => [d.querySelector("time")!.getAttribute("datetime"), ...[...d.querySelectorAll("li[data-key]")].map((li) => li.getAttribute("data-key"))]);
+    /** What the core answers for the month in the path. */
+    const answered = (by: Browser, month: string) => {
+      const m = monthOf(month);
+      return by.core.calendar(g, m.firstDay, m.lastDay, m.fromMs, m.toMs);
+    };
+    const row = (key: string) => within(document.querySelector(`li[data-key="${key}"]`) as HTMLElement);
+
+    for (const who of [a, b]) {
+      open(who, `/g/${g}/calendar/2026-11`);
+      await waitFor(() => expect(drawn()).toHaveLength(4));
+      const november = await answered(who, "2026-11");
+      // The same on both, by start: the birthday, the four days, the timed event, the yearly occurrence.
+      expect(november.map((e: CalendarEntry) => [e.key, e.kind, e.first_day, e.last_day, e.years])).toEqual([
+        [`${annas}@2026`, "birthday", "2026-11-05", "2026-11-05", 36],
+        [trip, "event", "2026-11-10", "2026-11-13", undefined],
+        [dinner, "event", november[2].first_day, november[2].last_day, undefined],
+        [`${founded}@2026`, "event", "2026-11-20", "2026-11-20", 76],
+      ]);
+      // The screen draws those entries and no others, each under its date.
+      expect(drawn()).toEqual([
+        ["2026-11-05", `${annas}@2026`],
+        ["2026-11-10", trip],
+        ["2026-11-14", dinner],
+        ["2026-11-20", `${founded}@2026`],
+      ]);
+      expect(within(screen.getByRole("navigation", { name: "Month" })).getByRole("heading", { level: 3 }).textContent).toMatch(/2026/);
+      // What each says is the entry's: whose birthday and the age it brings, the days, the instants, the years since the first.
+      expect(row(`${annas}@2026`).getByText("Anna's birthday")).toBeDefined();
+      expect(row(`${annas}@2026`).getByText(`All day · turns ${november[0].years}`)).toBeDefined();
+      expect(row(trip).getByText(/^All day, until .*13/)).toBeDefined();
+      expect(row(dinner).getByText(/ · The Pub, upstairs$/)).toBeDefined();
+      expect(row(`${founded}@2026`).getByText(`All day · every year · ${november[3].years} years on`)).toBeDefined();
+      // A birthday is its member's profile: nothing to edit or delete here. An event has both.
+      expect(row(`${annas}@2026`).queryByRole("button")).toBeNull();
+      expect(row(dinner).getAllByRole("button").map((x) => x.getAttribute("aria-label"))).toEqual(["Edit Dinner", "Delete Dinner"]);
+      cleanup();
+    }
+
+    // The 29 February falls on the 28th in a year without one, and on the 29th in a leap year.
+    open(a, `/g/${g}/calendar/2027-02`);
+    await waitFor(() => expect(drawn()).toEqual([["2027-02-28", `${bobs}@2027`]]));
+    expect(row(`${bobs}@2027`).getByText("Bob's birthday")).toBeDefined();
+    // No birth year, no age.
+    expect(row(`${bobs}@2027`).getByText("All day")).toBeDefined();
+    go(`/g/${g}/calendar/2028-02`);
+    await waitFor(() => expect(drawn()).toEqual([["2028-02-29", `${bobs}@2028`]]));
+    expect((await answered(a, "2028-02")).map((e) => e.first_day)).toEqual(["2028-02-29"]);
+    // A month with nothing in it says so.
+    go(`/g/${g}/calendar/2026-08`);
+    await screen.findByText("Nothing planned this month.");
+    expect(await answered(a, "2026-08")).toEqual([]);
+
+    // "Export .ics" hands over the entries shown, the entry's key the UID, an all-day one ending on the day after its last.
+    go(`/g/${g}/calendar/2026-11`);
+    await waitFor(() => expect(drawn()).toHaveLength(4));
+    fireEvent.click(screen.getByRole("button", { name: "Export .ics" }));
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    expect(downloads[0]).toMatchObject({ name: "Calendar 2026-11.ics", type: "text/calendar" });
+    const file = downloads[0].content as string;
+    const november = await answered(a, "2026-11");
+    const events = file.split("BEGIN:VEVENT").slice(1);
+    expect(events.map((e) => /\r\nUID:(.*)\r\n/.exec(e)![1])).toEqual(november.map((e) => e.key));
+    expect(events.map((e) => /\r\nSUMMARY:(.*)\r\n/.exec(e)![1])).toEqual(["Anna's birthday", "Trip", "Dinner", "Founding day"]);
+    expect(events[1]).toContain("DTSTART;VALUE=DATE:20261110\r\nDTEND;VALUE=DATE:20261114\r\n");
+    const stamp = (ms: number) => `${new Date(ms).toISOString().slice(0, 19).replace(/[-:]/g, "")}Z`;
+    expect(events[2]).toContain(`DTSTART:${stamp(november[2].starts_ms)}\r\nDTEND:${stamp(november[2].ends_ms)}\r\n`);
+    expect(events[2]).toContain("LOCATION:The Pub\\, upstairs\r\n");
+    expect(file.startsWith("BEGIN:VCALENDAR\r\n")).toBe(true);
+    expect(file.endsWith("END:VCALENDAR\r\n")).toBe(true);
+    // A year from here: what the core answers for the twelve months, the birthdays of next year among them.
+    fireEvent.click(screen.getByRole("button", { name: "Export a year from here as .ics" }));
+    await waitFor(() => expect(downloads).toHaveLength(2));
+    expect(downloads[1].name).toBe("Calendar 2026-11 to 2027-10.ics");
+    const year = await a.core.calendar(g, "2026-11-01", "2027-10-31", monthOf("2026-11").fromMs, monthOf("2027-10").toMs);
+    expect((downloads[1].content as string).split("BEGIN:VEVENT").slice(1).map((e) => /\r\nUID:(.*)\r\n/.exec(e)![1])).toEqual(year.map((e) => e.key));
+    expect(year.map((e) => e.key)).toContain(`${bobs}@2027`);
+
+    // An edit on the other device moves the entry here, a delete takes it away.
+    const moved = fields<Fields["Event"]>(await b.core.readObject(g, dinner));
+    await b.core.editObject(g, dinner, body("Event", { ...moved, starts: at("2026-11-21T18:00"), ends: at("2026-11-21T20:00") }));
+    await b.core.deleteObject(g, trip);
+    await b.core.sync();
+    focus();
+    await waitFor(() =>
+      expect(drawn()).toEqual([
+        ["2026-11-05", `${annas}@2026`],
+        ["2026-11-20", `${founded}@2026`],
+        ["2026-11-21", dinner],
+      ]),
+    );
+    expect((await answered(a, "2026-11")).map((e) => e.key)).toEqual([`${annas}@2026`, `${founded}@2026`, dinner]);
+
+    // An event made in the form for another month takes the calendar there; deleting one occurrence of a yearly event deletes the event.
+    const form = within(screen.getByRole("form", { name: "A new event" }));
+    fireEvent.change(form.getByLabelText("Title"), { target: { value: "New Year's walk" } });
+    fireEvent.click(form.getByLabelText("All day"));
+    fireEvent.change(form.getByLabelText("Starts"), { target: { value: "2027-01-01" } });
+    fireEvent.click(form.getByRole("button", { name: "Add the event" }));
+    await waitFor(() => expect(window.location.pathname).toBe(`/g/${g}/calendar/2027-01`));
+    await waitFor(() => expect(drawn().map((d) => d[0])).toEqual(["2027-01-01"]));
+    await settled();
+    const walk = (await ofType(a, g, "Event")).find((o) => fields<Fields["Event"]>(o).title === "New Year's walk")!;
+    expect(fields<Fields["Event"]>(walk)).toMatchObject({ starts: day(2027, 1, 1), ends: day(2027, 1, 2), all_day: true });
+    go(`/g/${g}/calendar/2027-11`);
+    await waitFor(() => expect(drawn().flat()).toContain(`${founded}@2027`));
+    fireEvent.click(row(`${founded}@2027`).getByRole("button", { name: "Delete Founding day" }));
+    await waitFor(() => expect(drawn().flat()).not.toContain(`${founded}@2027`));
+    await settled();
+    expect(await a.core.readObject(g, founded)).toBeUndefined();
+    go(`/g/${g}/calendar/2026-11`);
+    await waitFor(() => expect(drawn().flat()).toEqual(["2026-11-05", `${annas}@2026`, "2026-11-21", dinner]));
     done();
   });
 });

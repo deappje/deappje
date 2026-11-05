@@ -516,7 +516,7 @@ describe("sections", () => {
     await a.core.createObject(g, undefined, body("Event", { title: "Drinks", starts: at("2026-12-24T16:00"), ends: at("2026-12-24T17:00"), all_day: false, location: "", yearly: false }));
     await syncAll(a, b);
 
-    open(a, `/g/${g}/calendar`);
+    open(a, `/g/${g}/calendar/2026-12`);
     await screen.findByText("Dinner");
     /** The calendar as it reads: each date with the events under it. */
     const calendar = () => [...document.querySelectorAll("section.day")].map((day) => [day.querySelector("time")!.getAttribute("datetime"), ...[...day.querySelectorAll("li strong")].map((e) => e.textContent)]);
@@ -619,7 +619,15 @@ describe("sections", () => {
     await b.core.createObject(g, undefined, body("Event", { title: "New Year", starts: Date.UTC(2027, 0, 1), ends: Date.UTC(2027, 0, 2), all_day: true, location: "", yearly: true }));
     await b.core.sync();
     focus();
-    await waitFor(() => expect(calendar().at(-1)).toEqual(["2027-01-01", "New Year"]));
+    // It is next month's: the month is in the path, and the months beside it one step away.
+    await waitFor(() => expect(calendar().flat()).not.toContain("Market"));
+    expect(calendar().flat()).not.toContain("New Year");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Month" })).getByRole("link", { name: "Later" }));
+    expect(window.location.pathname).toBe(`/g/${g}/calendar/2027-01`);
+    await waitFor(() => expect(calendar()).toEqual([["2027-01-01", "New Year"]]));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Month" })).getByRole("link", { name: "Earlier" }));
+    expect(window.location.pathname).toBe(`/g/${g}/calendar/2026-12`);
+    await waitFor(() => expect(calendar().at(-1)).toEqual(["2026-12-27", "Skiing"]));
     expect((await ofType(b, g, "Event")).map((o) => fields<Fields["Event"]>(o).title).sort()).toEqual(["Christmas dinner", "Concert", "Drinks", "Mum", "New Year", "Skiing"]);
     done();
   });
