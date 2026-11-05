@@ -26,6 +26,16 @@ public struct GroupSettingsView: View {
         app.groups.first { $0.id == groupId }?.parentGroupId != nil
     }
 
+    /// The choices, and what the group has now when another shell set
+    /// something that is not among them.
+    private var retentionChoices: [UInt32?] {
+        var choices = GroupSettingsModel.retentionChoices
+        if !choices.contains(retention) {
+            choices.insert(retention, at: 1)
+        }
+        return choices
+    }
+
     private var changed: Bool {
         guard let profile = settings.profile else { return !name.isEmpty }
         return profile.name != name || profile.description != description || profile.kind != kind || profile.messageRetentionMonths != retention
@@ -63,7 +73,7 @@ public struct GroupSettingsView: View {
             }
             Section {
                 Picker("Keep messages", selection: $retention) {
-                    ForEach(GroupSettingsModel.retentionChoices, id: \.self) { months in
+                    ForEach(retentionChoices, id: \.self) { months in
                         Text(GroupSettingsModel.title(ofRetention: months)).tag(months)
                     }
                 }

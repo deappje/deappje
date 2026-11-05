@@ -83,7 +83,11 @@ public struct GroupScreen: View {
         .navigationDestination(item: $destination) { destination in
             switch destination {
             case .members:
-                MembersView(app: model, groupId: groupId) { dismiss() }
+                MembersView(app: model, groupId: groupId) {
+                    // Left: the group is gone from the list, and so is its screen.
+                    self.destination = nil
+                    dismiss()
+                }
             case .invite:
                 InviteView(app: model, groupId: groupId)
             case .settings:

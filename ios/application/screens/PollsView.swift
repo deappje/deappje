@@ -183,8 +183,13 @@ private struct PollForm: View {
                 }
                 if kind == .choice {
                     Section("Options") {
+                        // A row can outlive its place for a moment while
+                        // one above it is deleted: the binding checks.
                         ForEach(options.indices, id: \.self) { index in
-                            TextField("Option \(index + 1)", text: $options[index])
+                            TextField("Option \(index + 1)", text: Binding(
+                                get: { index < options.count ? options[index] : "" },
+                                set: { if index < options.count { options[index] = $0 } }
+                            ))
                         }
                         .onDelete { options.remove(atOffsets: $0) }
                         Button("Add an option", systemImage: "plus") { options.append("") }
@@ -195,7 +200,10 @@ private struct PollForm: View {
                 } else {
                     Section("Dates") {
                         ForEach(slots.indices, id: \.self) { index in
-                            DatePicker("Date \(index + 1)", selection: $slots[index])
+                            DatePicker("Date \(index + 1)", selection: Binding(
+                                get: { index < slots.count ? slots[index] : Date() },
+                                set: { if index < slots.count { slots[index] = $0 } }
+                            ))
                         }
                         .onDelete { slots.remove(atOffsets: $0) }
                         Button("Add a date", systemImage: "plus") { slots.append((slots.last ?? Date()).addingTimeInterval(24 * 3600)) }
