@@ -353,6 +353,26 @@ pub struct DroppedEdit {
     pub object_id: Uuid,
 }
 
+/// A write the server refused for good at sync: it left the outbox, and
+/// the object is as the server has it again (a new object is gone, an
+/// edit is undone, a deleted object is back).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct RefusedWrite {
+    /// The group.
+    pub group_id: Uuid,
+    /// The object.
+    pub object_id: Uuid,
+    /// `create`, `edit` or `delete`.
+    pub write: String,
+    /// Why, in the server's words.
+    pub reason: String,
+    /// What this device had written, for a create and an edit, so the
+    /// screen can still show the words that did not go; none for a delete,
+    /// and when the device can no longer read it.
+    pub body: Option<ObjectBody>,
+}
+
 /// A known device offering another public key: shown, never adopted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -390,7 +410,7 @@ pub struct GoneGroup {
 }
 
 /// What a sync did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct SyncReport {
     /// Groups whose rows changed: re-read them.
@@ -418,6 +438,11 @@ pub struct SyncReport {
     /// from elsewhere. What the device holds of them stays (member devices
     /// are the store; it can still be exported) until `forget_group`.
     pub groups_gone: Vec<GoneGroup>,
+    /// Writes the server refused for good, each with its object and why: a
+    /// write queued by a member who is a viewer by the time it is pushed,
+    /// a value the server will never take. They left the outbox; anything
+    /// that may still land (an outage, a failing server) stays in it.
+    pub writes_refused: Vec<RefusedWrite>,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -426,6 +451,11 @@ fn blob_aad(group_id: Uuid, object_id: Uuid, slot: &str) -> Vec<u8> {
     aad.extend_from_slice(object_id.as_bytes());
     aad.extend_from_slice(slot.as_bytes());
     aad
+}
+
+/// A body out of an object's plaintext, when it parses.
+fn body_of(object_type: ObjectType, plain: &[u8]) -> Option<ObjectBody> {
+    ObjectBody::from_fields(object_type, &crate::wire::decode(plain).ok()?).ok()
 }
 
 /// The bucket key of a slot.
@@ -641,6 +671,15 @@ impl Inner {
                     changed = true;
                 }
                 SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id, object_id: id, reason }),
+                SyncEvent::Refused { id, reason, op } => {
+                    let (write, body) = match &op {
+                        Op::Create { object_type, plain, .. } => ("create", body_of(*object_type, plain)),
+                        Op::Edit { object_type, plain, .. } => ("edit", body_of(*object_type, plain)),
+                        Op::Delete { .. } => ("delete", None),
+                    };
+                    report.writes_refused.push(RefusedWrite { group_id, object_id: id, write: write.to_owned(), reason, body });
+                    changed = true;
+                }
                 SyncEvent::StartedOver => {
                     report.started_over.push(group_id);
                     changed = true;
@@ -1397,6 +1436,8 @@ pub(crate) fn author_owned(object_type: ObjectType) -> bool {
 mod derived;
 #[cfg(test)]
 mod derived_tests;
+#[cfg(test)]
+mod followup_tests;
 
 #[cfg(test)]
 mod tests {

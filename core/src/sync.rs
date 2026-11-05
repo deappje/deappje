@@ -23,7 +23,7 @@ use crate::crypto::CryptoError;
 use crate::envelope::{Envelope, EnvelopeError, Header};
 use crate::keyring::Keyring;
 use crate::rebase;
-use crate::api::ApiError;
+use crate::api::{ApiError, Code};
 use crate::relay::{Conflict, Entry, HistoryStatus, PushEntry, PushResult, Relay};
 use crate::rng::CoreRng;
 use crate::schema::{Message as _, Meta, ObjectType};
@@ -59,6 +59,16 @@ pub enum Event {
     EditDropped {
         /// The object.
         id: Uuid,
+    },
+    /// The server refused a write for good: it left the outbox and the row
+    /// is what the server has again.
+    Refused {
+        /// The object.
+        id: Uuid,
+        /// Why, in the server's words.
+        reason: String,
+        /// The write as it stood in the outbox.
+        op: Op,
     },
     /// A rebase produced an invalid object: the write waits for the user.
     Invalid {
@@ -145,6 +155,19 @@ impl From<ApiError> for SyncError {
     fn from(e: ApiError) -> Self {
         SyncError::Relay(e)
     }
+}
+
+/// How one push of a batch ended.
+enum Pushed {
+    /// Nothing is left to do for the writes that were in it.
+    Settled,
+    /// Some conflicted and were rebased: they go again.
+    Rebased,
+    /// The device was no holder: it threw the group away.
+    StartedOver,
+    /// The server refused the request itself, with a code that is final
+    /// for a write pushed alone.
+    Refused(ApiError),
 }
 
 /// The plaintext the user sees of an object: the pending write if there
@@ -280,8 +303,9 @@ impl Syncer<'_> {
                 self.store.remove_row(group_id, id);
                 continue;
             }
+            let (base_seq, was) = (row.seq, row.value.clone());
             self.store.put_row(group_id, id, Row { deleted: true, value: None, ..row });
-            self.store.put_pending(group_id, id, Pending { op: Op::Delete { base_seq: row.seq }, attempts: 0, invalid: None });
+            self.store.put_pending(group_id, id, Pending { op: Op::Delete { base_seq, was }, attempts: 0, invalid: None });
         }
         Ok(())
     }
@@ -348,7 +372,7 @@ impl Syncer<'_> {
         if dead {
             // A child of a tombstoned parent is dead whatever its row says:
             // the first device to notice pushes its tombstone.
-            self.store.put_pending(group_id, entry.id, Pending { op: Op::Delete { base_seq: entry.seq }, attempts: 0, invalid: None });
+            self.store.put_pending(group_id, entry.id, Pending { op: Op::Delete { base_seq: entry.seq, was: None }, attempts: 0, invalid: None });
         }
         events.push(Event::Applied { id: entry.id, seq: entry.seq, deleted: dead });
     }
@@ -368,7 +392,7 @@ impl Syncer<'_> {
                     continue;
                 }
                 self.store.put_row(group_id, child, Row { deleted: true, value: None, ..row.clone() });
-                self.store.put_pending(group_id, child, Pending { op: Op::Delete { base_seq: row.seq }, attempts: 0, invalid: None });
+                self.store.put_pending(group_id, child, Pending { op: Op::Delete { base_seq: row.seq, was: None }, attempts: 0, invalid: None });
             }
         }
     }
@@ -606,6 +630,7 @@ impl Syncer<'_> {
     fn replay_outbox(&mut self, group_id: Uuid, events: &mut Vec<Event>) -> Result<(), SyncError> {
         let Some(group) = self.store.group(group_id) else { return Ok(()) };
         let pending: Vec<(Uuid, Pending)> = group.outbox.iter().map(|(id, p)| (*id, p.clone())).collect();
+        let mut deleted = Vec::new();
         for (id, p) in pending {
             let row = self.store.row(group_id, id).cloned();
             match p.op {
@@ -620,83 +645,218 @@ impl Syncer<'_> {
                         events.push(Event::EditDropped { id });
                     }
                 },
-                Op::Delete { .. } => match row {
-                    Some(Row { deleted: true, seq, .. }) if seq != 0 && self.store.row(group_id, id).is_some() => {
-                        // The local mark stands; the server's seq is what the
-                        // pull applied last.
-                        self.store.put_pending(group_id, id, Pending { op: Op::Delete { base_seq: seq }, attempts: 0, invalid: None });
+                Op::Delete { was, .. } => match row {
+                    Some(Row { deleted: false, value: Some(value), seq, object_type, parent_id }) if seq != 0 => {
+                        // Still there: the mark goes back on the row as the
+                        // device fetched it again, and the delete goes with
+                        // that row's seq as its base.
+                        self.store.put_row(group_id, id, Row { seq, deleted: true, value: None, object_type, parent_id });
+                        self.store.put_pending(group_id, id, Pending { op: Op::Delete { base_seq: seq, was: was.map(|_| value) }, attempts: 0, invalid: None });
+                        deleted.push(id);
                     }
+                    Some(Row { deleted: true, seq, .. }) if seq != 0 => {
+                        // A mark this device made while it caught up (a
+                        // child that arrived under a tombstoned parent; a
+                        // tombstone from the server would have taken the
+                        // entry out): it stands, on the seq the pull gave.
+                        self.store.put_pending(group_id, id, Pending { op: Op::Delete { base_seq: seq, was }, attempts: 0, invalid: None });
+                    }
+                    // Gone: nothing to delete.
                     _ => self.store.remove_pending(group_id, id),
                 },
+            }
+        }
+        // What came under a deleted object while the device was away is
+        // dead with it. After every mark is back, so a child the person
+        // deleted themself keeps what a refusal would put back.
+        for id in deleted {
+            self.cascade(group_id, id);
+        }
+        Ok(())
+    }
+
+    /// The outbox as one batch, parents before the objects created under
+    /// them, with the envelope each entry carries; parked writes stay out.
+    fn batch(&self, group_id: Uuid) -> Vec<PushEntry> {
+        let Some(group) = self.store.group(group_id) else { return Vec::new() };
+        // How many creates stand between an entry and the first ancestor
+        // the server already has.
+        let depth = |mut id: Uuid| {
+            let mut depth = 0;
+            while let Some(parent) = group.rows.get(&id).and_then(|r| r.parent_id)
+                && matches!(group.outbox.get(&parent), Some(Pending { op: Op::Create { .. }, .. }))
+                && depth < group.outbox.len()
+            {
+                depth += 1;
+                id = parent;
+            }
+            depth
+        };
+        let mut batch: Vec<(usize, PushEntry)> = group
+            .outbox
+            .iter()
+            .filter(|(_, p)| p.invalid.is_none())
+            .map(|(id, p)| {
+                let (value, deleted) = match &p.op {
+                    Op::Create { sealed, .. } | Op::Edit { sealed, .. } => (Some(sealed.clone()), false),
+                    Op::Delete { .. } => (None, true),
+                };
+                (depth(*id), PushEntry { id: *id, value, base_seq: p.op.base_seq(), deleted })
+            })
+            .collect();
+        batch.sort_by_key(|(depth, entry)| (*depth, entry.id));
+        batch.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// Pushes the outbox, rebasing conflicts a few times. A batch refused
+    /// as behind the floor means the device is no holder: it starts over
+    /// and the outbox waits for the next sync. A write the server refuses
+    /// for good leaves the outbox and is said so ([`Event::Refused`]);
+    /// which refusals those are is [`Syncer::push`]'s to say.
+    async fn push_outbox<R: Relay>(&mut self, relay: &R, group_id: Uuid, events: &mut Vec<Event>) -> Result<(), SyncError> {
+        for _ in 0..REBASE_ATTEMPTS {
+            let batch = self.batch(group_id);
+            if batch.is_empty() {
+                return Ok(());
+            }
+            match self.push(relay, group_id, batch.clone(), events).await? {
+                Pushed::Settled => return Ok(()),
+                Pushed::Rebased => {}
+                Pushed::StartedOver => return self.join(relay, group_id, events).await,
+                Pushed::Refused(e) if batch.len() == 1 => self.refuse(group_id, batch[0].id, &e.message, events),
+                Pushed::Refused(_) => {
+                    // The batch was refused whole and the code does not say
+                    // for which of its writes: each goes alone, parents
+                    // first, and the ones refused alone are the ones the
+                    // server will never take.
+                    for entry in batch {
+                        let id = entry.id;
+                        if self.store.pending(group_id, id).is_none() {
+                            // Went with its parent a moment ago.
+                            continue;
+                        }
+                        match self.push(relay, group_id, vec![entry], events).await? {
+                            Pushed::Settled | Pushed::Rebased => {}
+                            Pushed::StartedOver => return self.join(relay, group_id, events).await,
+                            Pushed::Refused(e) => self.refuse(group_id, id, &e.message, events),
+                        }
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    /// Pushes the outbox, rebasing conflicts a few times. A batch refused
-    /// as behind the floor means the device is no holder: it starts over
-    /// and the outbox waits for the next sync.
-    async fn push_outbox<R: Relay>(&mut self, relay: &R, group_id: Uuid, events: &mut Vec<Event>) -> Result<(), SyncError> {
-        for _ in 0..REBASE_ATTEMPTS {
-            let Some(group) = self.store.group(group_id) else { return Ok(()) };
-            let mut batch = Vec::new();
-            let mut sealed_by_id: BTreeMap<Uuid, Option<Vec<u8>>> = BTreeMap::new();
-            for (id, p) in &group.outbox {
-                if p.invalid.is_some() {
-                    continue;
-                }
-                let (value, deleted) = match &p.op {
-                    Op::Create { sealed, .. } | Op::Edit { sealed, .. } => (Some(sealed.clone()), false),
-                    Op::Delete { .. } => (None, true),
-                };
-                sealed_by_id.insert(*id, value.clone());
-                batch.push(PushEntry { id: *id, value, base_seq: p.op.base_seq(), deleted });
+    /// One push of one batch. Accepted writes become rows and leave the
+    /// outbox; conflicts are rebased for the next attempt.
+    ///
+    /// The refusals, by what `PushObjectsRequest` can answer
+    /// (`nanoservices/relay/src/handlers.rs`):
+    ///
+    /// - `permission_denied` while the relay still counts the caller a
+    ///   member of the group (`GetHeads` names it): the caller is a
+    ///   **viewer**. Final for every write in the outbox, the parked ones
+    ///   included: the role refuses them all for as long as it stands, and
+    ///   the core does not wait on an admin's change of mind. They are
+    ///   refused here and the push is settled.
+    /// - `invalid_argument` and `failed_precondition`: the request itself
+    ///   is what the server will not take (a value over a megabyte, an id
+    ///   that is another group's). Final for a write pushed **alone**; for
+    ///   a batch the caller finds out which ([`Pushed::Refused`]).
+    /// - Everything else is nothing decided, and the outbox stays:
+    ///   `unavailable` and `internal` (an outage, a failing server),
+    ///   `permission_denied` with the caller no member any more or the
+    ///   session gone (the facade tells a group that is gone, and its
+    ///   outbox stays with what the device holds of it), `not_found`.
+    ///   Those come back as the error they are.
+    async fn push<R: Relay>(&mut self, relay: &R, group_id: Uuid, batch: Vec<PushEntry>, events: &mut Vec<Event>) -> Result<Pushed, SyncError> {
+        let mut sealed_by_id: BTreeMap<Uuid, Option<Vec<u8>>> = batch.iter().map(|e| (e.id, e.value.clone())).collect();
+        let (accepted, conflicts, head_seq) = match relay.push_objects(self.device_id, group_id, batch).await {
+            Ok(PushResult::Accepted { accepted, conflicts, head_seq }) => (accepted, conflicts, head_seq),
+            Ok(PushResult::BehindFloor { .. }) => {
+                self.store.start_over(group_id);
+                events.push(Event::StartedOver);
+                return Ok(Pushed::StartedOver);
             }
-            if batch.is_empty() {
-                return Ok(());
-            }
-            match relay.push_objects(self.device_id, group_id, batch).await? {
-                PushResult::BehindFloor { .. } => {
-                    self.store.start_over(group_id);
-                    events.push(Event::StartedOver);
-                    return self.join(relay, group_id, events).await;
+            Err(e) if e.code == Code::PermissionDenied => {
+                // A caller the relay no longer knows as a member is left
+                // out of the heads; one it does know and still refuses is
+                // a viewer. An outage here decides nothing either.
+                if !relay.get_heads(self.device_id, vec![group_id]).await?.iter().any(|h| h.group_id == group_id) {
+                    return Err(e.into());
                 }
-                PushResult::Accepted { accepted, conflicts, head_seq } => {
-                    let mut seqs: Vec<i64> = accepted.iter().map(|a| a.seq).collect();
-                    seqs.sort_unstable();
-                    for a in accepted {
-                        let row = self.store.row(group_id, a.id).cloned();
-                        let value = sealed_by_id.remove(&a.id).flatten();
-                        let deleted = value.is_none();
-                        let (object_type, parent_id) = match (&value, row) {
-                            (Some(v), _) => self.index(group_id, a.id, v).map_or((None, None), |(t, p)| (Some(t), p)),
-                            (None, Some(r)) => (r.object_type, r.parent_id),
-                            (None, None) => (None, None),
-                        };
-                        self.store.put_row(group_id, a.id, Row { seq: a.seq, deleted, value, object_type, parent_id });
-                        self.store.remove_pending(group_id, a.id);
-                        events.push(Event::Accepted { id: a.id, seq: a.seq });
-                    }
-                    let group = self.store.group(group_id).expect("held");
-                    let (mut acked, floor) = (group.acked_seq, group.floor);
-                    // The device's own rows are the whole stretch after its
-                    // cursor: it holds everything through the head, and says
-                    // so without another pull.
-                    let whole_stretch = seqs.first() == Some(&(acked + 1)) && seqs.last() == Some(&head_seq) && seqs.windows(2).all(|w| w[1] == w[0] + 1);
-                    if whole_stretch && self.ack(relay, group_id, head_seq).await? {
-                        acked = head_seq;
-                    }
-                    self.store.set_cursor(group_id, acked, head_seq, floor);
-                    if conflicts.is_empty() {
-                        return Ok(());
-                    }
-                    for c in conflicts {
-                        self.resolve_conflict(group_id, c, events)?;
-                    }
+                let ids: Vec<Uuid> = self.store.group(group_id).map(|g| g.outbox.keys().copied().collect()).unwrap_or_default();
+                for id in ids {
+                    self.refuse(group_id, id, &e.message, events);
                 }
+                return Ok(Pushed::Settled);
             }
+            Err(e) if matches!(e.code, Code::InvalidArgument | Code::FailedPrecondition) => return Ok(Pushed::Refused(e)),
+            Err(e) => return Err(e.into()),
+        };
+        let mut seqs: Vec<i64> = accepted.iter().map(|a| a.seq).collect();
+        seqs.sort_unstable();
+        for a in accepted {
+            let row = self.store.row(group_id, a.id).cloned();
+            let value = sealed_by_id.remove(&a.id).flatten();
+            let deleted = value.is_none();
+            let (object_type, parent_id) = match (&value, row) {
+                (Some(v), _) => self.index(group_id, a.id, v).map_or((None, None), |(t, p)| (Some(t), p)),
+                (None, Some(r)) => (r.object_type, r.parent_id),
+                (None, None) => (None, None),
+            };
+            self.store.put_row(group_id, a.id, Row { seq: a.seq, deleted, value, object_type, parent_id });
+            self.store.remove_pending(group_id, a.id);
+            events.push(Event::Accepted { id: a.id, seq: a.seq });
         }
-        Ok(())
+        let group = self.store.group(group_id).expect("held");
+        let (mut acked, floor) = (group.acked_seq, group.floor);
+        // The device's own rows are the whole stretch after its
+        // cursor: it holds everything through the head, and says
+        // so without another pull.
+        let whole_stretch = seqs.first() == Some(&(acked + 1)) && seqs.last() == Some(&head_seq) && seqs.windows(2).all(|w| w[1] == w[0] + 1);
+        if whole_stretch && self.ack(relay, group_id, head_seq).await? {
+            acked = head_seq;
+        }
+        self.store.set_cursor(group_id, acked, head_seq, floor);
+        if conflicts.is_empty() {
+            return Ok(Pushed::Settled);
+        }
+        for c in conflicts {
+            self.resolve_conflict(group_id, c, events)?;
+        }
+        Ok(Pushed::Rebased)
+    }
+
+    /// Takes a write the server refused for good out of the outbox and
+    /// leaves the row as the server has it: a create's row goes (and the
+    /// creates under it with it: their parent never existed), an edit's
+    /// row was the server's all along, a person's delete gets its envelope
+    /// back. A delete the engine derived stays a tombstone on this device
+    /// and is not reported: it was nobody's write, and the object is dead
+    /// whoever pushes its tombstone.
+    fn refuse(&mut self, group_id: Uuid, id: Uuid, reason: &str, events: &mut Vec<Event>) {
+        let Some(pending) = self.store.pending(group_id, id).cloned() else { return };
+        self.store.remove_pending(group_id, id);
+        match &pending.op {
+            Op::Create { .. } => {
+                let children = self.store.group(group_id).map(|g| g.children_of(id)).unwrap_or_default();
+                self.store.remove_row(group_id, id);
+                events.push(Event::Refused { id, reason: reason.to_owned(), op: pending.op });
+                for child in children {
+                    if matches!(self.store.pending(group_id, child), Some(Pending { op: Op::Create { .. }, .. })) {
+                        self.refuse(group_id, child, reason, events);
+                    }
+                }
+            }
+            Op::Edit { .. } => events.push(Event::Refused { id, reason: reason.to_owned(), op: pending.op }),
+            Op::Delete { base_seq, was: Some(value) } => {
+                let (object_type, parent_id) = self.store.row(group_id, id).map_or((None, None), |r| (r.object_type, r.parent_id));
+                self.store.put_row(group_id, id, Row { seq: *base_seq, deleted: false, value: Some(value.clone()), object_type, parent_id });
+                events.push(Event::Refused { id, reason: reason.to_owned(), op: pending.op });
+            }
+            Op::Delete { was: None, .. } => {}
+        }
     }
 
     fn resolve_conflict(&mut self, group_id: Uuid, c: Conflict, events: &mut Vec<Event>) -> Result<(), SyncError> {
@@ -717,11 +877,12 @@ impl Syncer<'_> {
         let (header, current_plain) = self.open(group_id, c.id, &value)?;
         let (object_type, parent_id) = ObjectType::from_number(header.object_type).map_or((None, None), |t| (Some(t), Meta::decode(&current_plain).ok().and_then(|m| m.parent_id)));
         match pending.op {
-            Op::Delete { .. } => {
+            Op::Delete { was, .. } => {
                 // The local mark stands; the delete goes again on the row
-                // as it is now.
+                // as it is now, and what a refusal would put back is that
+                // row.
                 self.store.put_row(group_id, c.id, Row { seq: current.seq, deleted: true, value: None, object_type, parent_id });
-                self.store.put_pending(group_id, c.id, Pending { op: Op::Delete { base_seq: current.seq }, attempts: pending.attempts + 1, invalid: None });
+                self.store.put_pending(group_id, c.id, Pending { op: Op::Delete { base_seq: current.seq, was: was.map(|_| value) }, attempts: pending.attempts + 1, invalid: None });
             }
             Op::Create { object_type: t, plain, .. } => {
                 self.store.put_row(group_id, c.id, Row { seq: current.seq, deleted: false, value: Some(value), object_type, parent_id });

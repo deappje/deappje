@@ -201,6 +201,22 @@ export interface SyncReport {
     retention_swept: RetentionSweep[];
     /** Groups this device holds that are not the user's any more, told once per run; what it holds of them stays until `forgetGroup`. */
     groups_gone: GoneGroup[];
+    /** Writes the server refused for good; they left the outbox. What may still land (an outage) stays in it. */
+    writes_refused: RefusedWrite[];
+}
+
+/**
+ * A write the server refused for good at sync (a member who is a viewer by the time it is pushed, a value the
+ * server will never take): it left the outbox and the object is as the server has it again.
+ */
+export interface RefusedWrite {
+    group_id: string;
+    object_id: string;
+    write: "create" | "edit" | "delete";
+    /** Why, in the server's words. */
+    reason: string;
+    /** What this device had written, for a create and an edit: the words that did not go. */
+    body?: ObjectBody;
 }
 
 /** A group this device holds rows or keys of that is not the user's any more. */
@@ -724,13 +740,18 @@ fn pending_to_js(p: &PendingRequestView) -> JsValue {
         .done()
 }
 
-fn report_to_js(r: &SyncReport) -> JsValue {
+fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
     let invalid: Array = r.invalid.iter().map(|w| Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("reason", w.reason.as_str()).done()).collect();
     let pins: Array = r.pin_alerts.iter().map(|p| Obj::new().id("device_id", p.device_id).set("pinned", p.pinned.as_str()).set("offered", p.offered.as_str()).done()).collect();
     let dropped: Array = r.edits_dropped.iter().map(|d| Obj::new().id("group_id", d.group_id).id("object_id", d.object_id).done()).collect();
     let gone: Array = r.groups_gone.iter().map(|g| Obj::new().id("group_id", g.group_id).set("deleted", g.deleted).done()).collect();
     let swept: Array = r.retention_swept.iter().map(|w| Obj::new().id("group_id", w.group_id).set("messages", f64::from(w.messages)).done()).collect();
-    Obj::new()
+    let refused = Array::new();
+    for w in &r.writes_refused {
+        let body = w.body.as_ref().map(serialize).transpose()?;
+        refused.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("write", w.write.as_str()).set("reason", w.reason.as_str()).opt("body", body).done());
+    }
+    Ok(Obj::new()
         .ids("changed", &r.changed)
         .ids("keys_received", &r.keys_received)
         .ids("started_over", &r.started_over)
@@ -741,7 +762,8 @@ fn report_to_js(r: &SyncReport) -> JsValue {
         .set("edits_dropped", dropped)
         .set("retention_swept", swept)
         .set("groups_gone", gone)
-        .done()
+        .set("writes_refused", refused)
+        .done())
 }
 
 fn export_to_js(e: &crate::export::ExportBundle) -> JsValue {
@@ -1064,7 +1086,7 @@ impl WasmCore {
     /// a member and the device holds none.
     #[wasm_bindgen(unchecked_return_type = "SyncReport")]
     pub async fn sync(&self) -> Result<JsValue, JsValue> {
-        Ok(report_to_js(&self.inner.sync().await.map_err(js_error)?))
+        report_to_js(&self.inner.sync().await.map_err(js_error)?)
     }
 
     // ---- Objects ----

@@ -164,9 +164,36 @@ matches. A breaking change is a new type number, never a repurposed field.
   write is sealed once (in the op) and the row takes those bytes on accept.
 - A push is preceded by a pull in the same sync, and a device's own rows
   that are the whole stretch after its cursor are acked without a pull.
-- The outbox is never thrown away: not by a start-over, not by an outage;
-  only an accept, a tombstone (the edit is dropped and said so) or a
-  replay onto a gone object removes an entry.
+- The outbox is never thrown away: not by a start-over, not by an outage,
+  not by any answer that decides nothing. An entry leaves it only
+  - by an accept;
+  - by a tombstone: the edit is dropped and said so (`edits_dropped`);
+  - by a replay onto an object that is gone: after a start-over an edit
+    or a delete goes onto the object as the device fetched it again, with
+    that row's seq as its base, or not at all;
+  - by its person withdrawing it (deleting an object whose create has not
+    been pushed);
+  - by a refusal that is final, said so in `writes_refused` with the
+    object, the kind of write, the server's reason and the body that did
+    not go.
+- Which refusals of a push are final (`Syncer::push`, read off
+  `nanoservices/relay/src/handlers.rs`): `permission_denied` while the
+  relay still counts the caller a member of the group (`GetHeads` names
+  it), which is a viewer's push and refuses every entry of the group, the
+  parked ones included; and `invalid_argument` or `failed_precondition`
+  on a push of that one write alone (a value over a megabyte, an id that
+  is another group's). A batch refused with either goes again one write
+  at a time, parents first, to find which. Nothing else is final:
+  `unavailable`, `internal`, a session that ended, a caller who is no
+  member any more (the group is told in `groups_gone` and its outbox
+  stays with what the device holds), `behind_floor` (a start-over) and a
+  conflict (a rebase) all leave the entry where it is.
+- A refused write leaves the row as the server has it: a create's row
+  goes, and the creates under it with it; an edit's row was the server's
+  all along; a person's delete gets its envelope back, which the outbox
+  keeps for that (`Op::Delete.was`, in the pending record's `sealed`). A
+  delete the engine derived (a child of a tombstoned parent) has none: it
+  is dropped without a word and its tombstone stays on the device.
 - The store is consistent between any two relay calls: an outage returns
   `SyncError::Relay(Unavailable)` and the next sync continues.
 
