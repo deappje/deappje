@@ -211,3 +211,67 @@ describe("screens", () => {
     a.dispose();
   });
 });
+
+// Not a scenario of 03-testing.md: what the app does when the core is
+// closed under a screen that is still there ("Remember this browser"
+// reopens the core; a test disposes its browser before the unmount). A
+// call into a freed wasm core is an uncaught "null pointer passed to rust"
+// that never answers, which is how this suite used to fail now and then.
+describe("a screen whose client was closed", () => {
+  it("asks the closed core for nothing: no sync on focus, no read after one, what it showed stays", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    await newGroup(a, "Family");
+    render(<Screen client={a.client}>{(sync) => <Groups client={a.client} sync={sync} />}</Screen>);
+    await screen.findByRole("link", { name: "Family" });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+
+    a.dispose();
+    focus();
+    fireEvent.change(screen.getByPlaceholderText("A new group's name"), { target: { value: "Never made" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await a.client.freed();
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.getByRole("link", { name: "Family" })).toBeDefined();
+    expect(screen.queryByText(/closed/)).toBeNull();
+    expect(indicator().textContent).toBe("");
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
+  });
+
+  it("a sync in flight when the client closes finishes, and the screen is not told", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    await newGroup(a, "Friends");
+    render(<Screen client={a.client}>{(sync) => <Groups client={a.client} sync={sync} />}</Screen>);
+    await screen.findByRole("link", { name: "Friends" });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+
+    focus();
+    expect(indicator().textContent).toBe("syncing…");
+    a.dispose();
+    await a.client.freed();
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.getByRole("link", { name: "Friends" })).toBeDefined();
+    expect(screen.queryByText(/closed/)).toBeNull();
+  });
+
+  it("a write made while a sync is in flight is sent by the sync that follows it", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    render(<Screen client={a.client}>{(sync) => <Groups client={a.client} sync={sync} />}</Screen>);
+    await screen.findByText("No groups yet. Create one, or paste an invite link.");
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+
+    // The sync of this focus is under way when the group is created.
+    focus();
+    expect(indicator().textContent).toBe("syncing…");
+    fireEvent.change(screen.getByPlaceholderText("A new group's name"), { target: { value: "Late" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("link", { name: "Late" });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await waitFor(() => expect(screen.queryByText("new")).toBeNull());
+    const g = (await a.core.listGroups())[0].id;
+    expect(await a.core.readObject(g, a.core.groupProfileId(g))).toMatchObject({ pending: false });
+    a.dispose();
+  });
+});

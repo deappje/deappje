@@ -1,26 +1,22 @@
-import { useEffect, useState } from "react";
-import { type Client, describeError, hasWebCryptoX25519, type Identity, SIGN_OUT_URL } from "../core";
+import { type Client, hasWebCryptoX25519, type Identity, SIGN_OUT_URL } from "../core";
+import type { SyncState } from "../sync";
+import { useRead } from "./use";
 
 /**
  * The device this browser is: its fingerprint large, for a phone to read
  * off the screen at an approval, and how its key and store are kept.
  */
-export function ThisBrowser({ client, identity, remember, onRemember }: { client: Client; identity: Identity; remember: boolean; onRemember: (remember: boolean) => void }) {
-  const [fingerprint, setFingerprint] = useState("");
-  const [deviceId, setDeviceId] = useState("");
-  const [webCrypto, setWebCrypto] = useState<boolean | undefined>();
-  const [error, setError] = useState<string | undefined>();
-
-  useEffect(() => {
-    Promise.all([client.core.fingerprint(), client.core.deviceId(), hasWebCryptoX25519()]).then(
-      ([f, d, w]) => {
-        setFingerprint(f);
-        setDeviceId(d);
-        setWebCrypto(w);
-      },
-      (e: unknown) => setError(describeError(e)),
-    );
-  }, [client]);
+export function ThisBrowser({ client, identity, remember, onRemember, sync }: { client: Client; identity: Identity; remember: boolean; onRemember: (remember: boolean) => void; sync: SyncState }) {
+  const device = useRead(
+    sync,
+    async () => {
+      const [fingerprint, deviceId, webCrypto] = await Promise.all([client.core.fingerprint(), client.core.deviceId(), hasWebCryptoX25519()]);
+      return { fingerprint, deviceId, webCrypto };
+    },
+    [client],
+  );
+  const { fingerprint = "", deviceId = "", webCrypto } = device.data ?? {};
+  const error = device.error;
 
   const signOut = async () => {
     try {

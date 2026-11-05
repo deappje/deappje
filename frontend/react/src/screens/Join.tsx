@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Client, describeError } from "../core";
+import { type Client, describeError, isClientClosed } from "../core";
 import { navigate } from "../router";
 import type { SyncState } from "../sync";
 
@@ -15,6 +15,7 @@ export function Join({ client, link, sync }: { client: Client; link: string; syn
       await sync.syncNow();
       navigate(`/g/${result.group_id}`, true);
     } catch (e) {
+      if (isClientClosed(e)) return;
       setError(describeError(e));
       setBusy(false);
     }

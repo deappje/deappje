@@ -1,7 +1,8 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { type Client, describeError, type GroupView, type ObjectView } from "../core";
+import { type FormEvent, useState } from "react";
+import type { Client, ObjectView } from "../core";
 import type { SyncState } from "../sync";
 import { groupName } from "./Groups";
+import { useRead, useWrite } from "./use";
 
 type Post = ObjectView & { body: { type: "Post"; fields: { text: string } } };
 
@@ -15,70 +16,42 @@ function when(ms: number): string {
 
 /** A group's timeline: its posts, newest first; compose, edit and delete one's own. */
 export function Timeline({ client, groupId, userId, sync }: { client: Client; groupId: string; userId: string; sync: SyncState }) {
-  const [group, setGroup] = useState<GroupView | undefined>();
-  const [name, setName] = useState<string | undefined>();
-  const [posts, setPosts] = useState<Post[]>([]);
+  const read = useRead(
+    sync,
+    async () => {
+      const group = (await client.core.listGroups()).find((g) => g.id === groupId);
+      const name = group ? await groupName(client, group) : undefined;
+      const objects = await client.core.listObjects(groupId);
+      return { group, name, posts: objects.filter(isPost).sort((a, b) => b.authored_at_ms - a.authored_at_ms) };
+    },
+    [client, groupId],
+  );
+  const write = useWrite(sync, read.reload);
   const [text, setText] = useState("");
   const [editing, setEditing] = useState<{ id: string; text: string } | undefined>();
   const [invite, setInvite] = useState<string | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
+  const { group, name, posts = [] } = read.data ?? {};
+  const error = write.error ?? read.error;
+  const busy = write.busy;
 
-  const load = useCallback(async () => {
-    try {
-      const view = (await client.core.listGroups()).find((g) => g.id === groupId);
-      setGroup(view);
-      setName(view ? await groupName(client, view) : undefined);
-      const objects = await client.core.listObjects(groupId);
-      setPosts(objects.filter(isPost).sort((a, b) => b.authored_at_ms - a.authored_at_ms));
-      setError(undefined);
-    } catch (e) {
-      setError(describeError(e));
-    }
-  }, [client, groupId]);
-
-  useEffect(() => {
-    void load();
-  }, [load, sync.tick]);
-
-  const act = async (work: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await work();
-      setError(undefined);
-      await load();
-      await sync.syncNow();
-    } catch (e) {
-      setError(describeError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const compose = (e: FormEvent) => {
+  const compose = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed) return;
-    void act(async () => {
-      await client.core.createObject(groupId, undefined, { type: "Post", fields: { text: trimmed } });
-      setText("");
-    });
+    if (await write.run(() => client.core.createObject(groupId, undefined, { type: "Post", fields: { text: trimmed } }))) setText("");
   };
 
-  const saveEdit = (e: FormEvent) => {
+  const saveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     const { id, text } = editing;
-    void act(async () => {
-      await client.core.editObject(groupId, id, { type: "Post", fields: { text: text.trim() } });
-      setEditing(undefined);
-    });
+    if (await write.run(() => client.core.editObject(groupId, id, { type: "Post", fields: { text: text.trim() } }))) setEditing(undefined);
   };
 
-  const remove = (id: string) => void act(() => client.core.deleteObject(groupId, id));
+  const remove = (id: string) => void write.run(() => client.core.deleteObject(groupId, id));
 
   const makeInvite = () =>
-    void act(async () => {
+    void write.run(async () => {
       const link = await client.core.createInvite(groupId, "member", 0, 0);
       setInvite(window.location.origin + link);
     });

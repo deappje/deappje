@@ -1,5 +1,5 @@
 export type { CoreError, GroupView, Identity, ObjectBody, ObjectView, PendingRequestView, SyncReport } from "../wasm/deappje_core.js";
-export { type Client, openClient } from "./client";
+export { type Client, ClientClosed, isClientClosed, openClient } from "./client";
 export { type CoreModule, loadCore } from "./load";
 export { COOKIE_SESSION, isRemembered, setRemembered, SIGN_OUT_URL, signInUrl } from "./session";
 export { hasWebCryptoX25519 } from "./seams/deviceKey";

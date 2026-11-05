@@ -114,7 +114,7 @@ export function App({ module }: { module: CoreModule }) {
   let screen;
   if (groupMatch) screen = <Timeline client={client} groupId={groupMatch[1]} userId={identity.id} sync={sync} />;
   else if (location.pathname === "/approvals") screen = <Approvals client={client} sync={sync} />;
-  else if (location.pathname === "/browser") screen = <ThisBrowser client={client} identity={identity} remember={remember} onRemember={chooseRemember} />;
+  else if (location.pathname === "/browser") screen = <ThisBrowser client={client} identity={identity} remember={remember} onRemember={chooseRemember} sync={sync} />;
   else if (location.pathname.startsWith("/join/")) screen = <Join client={client} link={location.pathname + location.hash} sync={sync} />;
   else screen = <Groups client={client} sync={sync} />;
 

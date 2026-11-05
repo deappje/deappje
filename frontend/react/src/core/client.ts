@@ -9,6 +9,7 @@ import { fetchTransport } from "./seams/transport";
 
 /** The core with the seams it was opened over, as the app holds it. */
 export interface Client {
+  /** The core, guarded: a call after `dispose` fails with `ClientClosed` and never reaches the wasm. */
   core: Core;
   /** Whether the key and the store outlive the tab. */
   remember: boolean;
@@ -16,8 +17,89 @@ export interface Client {
   storage: "indexeddb" | "memory";
   /** Waits for every write so far to be durable. */
   flush(): Promise<void>;
-  /** Frees the core and closes the database. */
+  /**
+   * Closes the client: no call starts after this, the calls in flight
+   * finish over their seams, and then the core is freed and the database
+   * closed. A screen may still be mounted when this is called.
+   */
   dispose(): void;
+  /** Whether `dispose` was called. */
+  readonly closed: boolean;
+  /** Resolves once the core is freed: after `dispose`, when the last call in flight has settled. */
+  freed(): Promise<void>;
+}
+
+/** What a call on a disposed client fails with: the screen it came from is on its way out, so nobody shows it. */
+export class ClientClosed extends Error {
+  constructor() {
+    super("this browser's core was closed");
+    this.name = "ClientClosed";
+  }
+}
+
+export function isClientClosed(e: unknown): e is ClientClosed {
+  return e instanceof ClientClosed;
+}
+
+// The methods of the core that answer at once; every other one answers a
+// Promise (core/src/wasm.rs). The type makes a new synchronous export of
+// the core a type error here until it is named.
+type Synchronous = { [K in keyof Core]: Core[K] extends (...args: never[]) => infer R ? (R extends Promise<unknown> ? never : K) : never }[keyof Core];
+const SYNCHRONOUS: Record<Exclude<Synchronous, "free" | typeof Symbol.dispose>, true> = { groupProfileId: true, memberProfileId: true, generalPoolId: true };
+
+/**
+ * The core behind a guard that knows its calls. wasm-bindgen's `free()`
+ * takes the object from under a call in flight (the pending call then
+ * fails over seams that are gone), and a call on a freed object throws
+ * "null pointer passed to rust" out of a microtask, where no caller can
+ * catch it, and never settles its Promise. So the wasm object is freed
+ * only when nothing is in flight, and a call after `close` is refused
+ * here: a rejected Promise, or a throw from the three id derivations.
+ */
+function guard(core: Core, release: () => void): { core: Core; close(): void; closed(): boolean; freed: Promise<void> } {
+  let closed = false;
+  let inFlight = 0;
+  let free: () => void = () => {};
+  const freed = new Promise<void>((resolve) => {
+    free = () => {
+      core.free();
+      release();
+      resolve();
+    };
+  });
+  const settled = () => {
+    inFlight -= 1;
+    if (closed && inFlight === 0) free();
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (inFlight === 0) free();
+  };
+  const guarded = new Proxy(core, {
+    get(target, name) {
+      const member: unknown = Reflect.get(target, name, target);
+      if (typeof member !== "function") return member;
+      // Freeing is the guard's: whoever asks the core itself closes the client.
+      if (name === "free" || name === Symbol.dispose) return close;
+      return (...args: unknown[]) => {
+        if (closed) {
+          if (name in SYNCHRONOUS) throw new ClientClosed();
+          const refused = Promise.reject(new ClientClosed());
+          // Refused is refused: a caller that drops the Promise leaves no unhandled rejection.
+          refused.catch(() => {});
+          return refused;
+        }
+        const result: unknown = member.apply(target, args);
+        if (result instanceof Promise) {
+          inFlight += 1;
+          result.then(settled, settled);
+        }
+        return result;
+      };
+    },
+  });
+  return { core: guarded, close, closed: () => closed, freed };
 }
 
 /** The six seams the core is opened over, and the origin it talks to. */
@@ -41,20 +123,19 @@ export type Kept = Pick<PersistentStorage, "flushed" | "close">;
  * for its writes on `flush`; without, everything lives for the session.
  */
 export function clientOver(module: CoreModule, seams: Seams, kept?: Kept): Client {
-  const core = new module.Core(seams.transport, seams.storage, seams.secrets, seams.deviceKey, seams.random, seams.clock, seams.origin);
-  if (!kept) {
-    return { core, remember: false, deviceKey: "software-memory", storage: "memory", flush: async () => {}, dispose: () => core.free() };
-  }
+  // The database closes behind the last write of the last call.
+  const guarded = guard(new module.Core(seams.transport, seams.storage, seams.secrets, seams.deviceKey, seams.random, seams.clock, seams.origin), () => void kept?.flushed().then(() => kept.close()));
   return {
-    core,
-    remember: true,
-    deviceKey: "software-indexeddb",
-    storage: "indexeddb",
-    flush: () => kept.flushed(),
-    dispose: () => {
-      core.free();
-      kept.close();
+    core: guarded.core,
+    remember: kept !== undefined,
+    deviceKey: kept ? "software-indexeddb" : "software-memory",
+    storage: kept ? "indexeddb" : "memory",
+    flush: () => kept?.flushed() ?? Promise.resolve(),
+    dispose: guarded.close,
+    get closed() {
+      return guarded.closed();
     },
+    freed: () => guarded.freed,
   };
 }
 

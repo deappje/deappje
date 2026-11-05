@@ -1,7 +1,8 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { type Client, describeError, type GroupView } from "../core";
+import { type FormEvent, useState } from "react";
+import type { Client, GroupView } from "../core";
 import { useLinkClick } from "../router";
 import type { SyncState } from "../sync";
+import { useRead, useWrite } from "./use";
 
 interface GroupRow extends GroupView {
   /** The profile's name, when the device can read it. */
@@ -16,60 +17,38 @@ export async function groupName(client: Client, group: GroupView): Promise<strin
 }
 
 export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
-  const [groups, setGroups] = useState<GroupRow[] | undefined>();
-  const [error, setError] = useState<string | undefined>();
+  const read = useRead(
+    sync,
+    async (): Promise<GroupRow[]> => {
+      const views = await client.core.listGroups();
+      return Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g) })));
+    },
+    [client],
+  );
+  const write = useWrite(sync, read.reload);
   const [name, setName] = useState("");
   const [link, setLink] = useState("");
-  const [busy, setBusy] = useState(false);
   const onLink = useLinkClick();
+  const groups = read.data;
+  const error = write.error ?? read.error;
+  const busy = write.busy;
 
-  const load = useCallback(async () => {
-    try {
-      const views = await client.core.listGroups();
-      setGroups(await Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g) }))));
-      setError(undefined);
-    } catch (e) {
-      setError(describeError(e));
-    }
-  }, [client]);
-
-  useEffect(() => {
-    void load();
-  }, [load, sync.tick]);
-
-  const act = async (work: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await work();
-      setError(undefined);
-      await sync.syncNow();
-      await load();
-    } catch (e) {
-      setError(describeError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const create = (e: FormEvent) => {
+  const create = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    void act(async () => {
+    const created = await write.run(async () => {
       const id = await client.core.createGroup();
       await client.core.createObject(id, undefined, { type: "GroupProfile", fields: { name: trimmed, description: "", avatar: [], kind: "Group" } });
-      setName("");
     });
+    if (created) setName("");
   };
 
-  const join = (e: FormEvent) => {
+  const join = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = link.trim();
     if (!trimmed) return;
-    void act(async () => {
-      await client.core.join(trimmed);
-      setLink("");
-    });
+    if (await write.run(() => client.core.join(trimmed))) setLink("");
   };
 
   return (
