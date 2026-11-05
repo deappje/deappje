@@ -13,7 +13,7 @@ use crate::money::{Balance, ExpenseShare, Transfer};
 use crate::pairing::PairingError;
 use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, SoftwareDeviceKey};
 use crate::timeline::{TimelineEntry, TimelineKind};
-use crate::unread::{GroupUnread, GroupSection};
+use crate::unread::{GroupSection, GroupUnread};
 
 const ORIGIN: &str = "https://app.example";
 

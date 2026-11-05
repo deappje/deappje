@@ -2,8 +2,9 @@
 //! (`docs/01-deappje/07-shells.md`, "The rule that keeps three shells one
 //! app"). Each is a pure function over what the device holds, in its own
 //! module; here they are `Core`'s methods, so every shell gets the same
-//! answer through its bindings and none computes one itself. None of them
-//! calls the server.
+//! answer through its bindings and none computes one itself. They answer
+//! from what the device holds, without the server; `approve_pairing`, the
+//! holder's half of a scan, is the one that calls it.
 
 use uuid::Uuid;
 
@@ -18,7 +19,7 @@ use crate::polls::PollTally;
 use crate::shell::{DeviceKeyExt as _, Storage};
 use crate::store::Phase;
 use crate::timeline::{TimelineEntry, TimelineKind};
-use crate::unread::{GroupUnread, GroupSection, Seen};
+use crate::unread::{GroupSection, GroupUnread, Seen};
 
 fn invalid(reason: &str) -> CoreError {
     CoreError::Invalid { reason: reason.to_owned() }
