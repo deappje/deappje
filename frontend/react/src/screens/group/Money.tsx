@@ -1,6 +1,8 @@
 import { type FormEvent, useState } from "react";
+import { type CurrencyBalances, type ExpenseShare, type PoolBalances, splitExpense } from "../../core";
 import { body, type Fields, type Participant, type Split, type Typed } from "../../core/objects";
 import { navigate, useLinkClick } from "../../router";
+import { useDerived } from "../use";
 import { amountValue, formatAmount, parseAmount } from "./amounts";
 import type { SectionProps } from "./data";
 import { dayOf, dayTitle, dayValue, today } from "./dates";
@@ -11,15 +13,19 @@ const GENERAL = "General";
 
 /**
  * A group's money: its pools, the general pool first, and one pool at its
- * own path with its expenses and its settlements. What is shown is what
- * was written: an amount, who paid, who takes part and how it is split.
- * Who owes whom is the core's balance derivation and is shown, with
- * "settle up", when the core has it; nothing is added up here.
+ * own path with its expenses, its settlements and its balances. What was
+ * written is shown as written: an amount, who paid, who takes part and
+ * how it is split. What that comes to is the core's (`poolBalances`,
+ * `expenseShares`, `splitExpense`): each one's share of an expense, who
+ * owes and who is owed per currency, the payments that would settle it,
+ * whether a pool is settled and may be archived. Nothing is added up
+ * here.
  */
 export function Money(ctx: SectionProps) {
   const onLink = useLinkClick();
-  const { data, rest, base } = ctx;
-  if (rest.length === 0) return <Pools {...ctx} />;
+  const { client, groupId, data, rest, base } = ctx;
+  const money = useDerived(() => client.core.poolBalances(groupId), [client, groupId, data]);
+  if (rest.length === 0) return <Pools ctx={ctx} pools={money.value} />;
   const pool = data.one(rest[0], "ExpensePool");
   // The general pool has its id before any device has written it: every expense has a pool.
   if (!pool && rest[0] !== data.generalPoolId) {
@@ -32,19 +38,24 @@ export function Money(ctx: SectionProps) {
       </p>
     );
   }
-  return <Pool ctx={ctx} poolId={rest[0]} pool={pool} />;
+  return <Pool ctx={ctx} poolId={rest[0]} pool={pool} standing={money.value?.find((p) => p.pool_id === rest[0])} />;
 }
 
-function Pools({ client, groupId, data, write, base, reads }: SectionProps) {
+/** A pool's totals, one per currency: nothing is converted. */
+function totals(pool: PoolBalances): string {
+  return pool.currencies.map((c) => formatAmount(c.total, c.currency)).join(" + ");
+}
+
+function Pools({ ctx, pools: answered }: { ctx: SectionProps; pools: PoolBalances[] | undefined }) {
+  const { client, groupId, data, write, base, reads } = ctx;
   const onLink = useLinkClick();
   const [title, setTitle] = useState("");
-  const written = data.all("ExpensePool");
-  const general = written.find((p) => p.id === data.generalPoolId);
-  const others = written.filter((p) => p.id !== data.generalPoolId);
-  // The general pool first, then the others as they were made, the archived ones after those in use.
+  // The core's order: the general pool, the open ones, the archived. The general pool has its id
+  // before any device has written it, so it heads the list from the start.
+  const written = answered ?? [];
   const pools = [
-    { id: data.generalPoolId, title: general?.body.fields.title || GENERAL, archived: general?.body.fields.archived ?? false, pending: general?.pending ?? false },
-    ...[...others.filter((p) => !p.body.fields.archived), ...others.filter((p) => p.body.fields.archived)].map((p) => ({ id: p.id, title: p.body.fields.title || "Untitled", archived: p.body.fields.archived, pending: p.pending })),
+    ...(written.some((p) => p.general) ? [] : [{ pool_id: data.generalPoolId, title: GENERAL, archived: false, settled: true, expenses: 0, settlements: 0, currencies: [] as CurrencyBalances[] }]),
+    ...written.map((p) => ({ ...p, title: p.title || (p.general ? GENERAL : "Untitled") })),
   ];
 
   const create = async (e: FormEvent) => {
@@ -58,11 +69,11 @@ function Pools({ client, groupId, data, write, base, reads }: SectionProps) {
     <>
       <ul className="list">
         {pools.map((p) => (
-          <li key={p.id} className={p.pending ? "pending" : ""}>
-            <a href={`${base}/money/${p.id}`} onClick={onLink}>
+          <li key={p.pool_id} className={data.get(p.pool_id)?.pending ? "pending" : ""}>
+            <a href={`${base}/money/${p.pool_id}`} onClick={onLink}>
               {p.title}
             </a>
-            <span className="meta">{p.archived ? "archived" : ""}</span>
+            <span className="meta">{[p.currencies.length > 0 && totals(p as PoolBalances), p.expenses + p.settlements > 0 && (p.settled ? "settled" : "open"), p.archived && "archived"].filter(Boolean).join(" · ")}</span>
           </li>
         ))}
       </ul>
@@ -91,12 +102,14 @@ function newestDay<T extends { body: { fields: { date: number } }; authored_at_m
   return b.body.fields.date - a.body.fields.date || b.authored_at_ms - a.authored_at_ms;
 }
 
-function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: Typed<"ExpensePool"> | undefined }) {
+function Pool({ ctx, poolId, pool, standing }: { ctx: SectionProps; poolId: string; pool: Typed<"ExpensePool"> | undefined; standing: PoolBalances | undefined }) {
   const { client, groupId, data, write, base, reads } = ctx;
   const onLink = useLinkClick();
   const [editing, setEditing] = useState<string | undefined>();
   const expenses = data.children(poolId, "Expense").sort(newestDay);
   const settlements = data.children(poolId, "Settlement").sort(newestDay);
+  // What each one bears of each expense, as the core splits it.
+  const shares = useDerived(async () => new Map(await Promise.all(expenses.map(async (e) => [e.id, await client.core.expenseShares(groupId, e.id)] as const))), [client, groupId, poolId, data]);
   const edited = data.one(editing, "Expense");
   const nameOf = (id: string) => data.nameOf(id);
   const title = pool?.body.fields.title || (poolId === data.generalPoolId ? GENERAL : "Untitled");
@@ -135,6 +148,7 @@ function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: 
                   <p className="meta">
                     {dayTitle(dayValue(f.date))} · paid by {nameOf(f.paid_by)} · {splitText(f, nameOf)}
                   </p>
+                  <Shares shares={shares.value?.get(e.id)} currency={f.currency} nameOf={nameOf} />
                 </div>
                 {!reads && (
                   <span className="actions">
@@ -179,14 +193,17 @@ function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: 
           </ul>
         </>
       )}
+      {standing && <Standing ctx={ctx} poolId={poolId} pool={pool} standing={standing} ensurePool={ensurePool} />}
       {/* Keyed by what it edits: another expense, or none, is another form. */}
       {!reads && <ExpenseForm key={edited?.id ?? "new"} ctx={ctx} poolId={poolId} expense={edited} ensurePool={ensurePool} onDone={() => setEditing(undefined)} />}
       {!reads && <SettlementForm ctx={ctx} poolId={poolId} ensurePool={ensurePool} />}
       {pool && !reads && (
         <p className="actions">
-          <button type="button" className="link" onClick={() => void write.run(() => client.core.editObject(groupId, poolId, body("ExpensePool", { ...pool.body.fields, archived: !pool.body.fields.archived })))} disabled={write.busy}>
-            {pool.body.fields.archived ? "Bring the pool back" : "Archive the pool"}
-          </button>
+          {pool.body.fields.archived && (
+            <button type="button" className="link" onClick={() => void write.run(() => client.core.editObject(groupId, poolId, body("ExpensePool", { ...pool.body.fields, archived: false })))} disabled={write.busy}>
+              Bring the pool back
+            </button>
+          )}
           {poolId !== data.generalPoolId && (
             <button type="button" className="link" onClick={() => void remove()} disabled={write.busy}>
               Delete the pool
@@ -196,6 +213,99 @@ function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: 
       )}
     </>
   );
+}
+
+/** What each one bears of an expense, as the core answered; nothing until it has. */
+function Shares({ shares, currency, nameOf }: { shares: ExpenseShare[] | undefined; currency: string; nameOf: (id: string) => string }) {
+  if (!shares || shares.length === 0) return null;
+  return <p className="meta shares">Each one's share: {shares.map((s) => `${nameOf(s.user_id)} ${formatAmount(s.amount, currency)}`).join(" · ")}</p>;
+}
+
+/**
+ * A pool's standing as the core derives it: per currency what was spent,
+ * where each one stands, and the payments that would settle it. "Settle
+ * up" writes those payments down as settlements, one at a time or all of
+ * them: a settlement records a payment made outside the app. A pool the
+ * core calls archivable is offered to be archived.
+ */
+function Standing({ ctx, poolId, pool, standing, ensurePool }: { ctx: SectionProps; poolId: string; pool: Typed<"ExpensePool"> | undefined; standing: PoolBalances; ensurePool: () => Promise<void> }) {
+  const { client, groupId, data, write, reads } = ctx;
+  const nameOf = (id: string) => data.nameOf(id);
+  const settle = (currency: string, transfers: { from: string; to: string; amount: number }[]) =>
+    void write.run(async () => {
+      await ensurePool();
+      const date = dayOf(today()) ?? 0;
+      for (const t of transfers) await client.core.createObject(groupId, poolId, body("Settlement", { from: t.from, to: t.to, amount: t.amount, currency, date }));
+    });
+
+  return (
+    <section className="standing" aria-label="Balances">
+      <h4>Balances</h4>
+      {standing.currencies.map((c) => (
+        <div key={c.currency} className="currency">
+          <p className="meta">{formatAmount(c.total, c.currency)} spent in all</p>
+          <ul className="list" aria-label={`Balances in ${c.currency}`}>
+            {c.balances.map((b) => (
+              <li key={b.user_id}>
+                <div>
+                  <p className="balance">
+                    <strong>{nameOf(b.user_id)}</strong> {b.net > 0 ? `is owed ${formatAmount(b.net, c.currency)}` : b.net < 0 ? `owes ${formatAmount(-b.net, c.currency)}` : "is even"}
+                  </p>
+                  <p className="meta">
+                    paid {formatAmount(b.paid, c.currency)} · share {formatAmount(b.share, c.currency)}
+                    {b.sent !== 0 && ` · handed over ${formatAmount(b.sent, c.currency)}`}
+                    {b.received !== 0 && ` · received ${formatAmount(b.received, c.currency)}`}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {c.settle_up.length > 0 && (
+            <>
+              <h4>Settle up</h4>
+              <ul className="list" aria-label={`Settle up in ${c.currency}`}>
+                {c.settle_up.map((t) => {
+                  const what = `${nameOf(t.from)} pays ${nameOf(t.to)} ${formatAmount(t.amount, c.currency)}`;
+                  return (
+                    <li key={`${t.from}/${t.to}`}>
+                      <span>{what}</span>
+                      {!reads && (
+                        <button type="button" className="link" onClick={() => settle(c.currency, [t])} aria-label={`Write down that ${what}`} disabled={write.busy}>
+                          Paid: write it down
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {!reads && c.settle_up.length > 1 && (
+                <p className="actions">
+                  <button type="button" className="link" onClick={() => settle(c.currency, c.settle_up)} disabled={write.busy}>
+                    All of these were paid: write them down
+                  </button>
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      ))}
+      {standing.settled && standing.expenses + standing.settlements > 0 && <p className="notice">Everyone is even in this pool.</p>}
+      {standing.skipped.length > 0 && <p className="notice-error">Left out of the balances, because what they hold does not add up: {standing.skipped.map((id) => splitTitle(data.get(id))).join(", ")}.</p>}
+      {standing.archivable && !reads && pool && (
+        <p className="actions">
+          <button type="button" onClick={() => void write.run(() => client.core.editObject(groupId, poolId, body("ExpensePool", { ...pool.body.fields, archived: true })))} disabled={write.busy}>
+            Archive the pool
+          </button>
+          <span className="meta">It is settled: archived, it moves below the pools in use.</span>
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** What to call an entry the balances left out. */
+function splitTitle(o: ReturnType<SectionProps["data"]["get"]>): string {
+  return o && o.body.type === "Expense" ? ((o.body.fields as Fields["Expense"]).description || "an expense") : "a settlement";
 }
 
 const SPLITS: { split: Split; label: string }[] = [
@@ -224,13 +334,13 @@ function ExpenseForm({ ctx, poolId, expense, ensurePool, onDone }: { ctx: Sectio
   const [problem, setProblem] = useState<string | undefined>();
   const how: Split = tickets ? "Equal" : split;
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  /** The expense the form holds now, or what keeps it from being one. */
+  const read = (): Fields["Expense"] | string => {
     const code = currency.trim().toUpperCase();
     const total = parseAmount(amount, code);
     const day = dayOf(date);
-    if (total === undefined || total <= 0) return setProblem("The amount is not an amount.");
-    if (day === undefined) return setProblem("The expense needs a date.");
+    if (total === undefined || total <= 0) return "The amount is not an amount.";
+    if (day === undefined) return "The expense needs a date.";
     const participants: Participant[] = [];
     for (const person of people) {
       const typed = parts[person.id];
@@ -239,17 +349,35 @@ function ExpenseForm({ ctx, poolId, expense, ensurePool, onDone }: { ctx: Sectio
         participants.push({ user_id: person.id, share: 0 });
       } else if (how === "Weights") {
         const weight = typed.trim() === "" ? 1 : Number(typed);
-        if (!Number.isInteger(weight) || weight < 1) return setProblem(`The weight of ${person.name} is not a whole number.`);
+        if (!Number.isInteger(weight) || weight < 1) return `The weight of ${person.name} is not a whole number.`;
         participants.push({ user_id: person.id, share: weight });
       } else {
         const share = parseAmount(typed, code);
-        if (share === undefined) return setProblem(`The share of ${person.name} is not an amount.`);
+        if (share === undefined) return `The share of ${person.name} is not an amount.`;
         participants.push({ user_id: person.id, share });
       }
     }
-    if (participants.length === 0) return setProblem("Somebody has to take part.");
+    if (participants.length === 0) return "Somebody has to take part.";
+    return { amount: total, currency: code, paid_by: paidBy, participants, split: how, kind: tickets ? "Ticket" : "Expense", description: description.trim(), date: day };
+  };
+
+  // What each one would bear, before anything is written: the core's split of the form as it stands, none while it is no expense yet.
+  const now = read();
+  let preview: ExpenseShare[] = [];
+  if (typeof now !== "string") {
+    try {
+      preview = splitExpense(now as unknown as Record<string, unknown>);
+    } catch {
+      preview = [];
+    }
+  }
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const fields = read();
+    if (typeof fields === "string") return setProblem(fields);
     setProblem(undefined);
-    const value = body("Expense", { amount: total, currency: code, paid_by: paidBy, participants, split: how, kind: tickets ? "Ticket" : "Expense", description: description.trim(), date: day });
+    const value = body("Expense", fields);
     const saved = await write.run(async () => {
       if (expense) return client.core.editObject(groupId, expense.id, value);
       await ensurePool();
@@ -331,6 +459,9 @@ function ExpenseForm({ ctx, poolId, expense, ensurePool, onDone }: { ctx: Sectio
           </span>
         ))}
       </fieldset>
+      <p className="meta shares" role="status" aria-label="Each one's share">
+        {preview.length > 0 && typeof now !== "string" ? `Each one's share: ${preview.map((p) => `${data.nameOf(p.user_id)} ${formatAmount(p.amount, now.currency)}`).join(" · ")}` : ""}
+      </p>
       {problem && (
         <p className="notice-error" role="alert">
           {problem}

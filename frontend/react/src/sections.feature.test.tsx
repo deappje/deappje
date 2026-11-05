@@ -831,9 +831,9 @@ describe("sections", () => {
     expect(screen.queryByText("the exact shares do not sum to the amount")).toBeNull();
     await settled();
     expect(await stored(a, "tickets")).toMatchObject({ amount: 3000, split: "Exact", participants: [{ user_id: A, share: 1000 }, { user_id: B, share: 2000 }] });
-    // Newest day first; nothing is added up on this screen.
+    // Newest day first. What it all comes to is the core's, shown under them (F72).
     expect(expenses().getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["tickets", "taxi", "dinner"]);
-    expect(section().queryByText(/owes|balance|settle up/i)).toBeNull();
+    await screen.findByRole("region", { name: "Balances" });
 
     // A settlement: written down, taken back, never edited.
     expect(screen.queryByRole("list", { name: "Settlements" })).toBeNull();

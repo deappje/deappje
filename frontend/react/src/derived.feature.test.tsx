@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { CalendarEntry, TimelineEntry } from "./core";
+import { type CalendarEntry, type PoolBalances, splitExpense, type TimelineEntry } from "./core";
 import { body, type Fields } from "./core/objects";
 import { addMember, type Browser, fields, HOUR_MS, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { formatAmount } from "./screens/group/amounts";
 import { monthOf } from "./screens/group/dates";
 import { PAGE } from "./screens/group/Timeline";
 import { downloads, focus, go, indicator, leave, open, PNG } from "./screens/testing";
@@ -287,6 +288,149 @@ describe("derivations on the screens", () => {
     expect(await a.core.readObject(g, founded)).toBeUndefined();
     go(`/g/${g}/calendar/2026-11`);
     await waitFor(() => expect(drawn().flat()).toEqual(["2026-11-05", `${annas}@2026`, "2026-11-21", dinner]));
+    done();
+  });
+
+  it("F72 balances: each one's share of an expense, a pool's balances per currency and settle up, as the core derives them; a settled pool is archived", async () => {
+    const { a, b, g, A, B, done } = await pair("Money");
+    const general = a.core.generalPoolId(g);
+    await a.core.createObjectWithId(g, general, undefined, body("ExpensePool", { title: "General", archived: false }));
+    const ski = await a.core.createObject(g, undefined, body("ExpensePool", { title: "Ski trip", archived: false }));
+    const expense = (pool: string, f: Partial<Fields["Expense"]> & { amount: number; description: string }) => a.core.createObject(g, pool, body("Expense", { currency: "EUR", paid_by: A, participants: [{ user_id: A, share: 0 }, { user_id: B, share: 0 }], split: "Equal", kind: "Expense", date: Date.UTC(2026, 10, 1), ...f }));
+    // An equal split of an odd amount, one by weight, one in exact amounts; and one in another currency.
+    const odd = await expense(ski, { amount: 10001, description: "lift passes" });
+    const weighted = await expense(ski, { amount: 1200, description: "taxi", paid_by: B, split: "Weights", participants: [{ user_id: A, share: 1 }, { user_id: B, share: 2 }] });
+    const exact = await expense(ski, { amount: 3000, description: "lunch", split: "Exact", participants: [{ user_id: A, share: 1000 }, { user_id: B, share: 2000 }] });
+    await expense(ski, { amount: 5000, currency: "CHF", description: "fondue", paid_by: B });
+    await expense(general, { amount: 600, description: "coffee" });
+    await syncAll(a, b);
+
+    const euro = (minor: number, currency = "EUR") => formatAmount(minor, currency);
+    /** What the screen says of a pool's balances, per currency: what the core's answer says, in the screen's words. */
+    const said = (pool: PoolBalances) =>
+      pool.currencies.map((c) => ({
+        currency: c.currency,
+        total: `${euro(c.total, c.currency)} spent in all`,
+        balances: c.balances.map((x) => `${x.user_id === A ? "Anna" : "Bob"} ${x.net > 0 ? `is owed ${euro(x.net, c.currency)}` : x.net < 0 ? `owes ${euro(-x.net, c.currency)}` : "is even"}`),
+        settle: c.settle_up.map((t) => `${t.from === A ? "Anna" : "Bob"} pays ${t.to === A ? "Anna" : "Bob"} ${euro(t.amount, c.currency)}`),
+      }));
+    /** The same, read off the screen. */
+    const drawn = () => {
+      const region = within(screen.getByRole("region", { name: "Balances" }));
+      return region.getAllByRole("list", { name: /^Balances in / }).map((list) => {
+        const currency = list.getAttribute("aria-label")!.slice("Balances in ".length);
+        const settle = region.queryByRole("list", { name: `Settle up in ${currency}` });
+        return {
+          currency,
+          total: list.previousElementSibling!.textContent,
+          balances: within(list).getAllByRole("listitem").map((li) => li.querySelector("p.balance")!.textContent),
+          settle: settle ? within(settle).getAllByRole("listitem").map((li) => li.querySelector("span")!.textContent) : [],
+        };
+      });
+    };
+
+    for (const who of [a, b]) {
+      // The pools as the core orders them, the general pool first, each with what was spent in it.
+      open(who, `/g/${g}/money`);
+      const pools = await who.core.poolBalances(g);
+      expect(pools.map((p) => [p.title, p.general, p.settled])).toEqual([["General", true, false], ["Ski trip", false, false]]);
+      await waitFor(() => expect(within(document.querySelector("section.section") as HTMLElement).getAllByRole("listitem").map((li) => [li.querySelector("a")!.textContent, li.querySelector(".meta")!.textContent])).toEqual(pools.map((p) => [p.title, `${p.currencies.map((c) => euro(c.total, c.currency)).join(" + ")} · open`])));
+
+      // A pool's balances: per currency the total, where each one stands, and the payments that would settle it.
+      go(`/g/${g}/money/${ski}`);
+      const standing = (await who.core.balances(g, ski))!;
+      expect(standing.currencies.map((c) => c.currency).sort()).toEqual(["CHF", "EUR"]);
+      await waitFor(() => expect(drawn()).toEqual(said(standing)));
+      expect(standing).toEqual(pools[1]);
+      // Each expense with what each one bears of it: the odd cent, the weights, the exact amounts.
+      for (const id of [odd, weighted, exact]) {
+        const shares = await who.core.expenseShares(g, id);
+        const description = fields<Fields["Expense"]>(await who.core.readObject(g, id)).description;
+        const row = within(screen.getByText(description, { selector: "strong" }).closest("li") as HTMLElement);
+        expect(row.getByText(/^Each one's share: /).textContent).toBe(`Each one's share: ${shares.map((x) => `${x.user_id === A ? "Anna" : "Bob"} ${euro(x.amount)}`).join(" · ")}`);
+      }
+      expect((await who.core.expenseShares(g, odd)).map((x) => x.amount).sort()).toEqual([5000, 5001]);
+      cleanup();
+    }
+
+    // The form shows the core's split before anything is written, and none while it is no expense yet.
+    open(a, `/g/${g}/money/${ski}`);
+    await screen.findByRole("region", { name: "Balances" });
+    const form = within(screen.getByRole("form", { name: "A new expense" }));
+    const preview = () => form.getByRole("status", { name: "Each one's share" }).textContent;
+    expect(preview()).toBe("");
+    fireEvent.change(form.getByLabelText("Amount"), { target: { value: "100.01" } });
+    const split = (f: Partial<Fields["Expense"]>) => splitExpense({ amount: 10001, currency: "EUR", paid_by: A, participants: [{ user_id: A, share: 0 }, { user_id: B, share: 0 }], split: "Equal", kind: "Expense", description: "", date: 0, ...f });
+    const shown = (shares: { user_id: string; amount: number }[]) => `Each one's share: ${shares.map((x) => `${x.user_id === A ? "Anna" : "Bob"} ${euro(x.amount)}`).join(" · ")}`;
+    expect(preview()).toBe(shown(split({})));
+    fireEvent.change(form.getByLabelText("Split"), { target: { value: "Weights" } });
+    fireEvent.change(form.getByLabelText("Weight of Bob"), { target: { value: "3" } });
+    expect(preview()).toBe(shown(split({ split: "Weights", participants: [{ user_id: A, share: 1 }, { user_id: B, share: 3 }] })));
+    fireEvent.change(form.getByLabelText("Split"), { target: { value: "Exact" } });
+    fireEvent.change(form.getByLabelText("Share of Anna"), { target: { value: "1" } });
+    // Exact amounts that do not add up are no expense: the core answers no shares.
+    expect(preview()).toBe("");
+    expect(split({ split: "Exact", participants: [{ user_id: A, share: 100 }, { user_id: B, share: 300 }] })).toEqual([]);
+    fireEvent.change(form.getByLabelText("Share of Bob"), { target: { value: "99.01" } });
+    expect(preview()).toBe(shown(split({ split: "Exact", participants: [{ user_id: A, share: 100 }, { user_id: B, share: 9901 }] })));
+    for (const name of ["Anna", "Bob"]) fireEvent.click(within(form.getByRole("group", { name: "Who takes part" })).getByRole("checkbox", { name }));
+    expect(preview()).toBe("");
+    expect(await ofType(a, g, "Expense")).toHaveLength(5);
+
+    // Settle up: the payments the core names are written down as settlements, and the pool is settled.
+    const before = (await a.core.balances(g, ski))!;
+    const owed = before.currencies.flatMap((c) => c.settle_up.map((t) => ({ ...t, currency: c.currency })));
+    expect(owed.length).toBeGreaterThan(0);
+    const region = () => within(screen.getByRole("region", { name: "Balances" }));
+    expect(region().queryByRole("button", { name: "Archive the pool" })).toBeNull();
+    for (const t of owed) {
+      const what = `${t.from === A ? "Anna" : "Bob"} pays ${t.to === A ? "Anna" : "Bob"} ${euro(t.amount, t.currency)}`;
+      await waitFor(() => expect(region().getByRole("button", { name: `Write down that ${what}` })).toHaveProperty("disabled", false));
+      fireEvent.click(region().getByRole("button", { name: `Write down that ${what}` }));
+      await waitFor(() => expect(region().queryByRole("button", { name: `Write down that ${what}` })).toBeNull());
+      await settled();
+    }
+    expect((await ofType(a, g, "Settlement")).map((o) => fields<Fields["Settlement"]>(o)).map((f) => ({ from: f.from, to: f.to, amount: f.amount, currency: f.currency })).sort((x, y) => x.currency.localeCompare(y.currency))).toEqual(owed.sort((x, y) => x.currency.localeCompare(y.currency)));
+    const after = (await a.core.balances(g, ski))!;
+    expect([after.settled, after.archivable]).toEqual([true, true]);
+    await waitFor(() => expect(drawn()).toEqual(said(after)));
+    expect(drawn().every((c) => c.settle.length === 0 && c.balances.every((x) => x.endsWith("is even")))).toBe(true);
+    expect(region().getByText("Everyone is even in this pool.")).toBeDefined();
+    // On the other device the pool is settled too.
+    await b.core.sync();
+    expect([(await b.core.balances(g, ski))!.settled, (await b.core.balances(g, ski))!.archivable]).toEqual([true, true]);
+
+    // A pool the core calls archivable is archived from here; archived, it sorts after the pools in use.
+    await a.core.createObject(g, undefined, body("ExpensePool", { title: "Dinners", archived: false }));
+    fireEvent.click(region().getByRole("button", { name: "Archive the pool" }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 3, name: /Ski trip/ }).textContent).toBe("Ski trip (archived)"));
+    await settled();
+    expect(region().queryByRole("button", { name: "Archive the pool" })).toBeNull();
+    go(`/g/${g}/money`);
+    const listed = () => within(document.querySelector("section.section") as HTMLElement).getAllByRole("listitem").map((li) => li.querySelector("a")!.textContent);
+    await waitFor(async () => expect(listed()).toEqual((await a.core.poolBalances(g)).map((p) => p.title)));
+    expect(listed()).toEqual(["General", "Dinners", "Ski trip"]);
+    expect(within(screen.getByRole("link", { name: "Ski trip" }).closest("li") as HTMLElement).getByText(/settled · archived$/)).toBeDefined();
+
+    // The general pool is never archived, settled or not; a new expense in an archived pool unsettles it.
+    go(`/g/${g}/money/${general}`);
+    const coffee = (await a.core.balances(g, general))!;
+    await waitFor(() => expect(drawn()).toEqual(said(coffee)));
+    for (const t of coffee.currencies[0].settle_up) fireEvent.click(region().getByRole("button", { name: `Write down that ${t.from === A ? "Anna" : "Bob"} pays ${t.to === A ? "Anna" : "Bob"} ${euro(t.amount)}` }));
+    await waitFor(() => expect(region().getByText("Everyone is even in this pool.")).toBeDefined());
+    await settled();
+    expect([(await a.core.balances(g, general))!.settled, (await a.core.balances(g, general))!.archivable]).toEqual([true, false]);
+    expect(region().queryByRole("button", { name: "Archive the pool" })).toBeNull();
+    await b.core.sync();
+    await b.core.createObject(g, ski, body("Expense", { amount: 800, currency: "EUR", paid_by: B, participants: [{ user_id: A, share: 0 }, { user_id: B, share: 0 }], split: "Equal", kind: "Expense", description: "one more", date: Date.UTC(2026, 10, 9) }));
+    await b.core.sync();
+    go(`/g/${g}/money/${ski}`);
+    focus();
+    await screen.findByText("one more", { selector: "strong" });
+    const again = (await a.core.balances(g, ski))!;
+    expect([again.settled, again.archived]).toEqual([false, true]);
+    await waitFor(() => expect(drawn()).toEqual(said(again)));
+    expect(region().queryByText("Everyone is even in this pool.")).toBeNull();
     done();
   });
 });
