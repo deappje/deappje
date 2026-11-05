@@ -62,6 +62,17 @@ class ScreensFeatureTest : HostCoreTest() {
         assertEquals(setOf(g1 to "Family", g2 to "Friends"), state.groups.map { it.view.id to it.name }.toSet())
         assertTrue(state.groups.none { it.waiting })
         assertNull(state.notice)
+
+        // A session the server no longer knows is the sign-in again, said once, not an error at every sync.
+        a.core.setSessionToken("a token the server never gave")
+        signedIn.refresh()
+        assertEquals(Stage.SignIn, signedIn.state.value.stage)
+        assertTrue(signedIn.state.value.groups.isEmpty())
+        assertTrue(signedIn.state.value.notice, signedIn.state.value.notice!!.startsWith("Your session has ended."))
+        assertEquals(state.fingerprint, signedIn.state.value.fingerprint)
+        signedIn.dismissNotice()
+        signedIn.refresh()
+        assertNull(signedIn.state.value.notice)
     }
 
     @Test

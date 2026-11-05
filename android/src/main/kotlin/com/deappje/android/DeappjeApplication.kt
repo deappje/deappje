@@ -18,6 +18,7 @@ import com.deappje.android.shell.OkHttpTransport
 import com.deappje.android.shell.SecureRandomSource
 import com.deappje.android.shell.SystemClock
 import java.io.File
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +63,13 @@ class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushToken
      * core seals, opens and writes its store inside the call, and for as
      * long as the process, so a write a tap started outlives a rotation.
      */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
+            // The model turns what the core refuses into a notice; anything else is a fault, said and logged, never a crash.
+            Log.e(TAG, "a call into the model failed", e)
+            model.notice("Something went wrong: ${e.message ?: e.javaClass.simpleName}")
+        },
+    )
 
     init {
         run { start() }

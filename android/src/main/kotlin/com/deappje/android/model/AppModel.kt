@@ -206,6 +206,13 @@ class AppModel(
     /** Ends the session; the device, its key and its store stay. */
     suspend fun logout() = act {
         core.logout()
+        signedOut()
+    }
+
+    /** Back to the sign-in: nothing of the session stays on the screen. */
+    private fun signedOut() {
+        noteDraft = null
+        noteKnown = null
         mutable.update {
             UiState(
                 environment = it.environment,
@@ -216,6 +223,23 @@ class AppModel(
                 uploadQuality = it.uploadQuality,
             )
         }
+    }
+
+    /**
+     * Whether the session is gone: the server refused a call as
+     * unauthenticated and, asked, no longer knows the token. Then the app
+     * is back at the sign-in and says why, instead of failing every sync.
+     */
+    private suspend fun sessionEnded(): Boolean {
+        val identity = try {
+            core.restoreSession()
+        } catch (e: CoreException.Login) {
+            return false
+        }
+        if (identity != null) return false
+        signedOut()
+        notice("Your session has ended. Sign in again; this device and what it holds stay.")
+        return true
     }
 
     private suspend fun signedIn(email: String?) {
@@ -264,7 +288,13 @@ class AppModel(
         // saved against the text it was written on, before a sync changes that text.
         flushNote()
         var report: SyncReport? = null
-        if (reaching { report = core.sync() }) {
+        val reached = try {
+            reaching { report = core.sync() }
+        } catch (e: CoreException.Api) {
+            if (e.code == PERMISSION_DENIED && sessionEnded()) return
+            throw e
+        }
+        if (reached) {
             val failed = report?.failed.orEmpty()
             mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
             reloadLists()
@@ -423,6 +453,7 @@ class AppModel(
         const val RETURN_TO = "deappje://auth"
 
         private const val UNAVAILABLE = "unavailable"
+        private const val PERMISSION_DENIED = "permission_denied"
 
         fun describe(e: CoreException): String = when (e) {
             is CoreException.Api -> "The server said ${e.code}: ${e.detail}"
