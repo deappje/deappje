@@ -172,13 +172,12 @@ touched: `MODULE.bazel` gains modules outside the `basable:` markers, `build.yam
 
 ## The map's tiles
 
-Round 25 (`08-map.md`). The map's tiles are files in each environment's public bucket under
-`tiles/`, beside `site/`, which is the platform's and the only prefix it prunes. They are
-not part of a deploy: a person publishes a build with `//tools/tiles`, using the
-environment's `object-storage` key, a few times a year, and moves `tiles/current.json`
-last. The apps and the web client get the address of `tiles/` as a value of the
-environment, like the API's. Removing `objectStorage` from an environment removes its
-tiles with the bucket.
+Round 25 (`08-map.md`). The map's tiles are not deappje's to deploy: they are files in the
+public bucket of `basable-maps`, a project of its own, which also publishes them. deappje
+puts nothing map-related in its own buckets and runs no tile server. The apps and the web
+client get the address of `basable-maps` as one value, the same for preview and live,
+and vendor its fonts and icons at build. What must hold before the map is built is in
+`08-map.md`, "Before step 4".
 
 ## Out of the scaffold, "later, via the agent"
 

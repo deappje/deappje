@@ -56,8 +56,8 @@ makes the thumbnail (at most 64 KiB, fixed size) and hands both to the core.
 3. **Each shell, second pass** (after 1 is in `dev`): the derived views (the timeline's
    activity, birthdays, balances, tallies, unread), the calendar mirror or `.ics`,
    pairing by scan, export.
-4. **The map** (`08-map.md`, after 3): its spikes, the tile tool and a first coverage,
-   the core's map calls, then the map in each shell's Places.
+4. **The map** (`08-map.md`, after 3, and once `basable-maps` serves the planet): its
+   spikes, the core's map calls, then the map in each shell's Places.
 
 ## Waits on a person
 

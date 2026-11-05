@@ -19,39 +19,52 @@ party for a font, an icon or an address either.
 | # | Decision | Rationale |
 |---|---|---|
 | M1 | The tiles are OpenStreetMap vector tiles in the Protomaps basemap schema (version 4), cut from a Protomaps daily planet build. Nothing is generated from raw OpenStreetMap data. | A planet build is one PMTiles archive (about 120 GB, zooms 0 to 15) that `pmtiles extract` cuts by bounding box over range requests, so a region costs a download of that region. The Rust tools that generate tiles from raw data are at version 0.1; the mature ones are Planetiler (Java) and tilemaker (C++), a fallback if the schema ever has to be the project's own. |
-| M2 | Coverage is a fixed grid of cells: one archive per tile of the cell zoom, holding zooms 7 to 14 of that square, plus one `world` archive with zooms 0 to 6 of the planet. Cell zoom, top zoom and the sizes they give are spike S1. | A fixed grid needs no gazetteer and no list of regions: a coordinate names its cell. A cell is the unit a device fetches, so it is also the most the tile host can learn. |
-| M3 | The archives live in each environment's own public bucket under `tiles/`, published by a tool a person runs (`//tools/tiles`). Preview carries a few cells for testing. | The public bucket serves any key at `$S3_PUBLIC_URL/<key>`; the platform prunes only `site/<commit>/`, sets no expiry, and its CORS admits the environment's own hostnames with any request header (read in the platform's source, 2026-11-05). No new infrastructure, and no bucket of a third account. |
-| M4 | A phone keeps the cells of its groups' venues on the device and draws from them; the browser reads the same archives by range request. | On a phone the host learns a cell (S1 decides how large; on the order of 100 km) and the map works offline, like the rest of the app. A browser is often a session-only device with nowhere to keep hundreds of megabytes, so it reads live: its host learns tiles. That difference is the first open call below. |
+| M2 | Coverage is a fixed grid of cells: one archive per tile of the cell zoom, holding zooms 7 to 14 of that square, plus one `world` archive with zooms 0 to 6 of the planet. The whole planet is covered, every cell that holds anything (decided 2026-11-05). Cell zoom, top zoom and the sizes they give are spike S1. | A fixed grid needs no gazetteer and no list of regions: a coordinate names its cell. A cell is the unit a device fetches, so it is also the most the tile host can learn. |
+| M3 | The archives live in one place for every project that draws a map: the public bucket of `basable-maps`, a public repository and a Basable project of its own, under `tiles/` (decided 2026-11-05). It also holds the tool that cuts and publishes them, the fonts and icons, the presets, and the crate the core uses for M5 and M7. deappje holds no tiles and publishes none. | The planet is stored once, not once per project and environment, and a second project (a site that sells coloured maps) reads the same tiles. A public bucket serves any key at `$S3_PUBLIC_URL/<key>`; the platform prunes only `site/<commit>/` and sets no expiry (read in the platform's source, 2026-11-05). Its CORS admits only its own environment's hostnames, so a browser of another project is refused today: P2 below. |
+| M4 | A phone keeps the cells of its groups' venues on the device and draws from them; the browser reads the same archives by range request. | On a phone the host learns a cell (S1 decides how large; on the order of 100 km) and the map works offline, like the rest of the app. A browser is often a session-only device with nowhere to keep hundreds of megabytes, so it reads live and its host learns tiles (decided 2026-11-05). |
 | M5 | One tile lookup, in the core: `mapTile(z, x, y)` answers the bytes of a tile from `world` or from the cell that holds it, through a byte-range seam the shell provides (a file on a phone, a range request in the browser). The shell gives MapLibre one source and answers its tile requests from the core. | The core owns what must behave the same on every device. It also keeps the three shells off MapLibre's own archive handling, which differs between the web and the native engines. Spike S3; the fallback is MapLibre reading the archives itself, one source per cell. |
 | M6 | MapLibre draws: MapLibre GL JS in the browser, MapLibre Native on the phones. Fonts and icons are the project's own copies, in the web bundle and in the apps. | The one renderer with the same style document on all three. A style that names a font host would send that host every area viewed. |
-| M7 | The look is data, and the user's. A look is a preset plus colours (land, water, green, roads, buildings, labels, borders), the border width, a switch per border level (country, region, county, locality) and labels on or off. The core turns a look into the style document (`mapStyle(look)`); the shell hands it to MapLibre. Kept on the device. | Vector tiles are drawn on the device, so a look costs no tiles and no server. One implementation of the style keeps the map the same on every device with the same look. |
+| M7 | The look is data, and the user's. A look is a preset plus colours (land, water, green, roads, buildings, labels, borders), the border width, a switch per border level (country, region, county, locality) and labels on or off. The core turns a look into the style document (`mapStyle(look)`); the shell hands it to MapLibre. Kept on the device, a look per device (decided 2026-11-05); a look a group shares is later. | Vector tiles are drawn on the device, so a look costs no tiles and no server. One implementation of the style keeps the map the same on every device with the same look. |
 | M8 | A venue's place is a pin the user sets (a long press on the map), the device's own position, or typed coordinates. No address search. | A geocoder is a server that reads the query, and the platforms' own geocoders send it to Apple or Google. |
 
 ## What sits where
 
 ```
-$S3_PUBLIC_URL/tiles/current.json                     { "build": "<build>" }
-$S3_PUBLIC_URL/tiles/<build>/manifest.json            cell zoom, zoom range, attribution,
-                                                      world and every cell: size, sha256
-$S3_PUBLIC_URL/tiles/<build>/world.pmtiles            zooms 0 to 6, the planet
-$S3_PUBLIC_URL/tiles/<build>/cells/<x>/<y>.pmtiles    one cell, zooms 7 to 14
+<maps>/tiles/current.json                     { "build": "<build>" }
+<maps>/tiles/<build>/manifest.json            cell zoom, zoom range, attribution,
+                                              world and every cell: size, sha256
+<maps>/tiles/<build>/world.pmtiles            zooms 0 to 6, the planet
+<maps>/tiles/<build>/cells/<x>/<y>.pmtiles    one cell, zooms 7 to 14
 ```
 
-`<build>` is the planet build's date. A device reads `current.json`, then that build's
-manifest; a cell the manifest does not list is not covered, and the map there is the
-`world` archive's. The address of `tiles/` is a value of the environment, beside the
-API's (`05-deployment.md`, "The apps"), handed to the core at construction.
+`<maps>` is the public address of `basable-maps`' bucket and `<build>` the planet build's
+date. A device reads `current.json`, then that build's manifest; a cell the manifest does
+not list holds nothing (open sea), and the map there is the `world` archive's. The
+address is one value, the same for preview and live, handed to the core at construction.
 
-| Who | Does |
+| Who | Holds and does |
 |---|---|
-| The core | reads the manifest (through the transport it has); names the cells a group's venues need (`mapCells(group)`), and the one under a coordinate; checks a fetched cell against the manifest's hash before it uses it; answers tiles (`mapTile`); turns a look into a style (`mapStyle`); keeps the look and which cells are on the device. |
-| A shell | shows MapLibre with the core's style and answers its tile requests from the core (a protocol handler in the browser, the HTTP client's interceptor on Android, a URL protocol on iOS); fetches the cells the core names with the platform's downloader, on wifi unless the user says otherwise, with their size shown first; the pins, the long press, the device's position, the look editor. |
-| `//tools/tiles` | given a planet build and a coverage (bounding boxes), cuts `world` and the cells, hashes them, writes the manifest, uploads, and moves `current.json` last. In Rust on the `pmtiles` crate if its writer is up to it (S4), around Protomaps' `pmtiles extract` otherwise. Its bucket key is the environment's `object-storage` Secret, read by the person who runs it. |
-| The server | nothing. |
+| `basable-maps` (its own repository, public) | the bucket with `tiles/`; the tool that, given a planet build, cuts `world` and every cell, hashes them, writes the manifest, uploads, and moves `current.json` last (in Rust on the `pmtiles` crate if its writer is up to it, S4, around Protomaps' `pmtiles extract` otherwise), run inside the project, where its bucket key is; the fonts as glyph ranges and the icons as a sprite; the presets; and a crate: the cell arithmetic, the manifest, the tile lookup over a byte-range trait, a look turned into a style. |
+| The core (this repository) | depends on that crate and exports it to the shells: `mapCells(group)` and the cell under a coordinate, a fetched cell checked against the manifest's hash, `mapTile`, `mapStyle`; keeps the look and which cells are on the device. |
+| A shell (this repository) | shows MapLibre with the core's style and answers its tile requests from the core (a protocol handler in the browser, the HTTP client's interceptor on Android, a URL protocol on iOS); fetches the cells the core names with the platform's downloader, on wifi unless the user says otherwise, with their size shown first; the pins, the long press, the device's position, the look editor. The fonts and icons are vendored from `basable-maps` into the web bundle and the apps at build. |
+| deappje's server | nothing. |
 
 A device drops a cell no venue of its groups needs after 30 days unused. A new build is
 taken cell by cell, when the map next wants the cell and the network allows; the old
 cell serves until then.
+
+## No tile server, here or there
+
+Changing the colours, the border width or which borders show needs no server: the tiles
+are data and the device draws them from the style. A tile server such as Martin (Rust,
+from the MapLibre project) serves tiles, fonts, icons and style files, all of which a
+bucket serves as files, and it can render a style into pictures on the server. That last
+part is for a product that sells a picture of a map; a look applied that way would tell
+the server both the look and the area, tile by tile.
+
+So deappje runs none, and its server never sees map traffic. If one is ever run it is in
+`basable-maps`, once, for one of two reasons: P2 answered by an endpoint, or rendered
+pictures.
 
 ## What the look can change
 
@@ -75,29 +88,31 @@ BSD-3; the project's presets are its own.
 | S3 | A tile request answered by the app on each engine: `addProtocol` in the browser, the HTTP client's interceptor on Android, a `URLProtocol` on iOS | the same map with its one source served from a local archive through the core |
 | S4 | The `pmtiles` crate: its reader over a byte-range trait of our own, compiled for wasm too; its writer for the tool | a core test reading a fixture archive through a memory seam; the tool cutting one cell |
 | S5 | Fonts and icons with no network: glyph ranges and a sprite in the web bundle, and on a phone copied to disk at first run (the native engines want file paths) | labels and icons drawn in airplane mode |
-| S6 | Range reads from the web client's origin against the public bucket | the browser map on preview; the bucket's CORS exposes only `ETag`, which is what the reader needs |
+| S6 | Range reads from deappje's web origin against `basable-maps`' bucket, once P2 admits it | the browser map on preview; the bucket's CORS exposes only `ETag`, which is what the reader needs |
 
 A spike that answers no changes the decision it tests in this file before code follows.
 
+## Before step 4: what must exist
+
+| # | What | State |
+|---|---|---|
+| P1 | `basable-maps`: the repository, its Basable project with object storage, the tool and a first planet build published, the fonts, icons and presets, the crate released | not started; its own plan, in its own repository |
+| P2 | A browser of another project may read `basable-maps`' bucket. Today the platform's bucket CORS admits only the bucket's own environment. Either the platform lets a project open its public bucket's reads to any origin (the data is public; a platform change), or `basable-maps` answers tiles from an endpoint of its own with open cross-origin access. The phones need neither. | open: the platform's owner's call. The plan's default is the platform change, which keeps the map free of any server. |
+
 ## Order
 
-After the shells' second pass (`07-shells.md`, "Order"): the spikes; then `//tools/tiles`
-and a first coverage on preview; then the core (the manifest, the cells, the tile lookup,
-the look and its style, with F90 to F93); then each shell (F94 to F97).
+After the shells' second pass (`07-shells.md`, "Order") and once P1 and P2 hold: the
+spikes that are deappje's (S2, S3, S5, S6; S1 and S4 are `basable-maps`'); then the core
+(the crate behind `mapCells`, `mapTile` and `mapStyle`, with F90 to F93); then each shell
+(F94 to F97).
 
-## Open calls
+## Decided on 2026-11-05
 
-Each has the default the plan builds on until it is answered.
-
-1. **How the browser gets tiles.** Default: range reads, with the tile host learning the
-   tiles a browser draws. The alternatives: a browser that is remembered fetches whole
-   cells into its own storage like a phone; or the browser has the list and no map.
-2. **Whose look.** Default: per device. Later: a look a group shares, an object type of
-   its own (81), so a group's map looks the same for everyone in it.
-3. **The first coverage.** Default: the Netherlands and Belgium, the rest of the planet at
-   `world`'s zooms, more on request. Every cell costs storage; S1 says how much.
-4. **Which bucket.** Default: each environment's public bucket. The alternative is a bucket
-   of the project's own under its own name, which a custom domain could front.
+1. The browser reads tiles live, by range request.
+2. A look is per device.
+3. The whole planet is covered.
+4. The tiles, the tool, the fonts and the shared code live in `basable-maps`, a public
+   repository of its own, not in each project that draws a map.
 
 ## Later
 
