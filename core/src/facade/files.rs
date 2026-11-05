@@ -17,6 +17,18 @@
 //! A file goes back as exactly the bytes its object names (`FileRef`'s
 //! hash): the core seals what the shell hands it under the file's own key
 //! and nonce and refuses anything that does not come out the same.
+//!
+//! And a file that is not in the bucket yet: the outbox for files.
+//! `upload_file` needs the server, so a photo taken without a network
+//! could not be attached at all, while its text waited in the outbox.
+//! `attach_file` seals the file at once, answers its reference, and keeps
+//! the sealed bytes in the storage (`f/<group>/<object>/<slot>`) for the
+//! next sync to upload. Until the file is in the bucket the write of the
+//! object that names it is held back in the outbox, and the creates under
+//! it with it (`Store::set_held`), so no other device is shown a file it
+//! cannot fetch; the rest of the group's outbox goes. `download_file`
+//! reads a file that still waits here from the storage, so its own device
+//! shows it without a network.
 
 use std::collections::BTreeMap;
 
@@ -56,6 +68,10 @@ pub struct FileAnswer {
     pub restored: bool,
 }
 
+fn queued_path(group_id: Uuid, object_id: Uuid, slot: &str) -> String {
+    format!("f/{group_id}/{object_id}/{slot}")
+}
+
 fn request_path(group_id: Uuid, object_id: Uuid) -> String {
     format!("q/{group_id}/{object_id}")
 }
@@ -70,6 +86,94 @@ pub(super) fn files_of(body: &ObjectBody) -> Vec<FileRef> {
 }
 
 impl Inner {
+    /// The files waiting to be uploaded, by group, object and slot, as
+    /// the storage keeps them (`f/<group>/<object>/<slot>`); the bytes
+    /// stay there until they are sent.
+    pub(super) fn load_file_queue(storage: &dyn Storage) -> std::collections::BTreeSet<(Uuid, Uuid, String)> {
+        storage
+            .keys("f/".to_owned())
+            .into_iter()
+            .filter_map(|key| {
+                let parts: Vec<&str> = key.split('/').collect();
+                Some((parts.get(1)?.parse().ok()?, parts.get(2)?.parse().ok()?, (*parts.get(3)?).to_owned()))
+            })
+            .collect()
+    }
+
+    pub(super) fn drop_queued_file(&mut self, group_id: Uuid, object_id: Uuid, slot: &str) {
+        if self.file_queue.remove(&(group_id, object_id, slot.to_owned())) {
+            self.storage.delete(queued_path(group_id, object_id, slot));
+        }
+    }
+
+    pub(super) fn forget_file_queue(&mut self, group_id: Uuid) {
+        let gone: Vec<(Uuid, Uuid, String)> = self.file_queue.iter().filter(|(g, _, _)| *g == group_id).cloned().collect();
+        for (group_id, object_id, slot) in gone {
+            self.drop_queued_file(group_id, object_id, &slot);
+        }
+    }
+
+    /// A file of an object that still waits here, sealed, when it is the
+    /// file the reference names.
+    pub(super) fn queued_file(&self, group_id: Uuid, object_id: Uuid, file: &FileRef) -> Option<Vec<u8>> {
+        if !self.file_queue.contains(&(group_id, object_id, file.slot.clone())) {
+            return None;
+        }
+        self.storage.get(queued_path(group_id, object_id, &file.slot)).filter(|stored| sha256(stored).as_slice() == file.sha256.as_slice())
+    }
+
+    /// One group's turn in a sync, before its log: uploads the files that
+    /// wait for it, and says which objects' writes must wait on (the ones
+    /// whose file is still not in the bucket). Answers how many files
+    /// went, the failures that decide nothing (the file waits for the
+    /// next sync), and the objects whose file the server will never take
+    /// with why (their writes are the caller's to refuse).
+    ///
+    /// A waiting file is uploaded only once its object names it: between
+    /// `attach_file` and the write that carries its reference a sync may
+    /// run. It is dropped when its object is gone or names another file
+    /// in the slot. A viewer uploads nothing and holds nothing back: the
+    /// relay refuses the writes, and the files go with their objects.
+    pub(super) async fn upload_queued(&mut self, group_id: Uuid) -> (u32, Vec<String>, Vec<(Uuid, String)>) {
+        let (mut uploaded, mut failed, mut refused) = (0, Vec::new(), Vec::new());
+        let mut held = std::collections::BTreeSet::new();
+        let viewer = self.may_write(group_id).is_err();
+        let queued: Vec<(Uuid, String)> = self.file_queue.iter().filter(|(g, _, _)| *g == group_id).map(|(_, object_id, slot)| (*object_id, slot.clone())).collect();
+        for (object_id, slot) in queued {
+            let Some(view) = self.view(group_id, object_id) else {
+                self.drop_queued_file(group_id, object_id, &slot);
+                continue;
+            };
+            let Some(named) = files_of(&view.body).into_iter().find(|f| f.slot == slot) else { continue };
+            let Some(stored) = self.queued_file(group_id, object_id, &named) else {
+                self.drop_queued_file(group_id, object_id, &slot);
+                continue;
+            };
+            if viewer {
+                continue;
+            }
+            match self.put_blob(group_id, &super::blob_key(group_id, object_id, &slot), stored).await {
+                Ok(()) => {
+                    self.drop_queued_file(group_id, object_id, &slot);
+                    uploaded += 1;
+                }
+                // The request itself is what storage will not take (a file
+                // over its slot's cap, a slot it does not know): no later
+                // sync changes that.
+                Err(CoreError::Api { code, detail }) if code == "invalid_argument" => {
+                    self.drop_queued_file(group_id, object_id, &slot);
+                    refused.push((object_id, detail));
+                }
+                Err(e) => {
+                    held.insert(object_id);
+                    failed.push(format!("{group_id}: file of {object_id}: {e}"));
+                }
+            }
+        }
+        self.store.set_held(group_id, held);
+        (uploaded, failed, refused)
+    }
+
     /// The requests this device made for files, by group and object, as
     /// the storage keeps them (`q/<group>/<object>`).
     pub(super) fn load_file_requests(storage: &dyn Storage) -> BTreeMap<(Uuid, Uuid), Uuid> {
@@ -124,6 +228,34 @@ impl Inner {
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 impl Core {
+    /// Attaches a file to an object with or without a network: seals it,
+    /// answers its reference at once (the shell puts it into the object's
+    /// value, as with `upload_file`) and keeps the sealed bytes in the
+    /// device's storage for the next sync to upload. Until the file is in
+    /// the bucket, the write of the object that names it waits in the
+    /// outbox (`ObjectView.pending`), and so do the objects created under
+    /// it; `download_file` answers the file from the storage meanwhile. A
+    /// sync says how many files it sent (`SyncReport.files_uploaded`); one
+    /// the storage service will never take (over its slot's 25 MiB) is
+    /// dropped with the write that names it, said in `writes_refused`.
+    /// Attaching again to the same slot replaces what waits. Refused
+    /// (`Forbidden`) for a viewer, like every write. `upload_file` stays
+    /// for a file that must be in the bucket before the call returns.
+    pub async fn attach_file(&self, group_id: Uuid, object_id: Uuid, slot: String, bytes: Vec<u8>) -> Result<FileRef, CoreError> {
+        let mut inner = self.inner.lock().await;
+        inner.user()?;
+        inner.may_write(group_id)?;
+        if slot.is_empty() || slot.len() > 32 || !slot.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+            return Err(CoreError::Invalid { reason: "a slot is lowercase letters, digits, - and _".into() });
+        }
+        let content_key = inner.rng.bytes32();
+        let stored = super::seal_blob(&content_key, group_id, object_id, &slot, &bytes);
+        let file = FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec(), name: String::new(), media_type: String::new() };
+        inner.storage.put(queued_path(group_id, object_id, &file.slot), stored);
+        inner.file_queue.insert((group_id, object_id, file.slot.clone()));
+        Ok(file)
+    }
+
     /// Asks the group's other devices for an object's file, after
     /// `download_file` answered `not_found`: the bucket keeps a file for
     /// 28 days, and after that a member's device that still has it puts it

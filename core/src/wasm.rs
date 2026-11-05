@@ -230,6 +230,8 @@ export interface SyncReport {
     files_answered: FileAnswer[];
     /** Groups this sync minted the next key generation for, because a member is gone since the last one. */
     keys_rotated: string[];
+    /** How many files attached with `attachFile` this sync put into the bucket. */
+    files_uploaded: number;
 }
 
 /** An object another device misses the file of (the bucket keeps a file for 28 days). */
@@ -836,6 +838,7 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .set("files_wanted", wanted)
         .set("files_answered", answered)
         .ids("keys_rotated", &r.keys_rotated)
+        .set("files_uploaded", f64::from(r.files_uploaded))
         .done())
 }
 
@@ -1447,6 +1450,16 @@ impl WasmCore {
     #[wasm_bindgen(js_name = uploadFile, unchecked_return_type = "FileRef")]
     pub async fn upload_file(&self, group_id: String, object_id: String, slot: String, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
         serialize(&self.inner.upload_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, slot, bytes).await.map_err(js_error)?)
+    }
+
+    /// Attaches a file to an object with or without a network: seals it,
+    /// answers its reference at once and keeps the sealed bytes for the
+    /// next sync to upload. Until the file is in the bucket the write of
+    /// the object that names it waits in the outbox, and `downloadFile`
+    /// answers the file from the browser's storage.
+    #[wasm_bindgen(js_name = attachFile, unchecked_return_type = "FileRef")]
+    pub async fn attach_file(&self, group_id: String, object_id: String, slot: String, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.attach_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, slot, bytes).await.map_err(js_error)?)
     }
 
     /// Asks the group's other devices for an object's file, after

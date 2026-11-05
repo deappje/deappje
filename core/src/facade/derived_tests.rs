@@ -57,6 +57,14 @@ impl Device {
         core
     }
 
+    /// The same device after a restart without a network: who was signed
+    /// in is what the device remembers.
+    pub(super) fn reopened_offline(&self, server: &Arc<ModelServer>) -> Arc<Core> {
+        let core = Device::open(server, self.seed, &self.storage, &self.secrets, &self.key, &self.clock);
+        assert!(block_on(core.known_session()).unwrap().is_some_and(|known| !known.fresh));
+        core
+    }
+
     pub(super) fn sync(&self) -> SyncReport {
         let report = block_on(self.core.sync()).unwrap();
         assert!(report.failed.is_empty(), "{report:?}");

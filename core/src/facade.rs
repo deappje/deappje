@@ -494,6 +494,9 @@ pub struct SyncReport {
     /// written from here on is not theirs to read. The other holders
     /// receive it at their next sync (`keys_received`).
     pub keys_rotated: Vec<Uuid>,
+    /// How many files attached with `attach_file` this sync put into the
+    /// bucket; the writes that name them went with it.
+    pub files_uploaded: u32,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -573,6 +576,9 @@ struct Inner {
     /// The requests this device made for files the bucket lost, by group
     /// and object, kept in the storage until a holder answers.
     file_requests: std::collections::BTreeMap<(Uuid, Uuid), Uuid>,
+    /// The files attached and not yet in the bucket, by group, object and
+    /// slot; their sealed bytes are in the storage.
+    file_queue: std::collections::BTreeSet<(Uuid, Uuid, String)>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -730,6 +736,7 @@ impl Inner {
     fn forget_local(&mut self, group_id: Uuid) {
         self.note_sessions.retain(|_, s| s.group_id != group_id);
         self.forget_file_requests(group_id);
+        self.forget_file_queue(group_id);
         self.forget_generation(group_id);
         self.forget_heard(group_id);
         if self.parents.remove(&group_id).is_some() {
@@ -942,8 +949,9 @@ impl Core {
         let parents = Inner::load_parents(&*storage);
         let roles = Inner::load_roles(&*storage);
         let file_requests = Inner::load_file_requests(&*storage);
+        let file_queue = Inner::load_file_queue(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests };
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -1377,9 +1385,22 @@ impl Core {
                 Ok(false) => {}
                 Err(e) => report.failed.push(format!("{}: rotation: {e}", g.id)),
             }
+            // The files that wait for the bucket go before the log, so a
+            // write is pushed once the file it names can be fetched; a
+            // file the storage service will never take refuses its write.
+            let mut changed = false;
+            let (uploaded, failures, refused) = inner.upload_queued(g.id).await;
+            report.files_uploaded += uploaded;
+            report.failed.extend(failures);
+            if !refused.is_empty() {
+                let mut events = Vec::new();
+                for (object_id, reason) in refused {
+                    inner.syncer().refuse(g.id, object_id, &reason, &mut events);
+                }
+                changed |= inner.fold_events(g.id, events, &mut report);
+            }
             // The group's sync, and once more when the retention sweep that
             // follows it found messages to delete, so they go in this sync.
-            let mut changed = false;
             for pass in 0..2 {
                 let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
                 match syncer.sync_group(&inner.connect, g.id).await {
@@ -1660,6 +1681,9 @@ impl Core {
         let stored = seal_blob(&content_key, group_id, object_id, &slot, &bytes);
         let file = FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec(), name: String::new(), media_type: String::new() };
         inner.put_blob(group_id, &blob_key(group_id, object_id, &file.slot), stored).await?;
+        // What `attach_file` left waiting for this slot is not the file
+        // any more.
+        inner.drop_queued_file(group_id, object_id, &file.slot);
         Ok(file)
     }
 
@@ -1668,29 +1692,36 @@ impl Core {
     /// `unavailable` when the bucket or the presign could not be reached.
     pub async fn download_file(&self, group_id: Uuid, object_id: Uuid, file: FileRef) -> Result<Vec<u8>, CoreError> {
         let inner = self.inner.lock().await;
-        let key = blob_key(group_id, object_id, &file.slot);
-        let grant = inner.connect.presign_download(group_id, &key).await?;
-        let response = inner
-            .connect
-            .transport()
-            .send(Request { method: "GET".to_owned(), url: grant.url, headers: Vec::new(), body: Vec::new() })
-            .await
-            .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
-        // The bucket answers 404 for a file that is not there (never
-        // uploaded, or expired: `02-storage.md`); anything else is the
-        // bucket failing, and says nothing about the file.
-        if response.status != 200 {
-            let code = if response.status == 404 { "not_found" } else { "unavailable" };
-            return Err(CoreError::Api { code: code.into(), detail: format!("download: HTTP {}", response.status) });
-        }
-        if sha256(&response.body).as_slice() != file.sha256.as_slice() {
+        // A file attached here and not yet sent is read where it waits.
+        let stored = match inner.queued_file(group_id, object_id, &file) {
+            Some(stored) => stored,
+            None => {
+                let key = blob_key(group_id, object_id, &file.slot);
+                let grant = inner.connect.presign_download(group_id, &key).await?;
+                let response = inner
+                    .connect
+                    .transport()
+                    .send(Request { method: "GET".to_owned(), url: grant.url, headers: Vec::new(), body: Vec::new() })
+                    .await
+                    .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
+                // The bucket answers 404 for a file that is not there (never
+                // uploaded, or expired: `02-storage.md`); anything else is the
+                // bucket failing, and says nothing about the file.
+                if response.status != 200 {
+                    let code = if response.status == 404 { "not_found" } else { "unavailable" };
+                    return Err(CoreError::Api { code: code.into(), detail: format!("download: HTTP {}", response.status) });
+                }
+                response.body
+            }
+        };
+        if sha256(&stored).as_slice() != file.sha256.as_slice() {
             return Err(CoreError::Crypto { detail: "the file's bytes are not the ones the object names".into() });
         }
         let content_key: [u8; 32] = file.content_key.as_slice().try_into().map_err(|_| CoreError::Crypto { detail: "a file key is 32 bytes".into() })?;
-        if response.body.len() < 24 {
+        if stored.len() < 24 {
             return Err(CoreError::Crypto { detail: "the file is too short to be one".into() });
         }
-        let (nonce, ciphertext) = response.body.split_at(24);
+        let (nonce, ciphertext) = stored.split_at(24);
         let nonce: [u8; 24] = nonce.try_into().expect("24 bytes");
         Ok(xchacha_open(&content_key, &nonce, &blob_aad(group_id, object_id, &file.slot), ciphertext)?)
     }

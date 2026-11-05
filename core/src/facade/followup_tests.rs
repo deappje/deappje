@@ -621,6 +621,109 @@ fn f54_the_general_pool_is_made_once_with_the_title_every_shell_gives_it() {
     assert!(pending(&b2, g2).is_empty());
 }
 
+// ---- F55: a file attached without a network ----
+
+#[test]
+fn f55_a_file_attached_offline_waits_for_the_bucket_and_holds_its_write_back() {
+    let (server, a, b, g) = two_in_a_group();
+    let album = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    a.sync();
+    b.sync();
+    let photo_with = |file: FileRef| ObjectBody::Photo(Photo { width: 4, height: 3, full: Some(file), ..Default::default() });
+    let empty = || ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() });
+    let on_server = |id: Uuid| server.relay.log(g).iter().any(|e| e.id == id);
+
+    // Without a network `upload_file` cannot work; `attach_file` seals the
+    // file, answers its reference and keeps the bytes. The device shows
+    // its own picture from there, also after a restart.
+    server.set_offline(true);
+    let photo = a.create(g, Some(album), empty());
+    assert_eq!(api_code(block_on(a.core.upload_file(g, photo, "full".into(), vec![7; 500]))), "unavailable");
+    let file = block_on(a.core.attach_file(g, photo, "full".into(), vec![7; 500])).unwrap();
+    a.edit(g, photo, photo_with(file.clone()));
+    assert_eq!(block_on(a.core.download_file(g, photo, file.clone())).unwrap(), vec![7; 500]);
+    assert_eq!(a.storage.keys("f/".to_owned()), vec![format!("f/{g}/{photo}/full")]);
+    assert_eq!(api_code(block_on(a.core.sync())), "unavailable");
+    let reopened = a.reopened_offline(&server);
+    assert_eq!(block_on(reopened.download_file(g, photo, file.clone())).unwrap(), vec![7; 500]);
+    drop(reopened);
+
+    // With the network back one sync uploads the file and then pushes the
+    // photo that names it; the other device fetches it.
+    server.set_offline(false);
+    let report = a.sync();
+    assert_eq!(report.files_uploaded, 1, "{report:?}");
+    assert!(server.bucket_has(&blob_key(g, photo, "full")) && on_server(photo));
+    assert!(a.storage.keys("f/".to_owned()).is_empty() && pending(&a, g).is_empty());
+    b.sync();
+    assert_eq!(block_on(b.core.download_file(g, photo, file.clone())).unwrap(), vec![7; 500]);
+    assert_eq!(a.sync().files_uploaded, 0);
+
+    // The bucket fails: the file waits, and with it the photo that names
+    // it and the comment made under that photo; a post beside them goes.
+    server.set_outage_of(ServerPart::Bucket, true);
+    let second = a.create(g, Some(album), empty());
+    let waiting = block_on(a.core.attach_file(g, second, "full".into(), vec![8; 500])).unwrap();
+    a.edit(g, second, photo_with(waiting.clone()));
+    let under = a.create(g, Some(second), ObjectBody::Comment(Comment { text: "look".into() }));
+    let beside = a.create(g, None, post("meanwhile"));
+    let report = block_on(a.core.sync()).unwrap();
+    assert_eq!(report.files_uploaded, 0);
+    assert!(report.failed.len() == 1 && report.failed[0].contains("file of") && report.failed[0].contains("unavailable"), "{report:?}");
+    assert_eq!(sorted(pending(&a, g)), sorted(vec![second, under]));
+    assert!(on_server(beside) && !on_server(second) && !on_server(under));
+    b.sync();
+    assert!(block_on(b.core.read_object(g, beside)).is_some() && block_on(b.core.read_object(g, second)).is_none());
+    server.set_outage_of(ServerPart::Bucket, false);
+    let report = a.sync();
+    assert_eq!(report.files_uploaded, 1);
+    assert!(pending(&a, g).is_empty() && on_server(second) && on_server(under));
+    b.sync();
+    assert_eq!(block_on(b.core.download_file(g, second, waiting)).unwrap(), vec![8; 500]);
+
+    // A sync between `attach_file` and the write that names the file
+    // neither uploads nor drops it.
+    let third = a.create(g, Some(album), empty());
+    let late = block_on(a.core.attach_file(g, third, "full".into(), vec![9; 500])).unwrap();
+    assert_eq!(a.sync().files_uploaded, 0);
+    assert!(!server.bucket_has(&blob_key(g, third, "full")) && on_server(third));
+    a.edit(g, third, photo_with(late));
+    assert_eq!(a.sync().files_uploaded, 1);
+    assert!(server.bucket_has(&blob_key(g, third, "full")));
+
+    // A file the storage service will never take refuses the write that
+    // names it, which is told; nothing waits after.
+    let huge = a.create(g, Some(album), empty());
+    let over = block_on(a.core.attach_file(g, huge, "full".into(), vec![0; crate::harness::SLOT_MAX_BYTES as usize - 39])).unwrap();
+    a.edit(g, huge, photo_with(over));
+    let report = a.sync();
+    assert_eq!(report.writes_refused.iter().map(|r| (r.object_id, r.write.as_str())).collect::<Vec<_>>(), vec![(huge, "create")], "{report:?}");
+    assert!(report.writes_refused[0].reason.contains("cap"), "{report:?}");
+    assert!(block_on(a.core.read_object(g, huge)).is_none() && a.storage.keys("f/".to_owned()).is_empty() && !on_server(huge));
+
+    // An object deleted before its file went takes the file along; a
+    // file uploaded outright replaces what waited for its slot; a viewer
+    // attaches nothing.
+    let gone = a.create(g, Some(album), empty());
+    let never = block_on(a.core.attach_file(g, gone, "full".into(), vec![1; 10])).unwrap();
+    a.edit(g, gone, photo_with(never));
+    block_on(a.core.delete_object(g, gone)).unwrap();
+    assert_eq!(a.sync().files_uploaded, 0);
+    assert!(a.storage.keys("f/".to_owned()).is_empty() && !server.bucket_has(&blob_key(g, gone, "full")));
+    let fourth = a.create(g, Some(album), empty());
+    block_on(a.core.attach_file(g, fourth, "full".into(), vec![2; 10])).unwrap();
+    let direct = block_on(a.core.upload_file(g, fourth, "full".into(), vec![3; 10])).unwrap();
+    a.edit(g, fourth, photo_with(direct.clone()));
+    assert!(a.storage.keys("f/".to_owned()).is_empty());
+    assert_eq!(a.sync().files_uploaded, 0);
+    b.sync();
+    assert_eq!(block_on(b.core.download_file(g, fourth, direct)).unwrap(), vec![3; 10]);
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    b.sync();
+    assert!(matches!(block_on(b.core.attach_file(g, fourth, "full".into(), vec![4; 10])), Err(CoreError::Forbidden { .. })));
+    assert!(b.storage.keys("f/".to_owned()).is_empty());
+}
+
 // ---- F37: a file the bucket lost ----
 
 #[test]

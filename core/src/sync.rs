@@ -685,32 +685,40 @@ impl Syncer<'_> {
     }
 
     /// The outbox as one batch, parents before the objects created under
-    /// them, with the envelope each entry carries; parked writes stay out.
+    /// them, with the envelope each entry carries. Parked writes stay
+    /// out, and so do the writes that are held back (`Store::set_held`: a
+    /// file not yet in the bucket) with the creates under them, whose
+    /// parent the server would not have.
     fn batch(&self, group_id: Uuid) -> Vec<PushEntry> {
         let Some(group) = self.store.group(group_id) else { return Vec::new() };
         // How many creates stand between an entry and the first ancestor
-        // the server already has.
+        // the server already has; none when the entry or one of those
+        // creates is held back.
         let depth = |mut id: Uuid| {
             let mut depth = 0;
-            while let Some(parent) = group.rows.get(&id).and_then(|r| r.parent_id)
-                && matches!(group.outbox.get(&parent), Some(Pending { op: Op::Create { .. }, .. }))
-                && depth < group.outbox.len()
-            {
-                depth += 1;
-                id = parent;
+            loop {
+                if self.store.is_held(group_id, id) {
+                    return None;
+                }
+                match group.rows.get(&id).and_then(|r| r.parent_id) {
+                    Some(parent) if depth < group.outbox.len() && matches!(group.outbox.get(&parent), Some(Pending { op: Op::Create { .. }, .. })) => {
+                        depth += 1;
+                        id = parent;
+                    }
+                    _ => return Some(depth),
+                }
             }
-            depth
         };
         let mut batch: Vec<(usize, PushEntry)> = group
             .outbox
             .iter()
             .filter(|(_, p)| p.invalid.is_none())
-            .map(|(id, p)| {
+            .filter_map(|(id, p)| {
                 let (value, deleted) = match &p.op {
                     Op::Create { sealed, .. } | Op::Edit { sealed, .. } => (Some(sealed.clone()), false),
                     Op::Delete { .. } => (None, true),
                 };
-                (depth(*id), PushEntry { id: *id, value, base_seq: p.op.base_seq(), deleted })
+                Some((depth(*id)?, PushEntry { id: *id, value, base_seq: p.op.base_seq(), deleted }))
             })
             .collect();
         batch.sort_by_key(|(depth, entry)| (*depth, entry.id));
@@ -844,7 +852,7 @@ impl Syncer<'_> {
     /// back. A delete the engine derived stays a tombstone on this device
     /// and is not reported: it was nobody's write, and the object is dead
     /// whoever pushes its tombstone.
-    fn refuse(&mut self, group_id: Uuid, id: Uuid, reason: &str, events: &mut Vec<Event>) {
+    pub(crate) fn refuse(&mut self, group_id: Uuid, id: Uuid, reason: &str, events: &mut Vec<Event>) {
         let Some(pending) = self.store.pending(group_id, id).cloned() else { return };
         self.store.remove_pending(group_id, id);
         match &pending.op {

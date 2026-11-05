@@ -5,7 +5,7 @@
 //! and the outbox of writes not yet accepted. Written through to the
 //! shell's [`Storage`] on every change and read back whole at open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
@@ -252,6 +252,10 @@ fn pending_key(group_id: Uuid, id: Uuid) -> String {
 pub struct Store {
     storage: Box<dyn Storage>,
     groups: BTreeMap<Uuid, Group>,
+    /// Per group, the objects whose writes wait in the outbox for
+    /// something outside the log (a file not yet in the bucket): said
+    /// before each sync by whoever knows, never kept.
+    held: BTreeMap<Uuid, BTreeSet<Uuid>>,
 }
 
 impl Store {
@@ -291,7 +295,23 @@ impl Store {
                 _ => {}
             }
         }
-        Store { storage, groups }
+        Store { storage, groups, held: BTreeMap::new() }
+    }
+
+    /// Says which objects of a group must not be pushed yet: their writes,
+    /// and the creates under them, stay in the outbox until a later call
+    /// says otherwise. The rest of the outbox goes.
+    pub fn set_held(&mut self, group_id: Uuid, held: BTreeSet<Uuid>) {
+        if held.is_empty() {
+            self.held.remove(&group_id);
+        } else {
+            self.held.insert(group_id, held);
+        }
+    }
+
+    /// Whether an object's writes are held back.
+    pub fn is_held(&self, group_id: Uuid, id: Uuid) -> bool {
+        self.held.get(&group_id).is_some_and(|held| held.contains(&id))
     }
 
     /// The groups held, ascending.
@@ -388,6 +408,7 @@ impl Store {
 
     /// Forgets the group entirely (left, or removed).
     pub fn forget_group(&mut self, group_id: Uuid) {
+        self.held.remove(&group_id);
         if let Some(g) = self.groups.remove(&group_id) {
             for id in g.rows.keys() {
                 self.storage.delete(row_key(group_id, *id));
