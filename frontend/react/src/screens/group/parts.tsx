@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { describeError, isClientClosed } from "../../core";
+import { describeError, isClientClosed, type ReactionCount } from "../../core";
 import { body, type Typed } from "../../core/objects";
 import { imageType, inlineImage } from "../../media/show";
 import type { SectionProps } from "./data";
@@ -135,9 +135,9 @@ export function Photo({ photo, ctx, large }: { photo: Typed<"Photo">; ctx: Pick<
   );
 }
 
-/** The photos under an object, oldest first. */
-export function Photos({ of, ctx }: { of: string; ctx: Context }) {
-  const photos = ctx.data.children(of, "Photo");
+/** The photos under an object, oldest first; or the ones the core named, in its order. */
+export function Photos({ of, ids, ctx }: { of: string; ids?: string[]; ctx: Context }) {
+  const photos = ids ? ids.flatMap((id) => ctx.data.one(id, "Photo") ?? []) : ctx.data.children(of, "Photo");
   if (photos.length === 0) return null;
   return (
     <div className="photos">
@@ -165,26 +165,43 @@ export function PickPhotos({ label, onPick, disabled, round = 0 }: { label: stri
 export const EMOJI = ["👍", "❤️", "😂", "🎉", "😮", "😢"];
 
 /**
- * The reactions under an object, each with whose it is, and the user's
- * own: one per person per target, so choosing another changes it and
- * choosing it again takes it back.
+ * The reactions under an object, and the user's own: one per person per
+ * target, so choosing another changes it and choosing it again takes it
+ * back. Each is shown with whose it is; where the core counted them per
+ * emoji (a post in the timeline), its counts are what is shown, with who
+ * reacted behind each.
  */
-export function Reactions({ of, ctx }: { of: string; ctx: Context }) {
+export function Reactions({ of, counts, ctx }: { of: string; counts?: ReactionCount[]; ctx: Context }) {
   const { client, groupId, userId, data, write } = ctx;
   const reactions = data.children(of, "Reaction");
   const mine = reactions.find((r) => r.author === userId);
   const react = (emoji: string) => void write.run(() => (mine?.body.fields.emoji === emoji ? client.core.deleteObject(groupId, mine.id) : client.core.createObject(groupId, of, body("Reaction", { emoji }))));
+  const who = (emoji: string) =>
+    reactions
+      .filter((r) => r.body.fields.emoji === emoji)
+      .map((r) => data.nameOf(r.author))
+      .join(", ");
   return (
     <div className="reactions">
-      {reactions.length > 0 && (
-        <ul className="reacted" aria-label="Reactions">
-          {reactions.map((r) => (
-            <li key={r.id} className={r.pending ? "pending" : ""}>
-              {r.body.fields.emoji} <span className="meta">{data.nameOf(r.author)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {counts
+        ? counts.length > 0 && (
+            <ul className="reacted" aria-label="Reactions">
+              {counts.map((c) => (
+                <li key={c.emoji} className={c.mine ? "mine" : ""} title={who(c.emoji)}>
+                  {c.emoji} <span className="meta">{c.count}</span>
+                </li>
+              ))}
+            </ul>
+          )
+        : reactions.length > 0 && (
+            <ul className="reacted" aria-label="Reactions">
+              {reactions.map((r) => (
+                <li key={r.id} className={r.pending ? "pending" : ""}>
+                  {r.body.fields.emoji} <span className="meta">{data.nameOf(r.author)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
       {!ctx.reads && (
         <span className="react" role="group" aria-label="React">
           {EMOJI.map((emoji) => (
@@ -198,10 +215,10 @@ export function Reactions({ of, ctx }: { of: string; ctx: Context }) {
   );
 }
 
-/** The comments under an object, oldest first, and a line to add one. */
-export function Comments({ of, ctx }: { of: string; ctx: Context }) {
+/** The comments under an object, oldest first (or the ones the core named, in its order), and a line to add one. */
+export function Comments({ of, ids, ctx }: { of: string; ids?: string[]; ctx: Context }) {
   const { client, groupId, data, write } = ctx;
-  const comments = data.children(of, "Comment");
+  const comments = ids ? ids.flatMap((id) => data.one(id, "Comment") ?? []) : data.children(of, "Comment");
   const [text, setText] = useState("");
   const add = async (e: FormEvent) => {
     e.preventDefault();

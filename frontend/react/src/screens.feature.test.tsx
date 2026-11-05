@@ -217,7 +217,7 @@ describe("screens", () => {
     expect(sections.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(paths.map((p) => `/g/${g}${p}`));
     // A group opens on its timeline.
     expect(sections.getByRole("link", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.getByText("a post")).toBeDefined();
+    expect(await screen.findByText("a post")).toBeDefined();
 
     // Each opens its list, at a path of its own.
     const shows = ["a post", "a message", "An album", "A list", "A note", "An event", "A poll?", "A pool", "A place"];
@@ -227,7 +227,7 @@ describe("screens", () => {
       expect(screen.getByRole("heading", { name: title, level: 2 })).toBeDefined();
       expect(sections.getByRole("link", { name: title }).getAttribute("aria-current")).toBe("page");
       expect(sections.getAllByRole("link").filter((l) => l.getAttribute("aria-current") === "page")).toHaveLength(1);
-      expect(within(document.querySelector("section.section") as HTMLElement).getByText(shows[i])).toBeDefined();
+      expect(await within(document.querySelector("section.section") as HTMLElement).findByText(shows[i])).toBeDefined();
       // The other sections' content is not on the page.
       for (const other of shows.filter((_, j) => j !== i)) expect(screen.queryByText(other)).toBeNull();
     }
@@ -282,7 +282,8 @@ describe("screens", () => {
     // Bob's comment and reaction under it, with whose they are.
     const comment = within(beach.getByRole("list", { name: "Comments" })).getByText("lovely").closest("li")!;
     expect(within(comment).getByText(/^Bob · /)).toBeDefined();
-    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["❤️ Bob"]);
+    // The post's reactions as the core counts them per emoji, who reacted behind each.
+    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => [li.textContent, li.getAttribute("title")])).toEqual([["❤️ 1", "Bob"]]);
     expect(within(entry("from Bob")).queryByRole("list", { name: "Comments" })).toBeNull();
     expect(within(entry("from Bob")).queryByRole("list", { name: "Reactions" })).toBeNull();
 
@@ -310,11 +311,12 @@ describe("screens", () => {
     // Anna reacts: one reaction per person, so another choice changes it and the same takes it back.
     const reacted = () => within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent);
     fireEvent.click(beach.getByRole("button", { name: "React with 👍" }));
-    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "👍 Anna"]));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ 1", "👍 1"]));
     expect(beach.getByRole("button", { name: "React with 👍" }).getAttribute("aria-pressed")).toBe("true");
     await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
     fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
-    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "🎉 Anna"]));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ 1", "🎉 1"]));
+    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => [li.className, li.getAttribute("title")])).toEqual([["", "Bob"], ["mine", "Anna"]]);
     expect((await ofType(a, g, "Reaction")).filter((r) => r.author === A)).toHaveLength(1);
     await waitFor(() => expect(screen.queryByText(/sending/)).toBeNull());
     await b.core.sync();
@@ -322,7 +324,7 @@ describe("screens", () => {
     expect((await ofType(b, g, "Comment")).map((c) => (c.body.fields as { text: string }).text).sort()).toEqual(["lovely", "thank you"]);
     await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
     fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
-    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob"]));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ 1"]));
     expect(beach.getByRole("button", { name: "React with 🎉" }).getAttribute("aria-pressed")).toBe("false");
 
     // The full size comes through the core when the photo is opened.
@@ -387,7 +389,8 @@ describe("screens", () => {
     const main = () => screen.getByRole("main");
     /** What on the screen could change the group: a field, a choice, a file, or a button that is not for looking. */
     const writes = () => [
-      ...main().querySelectorAll("form, textarea, select, input:not([disabled])"),
+      // What narrows the view (the timeline's "Show") changes nothing of the group.
+      ...[...main().querySelectorAll("form, textarea, select, input:not([disabled])")].filter((e) => !e.closest("label")?.textContent?.startsWith("Show")),
       ...within(main())
         .queryAllByRole("button")
         .filter((x) => !/^(Show .* (full size|small)|Fetch the ticket of .*|Leave the group)$/.test(x.getAttribute("aria-label") ?? x.textContent ?? "")),
@@ -419,7 +422,7 @@ describe("screens", () => {
     }
     // What a viewer reads is all there: the reaction, the tick as it stands, who does it and when, the ticket's file to fetch.
     go(`/g/${g}`);
-    expect(within(screen.getByRole("list", { name: "Reactions" })).getByRole("listitem").textContent).toBe("🎉 Anna");
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Reactions" })).getByRole("listitem").textContent).toBe("🎉 1"));
     go(`/g/${g}/lists/${list}`);
     expect(screen.getByRole("checkbox", { name: "an item" })).toMatchObject({ checked: true, disabled: true });
     expect(screen.getByText(/^Anna · due .*24/)).toBeDefined();

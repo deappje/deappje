@@ -89,3 +89,37 @@ export function useWrite(sync: SyncState, reload: () => Promise<void>): Write {
 
   return { busy, error, run };
 }
+
+/** What the core derived, or why it could not. */
+export interface Derived<T> {
+  /** Absent until the first answer; the last answer while a newer one is on its way. */
+  value: T | undefined;
+  error: string | undefined;
+}
+
+/**
+ * What a screen shows that no object holds: one call of the core (the
+ * timeline, the calendar, a tally, the balances, the unread counts), asked
+ * again whenever what it is derived from was read again. `deps` carries
+ * that: the group as the screen last read it. An answer a later one
+ * overtook, or that comes back when the screen is gone, is dropped.
+ */
+export function useDerived<T>(derive: () => Promise<T>, deps: DependencyList): Derived<T> {
+  const [state, setState] = useState<Derived<T>>({ value: undefined, error: undefined });
+  useEffect(() => {
+    let overtaken = false;
+    derive().then(
+      (value) => {
+        if (!overtaken) setState({ value, error: undefined });
+      },
+      (e: unknown) => {
+        if (!overtaken && !isClientClosed(e)) setState((before) => ({ value: before.value, error: describeError(e) }));
+      },
+    );
+    return () => {
+      overtaken = true;
+    };
+    // `derive` is the caller's closure over `deps`.
+  }, deps);
+  return state;
+}

@@ -25,6 +25,8 @@ export class GroupData {
     /** The ids of the group's two singletons, as the core derives them: its profile and its general expense pool. */
     private readonly profileId: string,
     readonly generalPoolId: string,
+    /** The subgroups of this group the user is in, as the server lists them, each with what its profile says when the device can read it. */
+    readonly subgroups: Subgroup[] = [],
   ) {
     for (const o of objects) {
       this.byId.set(o.id, o);
@@ -81,6 +83,15 @@ export class GroupData {
   }
 }
 
+/** A subgroup as its parent's screens name it. */
+export interface Subgroup {
+  id: string;
+  /** Absent while the device holds no key of it. */
+  name: string | undefined;
+  /** A side chat of its parent, or a group of its own. */
+  chat: boolean;
+}
+
 function oldestFirst(a: ObjectView, b: ObjectView): number {
   return a.authored_at_ms - b.authored_at_ms || (a.id < b.id ? -1 : 1);
 }
@@ -98,14 +109,25 @@ export function useGroup(client: Client, groupId: string, sync: SyncState): { re
       let group: GroupView | undefined;
       let members: Membership[] | undefined;
       let unreachable: string | undefined;
+      let subgroups: Subgroup[] = [];
       try {
-        group = (await client.core.listGroups()).find((g) => g.id === groupId);
+        const groups = await client.core.listGroups();
+        group = groups.find((g) => g.id === groupId);
         if (group) members = await client.core.listMembers(groupId);
+        subgroups = await Promise.all(
+          groups
+            .filter((g) => g.parent_group_id === groupId)
+            .map(async (g) => {
+              const profile = g.holds_keys ? await client.core.readObject(g.id, client.core.groupProfileId(g.id)) : undefined;
+              const fields = profile && isType(profile, "GroupProfile") ? profile.body.fields : undefined;
+              return { id: g.id, name: fields?.name, chat: fields?.kind === "Chat" };
+            }),
+        );
       } catch (e) {
         if (isClientClosed(e)) throw e;
         unreachable = describeError(e);
       }
-      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId));
+      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId), subgroups);
     },
     [client, groupId],
   );
