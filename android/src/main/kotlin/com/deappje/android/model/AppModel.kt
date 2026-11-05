@@ -65,6 +65,8 @@ data class UiState(
     val group: GroupState? = null,
     /** What a photo is resized to before it is uploaded from this phone, unless a group says otherwise. */
     val uploadQuality: UploadQuality = UploadQuality.DEFAULT,
+    /** Whether this phone has a calendar of its own the app may mirror a group's into. */
+    val canMirror: Boolean = false,
     val busy: Boolean = false,
     /** The last sync could not reach the server: what the phone holds stays on the screen. */
     val offline: Boolean = false,
@@ -110,6 +112,8 @@ class AppModel(
     internal val preferences: Preferences = MemoryPreferences(),
     /** The time, for what a form starts from and when an invite ends. */
     internal val now: () -> Long = System::currentTimeMillis,
+    /** The phone's own calendar, for the mirror; without one no mirror is offered. */
+    internal val phoneCalendar: PhoneCalendar? = null,
     /** A fresh id for what gets one inside an object (a poll's option). */
     internal val newId: () -> Uuid = { java.util.UUID.randomUUID().toString() },
     internal val log: (String) -> Unit = {},
@@ -119,6 +123,7 @@ class AppModel(
             environment = environment,
             deviceKeyBackend = deviceKeyBackend,
             uploadQuality = UploadQuality.named(preferences.get(PREF_UPLOAD_QUALITY)) ?: UploadQuality.DEFAULT,
+            canMirror = phoneCalendar != null,
         ),
     )
     val state: StateFlow<UiState> get() = mutable
@@ -227,6 +232,7 @@ class AppModel(
                 pairingCode = it.pairingCode,
                 pairingQr = it.pairingQr,
                 uploadQuality = it.uploadQuality,
+                canMirror = it.canMirror,
             )
         }
     }
@@ -307,6 +313,7 @@ class AppModel(
             reloadMembers()
         }
         reloadGroup()
+        mirrorCalendars()
         report?.let(::tell)
     }
 
@@ -395,7 +402,9 @@ class AppModel(
         flushNote()
         noteDraft = null
         noteKnown = null
-        val group = (screen as? Screen.Group)?.let { GroupState(id = it.id, uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id)))) }
+        val group = (screen as? Screen.Group)?.let {
+            GroupState(id = it.id, month = thisMonth(), uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id))))
+        }
         mutable.update { it.copy(screen = screen, group = group) }
         reloadGroup()
         if (group != null) reaching { reloadMembers() }

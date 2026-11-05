@@ -77,12 +77,14 @@ class PlacesFeatureTest : HostCoreTest() {
         appA.react(pub.id, "👍")
         assertEquals(listOf("👍" to true, "🍺" to false), places()[1].venues.first { it.id == pub.id }.reactions.map { it.emoji to it.own })
 
-        // Edit: the form opens with what the venue has; a change of category moves it. What the form does not show stays.
+        // Edit: the form opens with what the venue has; a change of category moves it.
         assertEquals(VenueForm("The Pub", VenueCategory.PUB, "1 High Street", "https://pub.example", "quiet on Mondays"), seen.form())
-        b.core.editObject(g, pub.id, ObjectBody.Venue(Venue("The Pub", VenueCategory.PUB, "1 High Street", Geo(52.37, 4.9), "https://pub.example", "quiet on Mondays")))
-        b.core.sync()
-        appA.refresh()
-        appA.saveVenue(pub.id, seen.form().copy(category = VenueCategory.BAR, notes = "loud on Fridays"))
+        // Where it is can be typed as coordinates, until there is a map to pick it on; numbers off the map are refused in the form.
+        assertEquals("A position is a latitude between -90 and 90 and a longitude between -180 and 180.", seen.form().copy(latitude = "91", longitude = "4.9").problem)
+        assertEquals("A position is a latitude between -90 and 90 and a longitude between -180 and 180.", seen.form().copy(latitude = "52.37").problem)
+        appA.saveVenue(pub.id, seen.form().copy(latitude = "52.37", longitude = " 4,9 "))
+        assertEquals(Geo(52.37, 4.9), places()[1].venues.first { it.id == pub.id }.geo)
+        appA.saveVenue(pub.id, places()[1].venues.first { it.id == pub.id }.form().copy(category = VenueCategory.BAR, notes = "loud on Fridays"))
         assertEquals(listOf("The Pub", "Zum Fass"), places()[0].venues.map { it.name })
         assertEquals(listOf("the Anchor"), places()[1].venues.map { it.name })
         assertEquals(Venue("The Pub", VenueCategory.BAR, "1 High Street", Geo(52.37, 4.9), "https://pub.example", "loud on Fridays"), body<ObjectBody.Venue>(a.core.readObject(g, pub.id)).v1)

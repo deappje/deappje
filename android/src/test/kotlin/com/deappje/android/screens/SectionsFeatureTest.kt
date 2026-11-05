@@ -8,8 +8,10 @@ import com.deappje.android.newGroup
 import com.deappje.android.syncAll
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
+import com.deappje.android.model.showMonth
 import com.deappje.android.model.showSection
 import java.time.LocalDate
+import java.time.YearMonth
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -90,8 +92,9 @@ class SectionsFeatureTest : HostCoreTest() {
         appA.showSection(Section.Notes)
         assertEquals(listOf("Plan"), group().notes.map { it.title })
         appA.showSection(Section.Calendar)
+        appA.showMonth(YearMonth.of(1970, 1))
         assertEquals(listOf(LocalDate.ofEpochDay(10)), group().days.map { it.date })
-        assertEquals(listOf("Dinner"), group().days[0].events.map { it.title })
+        assertEquals(listOf("Dinner"), group().days[0].entries.map { it.title })
         appA.showSection(Section.Polls)
         assertEquals(listOf("Where?"), group().polls.map { it.question })
         appA.showSection(Section.Money)

@@ -83,6 +83,7 @@ internal fun AppModel.picture(image: ByteArray): ByteArray {
 suspend fun AppModel.leaveGroup() = act {
     val g = mutable.value.group?.id ?: return@act
     core.leaveGroup(g)
+    unmirror(g)
     noteDraft = null
     noteKnown = null
     mutable.update { it.copy(screen = Screen.Groups, group = null) }

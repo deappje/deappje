@@ -203,6 +203,7 @@ suspend fun AppModel.follow(lead: Lead) {
         Section.Lists -> lead.open?.let(::openList)
         Section.Notes -> lead.open?.let { openNote(it) }
         Section.Money -> lead.open?.let(::openPool)
+        Section.Calendar -> lead.open?.let { showEvent(it) }
         else -> {}
     }
 }

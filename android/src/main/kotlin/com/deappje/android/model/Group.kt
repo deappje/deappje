@@ -1,5 +1,6 @@
 package com.deappje.android.model
 
+import java.time.YearMonth
 import kotlinx.coroutines.flow.update
 import uniffi.deappje_core.GroupKind
 import uniffi.deappje_core.MemberProfile
@@ -46,7 +47,14 @@ data class GroupState(
     val albums: List<AlbumRow> = emptyList(),
     val lists: List<TodoListRow> = emptyList(),
     val notes: List<NoteRow> = emptyList(),
+    /** The month of the calendar that is shown. */
+    val month: YearMonth = YearMonth.of(1970, 1),
+    /** That month's entries as the core derives them, under the day each starts on. */
     val days: List<DayRow> = emptyList(),
+    /** The event in the form, when the form is open. */
+    val editingEvent: EventEdit? = null,
+    /** Whether the group's calendar is mirrored into this phone's own. */
+    val mirror: Boolean = false,
     val polls: List<PollRow> = emptyList(),
     val pools: List<PoolRow> = emptyList(),
     val places: List<PlaceGroup> = emptyList(),
@@ -152,6 +160,7 @@ internal suspend fun AppModel.reloadGroup() {
     val note = reloadNote(id, held)
     val nowMs = now()
     val timeline = timeline(id, held, mutable.value.group?.timelineLimit ?: TIMELINE_PAGE)
+    val days = calendarDays(id, mutable.value.group?.month ?: thisMonth(), held)
     mutable.update { s ->
         val group = s.group?.takeIf { it.id == id } ?: return@update s
         val row = s.groups.firstOrNull { it.view.id == id }
@@ -170,7 +179,8 @@ internal suspend fun AppModel.reloadGroup() {
             albums = albums(held),
             lists = todoLists(held),
             notes = notes(held),
-            days = days(held, zone),
+            days = days,
+            mirror = mirrored(id),
             polls = polls(held, nowMs),
             pools = pools(held, general),
             places = places(held),

@@ -76,6 +76,7 @@ private fun VenueCard(group: GroupState, venue: VenueRow, run: Run, onEdit: () -
             Text(venue.name, style = MaterialTheme.typography.titleMedium)
             if (venue.address.isNotBlank()) Text(venue.address, style = MaterialTheme.typography.bodyMedium)
             if (venue.notes.isNotBlank()) Text(venue.notes, style = MaterialTheme.typography.bodyMedium)
+            venue.geo?.let { Text("At %.5f, %.5f".format(it.lat, it.lng), style = MaterialTheme.typography.bodySmall) }
             Text(listOfNotNull("recommended by ${venue.authorName}", if (venue.pending) "sending" else null).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             Row {
                 if (venue.url.isNotBlank()) {
@@ -109,6 +110,12 @@ private fun VenueDialog(id: Uuid?, initial: VenueForm, busy: Boolean, onDismiss:
                 OutlinedTextField(value = form.address, onValueChange = { form = form.copy(address = it) }, label = { Text("Address") })
                 OutlinedTextField(value = form.url, onValueChange = { form = form.copy(url = it) }, label = { Text("Website") }, singleLine = true)
                 OutlinedTextField(value = form.notes, onValueChange = { form = form.copy(notes = it) }, label = { Text("Why go there") })
+                Row {
+                    OutlinedTextField(value = form.latitude, onValueChange = { form = form.copy(latitude = it) }, label = { Text("Latitude") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = form.longitude, onValueChange = { form = form.copy(longitude = it) }, label = { Text("Longitude") }, singleLine = true, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                }
+                Text("Where it is, if you know the numbers; picking it on a map comes with the map.", style = MaterialTheme.typography.bodySmall)
+                form.problem?.takeIf { form.name.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { TextButton(onClick = { onSave(form) }, enabled = form.problem == null && !busy) { Text("Save") } },

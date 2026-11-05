@@ -9,6 +9,7 @@ import android.util.Log
 import com.deappje.android.MemorySecrets
 import com.deappje.android.MemoryStorage
 import com.deappje.android.SeededRandom
+import com.deappje.android.calendar.ProviderCalendar
 import com.deappje.android.media.BitmapCodec
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.EventForm
@@ -101,6 +102,7 @@ object PreviewWorld {
     @Synchronized fun start(context: Context) {
         if (started) return
         started = true
+        this.context = context
         scope.launch {
             try {
                 ready.value = seed()
@@ -126,7 +128,12 @@ object PreviewWorld {
     }
 
     private suspend fun model(core: Core): AppModel =
-        AppModel(core, ORIGIN, "preview", "software X25519 (the preview's)", images = BitmapCodec, preferences = MemoryPreferences(), now = clock::nowMs).also { it.start() }
+        AppModel(
+            core, ORIGIN, "preview", "software X25519 (the preview's)",
+            images = BitmapCodec, preferences = MemoryPreferences(), now = clock::nowMs, phoneCalendar = ProviderCalendar(context),
+        ).also { it.start() }
+
+    private lateinit var context: Context
 
     private suspend fun seed(): Seeded {
         val (anna, bob, carol) = Triple(user(1), user(2), user(3))
