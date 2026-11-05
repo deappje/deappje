@@ -223,6 +223,23 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(moneyA.pools.map(MoneyModel.title(of:)), ["General", "Ski trip 2027"])
         XCTAssertEqual(moneyA.pools.last?.body.expensePool?.archived, true)
 
+        // The tickets a member holds are fetched at once and kept on their
+        // phone, so the gate needs no network: B's own, not A's.
+        await moneyB.settle()
+        let ticketOfB = try XCTUnwrap(moneyB.snapshot[theirs])
+        XCTAssertFalse(moneyB.isPinned(ticketOfB))
+        await moneyB.pinOwnTickets()
+        XCTAssertTrue(moneyB.isPinned(ticketOfB))
+        XCTAssertFalse(moneyB.isPinned(try XCTUnwrap(moneyB.snapshot[mine])))
+        XCTAssertEqual(moneyB.context.pinned.keys(prefix: "\(g)/").count, 1)
+        // The app does the same after every sync that changed the group.
+        let modelA = await appModel(a)
+        XCTAssertEqual(modelA.pinned.keys(prefix: "\(g)/").count, 1, "A's own ticket, and no one else's")
+        // A share handed on is let go of.
+        try await moneyB.transfer(theirs, to: nil, name: "Bob's sister")
+        await moneyB.pinOwnTickets()
+        XCTAssertEqual(moneyB.context.pinned.keys(prefix: "\(g)/"), [])
+
         // Amounts as a person reads and types them; the core keeps minor units.
         let dutch = Locale(identifier: "nl_NL")
         XCTAssertEqual(MoneyText.minorUnits("12,50", "EUR", locale: dutch), 1250)
@@ -231,6 +248,19 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertNil(MoneyText.minorUnits("twelve", "EUR", locale: dutch))
         XCTAssertEqual(MoneyText.plain(1250, "EUR", locale: dutch), "12,50")
         XCTAssertEqual(MoneyText.format(3600, "EUR", locale: Locale(identifier: "en_US")), "€36.00")
+
+        // The kept copy opens when the server would give nothing: B holds
+        // a ticket again, pins it, and is then removed from the group.
+        await moneyA.settle()
+        try await moneyA.transfer(theirs, to: userB)
+        await moneyB.settle()
+        await moneyB.pinOwnTickets()
+        XCTAssertTrue(moneyB.isPinned(try XCTUnwrap(moneyB.snapshot[theirs])))
+        try await a.core.removeMember(groupId: g, userId: userB)
+        let refused = await failure { try await b.core.downloadFile(groupId: g, objectId: theirs, file: try XCTUnwrap(ticketOfB.body.ticketShare?.file)) }
+        XCTAssertEqual(refused?.code, "permission_denied")
+        let atTheGate = try await moneyB.file(of: theirs)
+        XCTAssertEqual(atTheGate, Data("%PDF-1.7 another".utf8))
     }
 
     func testF84Places() async throws {

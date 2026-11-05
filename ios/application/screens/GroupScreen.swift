@@ -9,6 +9,7 @@ public struct GroupScreen: View {
     let groupId: Uuid
     @State private var screen: GroupScreenModel
     @State private var destination: Destination?
+    @State private var newSubgroup = false
     @Environment(\.dismiss) private var dismiss
 
     /// The screens about the group itself, reached from its menu.
@@ -65,10 +66,18 @@ public struct GroupScreen: View {
                             Button("Invite", systemImage: "person.badge.plus") { destination = .invite }
                         }
                         Button("Group settings", systemImage: "gearshape") { destination = .settings }
+                        if group?.role == "admin", group?.parentGroupId == nil {
+                            Button("New subgroup", systemImage: "rectangle.stack.badge.plus") { newSubgroup = true }
+                        }
                     }
                 } label: {
                     Label("Group", systemImage: "ellipsis.circle")
                 }
+            }
+        }
+        .sheet(isPresented: $newSubgroup) {
+            TextSheet(title: "New subgroup", prompt: "Name", action: "Create", prose: true) { name in
+                _ = await model.createGroup(name: name, parentGroupId: groupId)
             }
         }
         .navigationDestination(item: $destination) { destination in

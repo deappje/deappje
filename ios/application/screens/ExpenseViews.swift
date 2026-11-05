@@ -214,7 +214,7 @@ public struct ExpenseDetailView: View {
                     } header: {
                         Text("Tickets")
                     } footer: {
-                        Text("One ticket per person, each with its file.")
+                        Text("One ticket per person, each with its file. This phone keeps its own copy of the tickets you hold.")
                     }
                 }
                 ErrorBanner(message: money.lastError)
@@ -222,7 +222,10 @@ public struct ExpenseDetailView: View {
         }
         .navigationTitle(expense?.body.expense?.description ?? "Expense")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await money.loadMembers() }
+        .task {
+            await money.loadMembers()
+            await money.pinOwnTickets()
+        }
         .toolbar {
             if let expense, money.canEdit(expense) {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -287,6 +290,11 @@ private struct TicketShareRow: View {
                 if share.body.ticketShare?.file != nil {
                     Button("Open the ticket", systemImage: "doc.viewfinder") {
                         Task { await open() }
+                    }
+                    if money.isPinned(share) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Kept on this phone")
                     }
                 } else if money.context.canWrite {
                     Button("Add the file", systemImage: "doc.badge.plus") { importing = true }

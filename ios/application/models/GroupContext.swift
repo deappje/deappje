@@ -77,16 +77,20 @@ public final class GroupContext {
     public var role: String
     /// What the person set on this device.
     public let preferences: Preferences
+    /// The files this device keeps a copy of whatever the bucket does:
+    /// the tickets its person holds.
+    public let pinned: Storage
     private let syncNow: @MainActor () async -> Void
 
     /// `sync` is the app's own (it keeps the offline indicator); without
     /// one the context syncs the core itself.
-    public init(core: Core, groupId: Uuid, userId: Uuid, role: String = "", preferences: Preferences? = nil, sync: (@MainActor () async -> Void)? = nil) {
+    public init(core: Core, groupId: Uuid, userId: Uuid, role: String = "", preferences: Preferences? = nil, pinned: Storage? = nil, sync: (@MainActor () async -> Void)? = nil) {
         self.core = core
         self.groupId = groupId
         self.userId = userId
         self.role = role
         self.preferences = preferences ?? Preferences()
+        self.pinned = pinned ?? MemoryFiles()
         syncNow = sync ?? { _ = try? await core.sync() }
     }
 

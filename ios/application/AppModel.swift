@@ -45,6 +45,8 @@ public final class AppModel: WakeUpTarget {
     public let core: Core
     /// What the person set on this device (the upload quality).
     public let preferences: Preferences
+    /// Where this device keeps the tickets its person holds.
+    public let pinned: Storage
     public private(set) var state: State = .starting
     /// The groups, as the last `listGroups` had them.
     public private(set) var groups: [GroupView] = []
@@ -78,13 +80,16 @@ public final class AppModel: WakeUpTarget {
     /// An invite link opened while nobody was signed in: joined once
     /// somebody is.
     private var linkToJoin: String?
+    /// Whether this launch has gone through every group's tickets once.
+    private var ticketsLookedAt = false
     private var syncLoop: Task<Void, Never>?
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
-    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil) {
+    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil) {
         self.core = core
         self.browser = browser
         self.preferences = preferences ?? Preferences()
+        self.pinned = pinned ?? MemoryFiles()
     }
 
     // MARK: Session
@@ -208,6 +213,17 @@ public final class AppModel: WakeUpTarget {
             }
             revision += 1
             await loadGroups()
+            // The tickets this person holds are fetched at once and kept,
+            // so the gate needs no network (06-object-types.md, type 42):
+            // every held group at the first sync after a launch, then the
+            // groups a sync changed.
+            let toLook = ticketsLookedAt ? report.changed : groups.filter(\.holdsKeys).map(\.id)
+            ticketsLookedAt = true
+            for groupId in toLook {
+                let money = MoneyModel(context: context(for: groupId))
+                await money.load()
+                await money.pinOwnTickets()
+            }
         } catch {
             if ErrorText.isOutage(error) {
                 offline = true
@@ -302,7 +318,7 @@ public final class AppModel: WakeUpTarget {
         var userId = ""
         if case let .signedIn(id) = state { userId = id }
         let role = groups.first { $0.id == groupId }?.role ?? ""
-        return GroupContext(core: core, groupId: groupId, userId: userId, role: role, preferences: preferences) { [weak self] in
+        return GroupContext(core: core, groupId: groupId, userId: userId, role: role, preferences: preferences, pinned: pinned) { [weak self] in
             await self?.sync()
         }
     }
