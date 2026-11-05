@@ -77,14 +77,27 @@ function AllNotes({ client, groupId, data, write, base }: SectionProps) {
 function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
   const { client, groupId, data, write, sync, base } = ctx;
   const onLink = useLinkClick();
-  // `held` is the body as the core last answered it and the editor took it; `text` is what is in the editor.
-  const [held, setHeld] = useState<string | undefined>();
-  const [text, setText] = useState("");
-  const [theirs, setTheirs] = useState<string | undefined>();
+  // `held` is the body as the core last answered it and the editor took it; `text` is what is in the
+  // editor; `theirs` is the body after someone's change came in under text of the person's own.
+  // `live` is the same three as they are this instant, between two renders: what a save decides on.
+  const [held, showHeld] = useState<string | undefined>();
+  const [text, showText] = useState("");
+  const [theirs, showTheirs] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [title, setTitle] = useState<string | undefined>();
-  const now = useRef({ held, text, theirs });
-  now.current = { held, text, theirs };
+  const live = useRef<{ held: string | undefined; text: string; theirs: string | undefined }>({ held: undefined, text: "", theirs: undefined });
+
+  const setText = (value: string) => {
+    live.current.text = value;
+    showText(value);
+  };
+  /** The editor shows the note as the core has it: nothing of the person's own is in it. */
+  const take = (body: string) => {
+    live.current = { held: body, text: body, theirs: undefined };
+    showHeld(body);
+    showText(body);
+    showTheirs(undefined);
+  };
 
   // Read when the note opens and whenever the group was read again: after a sync, after a save.
   useEffect(() => {
@@ -92,15 +105,12 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
     client.core.readNote(groupId, note.id).then(
       (current) => {
         if (gone) return;
-        const { held, text } = now.current;
+        const { held, text } = live.current;
         if (held === undefined || text === held) {
-          // Nothing of the person's own is in the editor: it shows the note.
-          now.current = { held: current, text: current, theirs: undefined };
-          setHeld(current);
-          setText(current);
-          setTheirs(undefined);
+          take(current);
         } else if (current !== held) {
-          setTheirs(current);
+          live.current.theirs = current;
+          showTheirs(current);
         }
         setError(undefined);
       },
@@ -116,14 +126,23 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
   /** Ends the editing session: what the editor holds beyond the note is written. */
   const save = useCallback(
     async (overTheirs = false) => {
-      const { held, text, theirs } = now.current;
+      const { held, text, theirs } = live.current;
       if (held === undefined || text === held) return;
       // Text typed while someone's change came in is not written unasked: it would undo theirs.
       if (theirs !== undefined && !overTheirs) return;
-      now.current = { held: text, text, theirs: undefined };
-      await client.core.saveNote(groupId, note.id, text);
-      setHeld(text);
-      setTheirs(undefined);
+      // Claimed at once, so a save that overlaps this one finds nothing left to write.
+      live.current.held = text;
+      live.current.theirs = undefined;
+      try {
+        await client.core.saveNote(groupId, note.id, text);
+      } catch (e) {
+        // Not written: the text is still the person's own, to be saved again.
+        if (live.current.held === text) live.current.held = held;
+        live.current.theirs = theirs;
+        throw e;
+      }
+      if (live.current.held === text) showHeld(text);
+      showTheirs(undefined);
     },
     [client, groupId, note.id],
   );
@@ -133,11 +152,7 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
   useEffect(() => () => void save().catch(() => {}), [save]);
 
   const takeTheirs = () => {
-    if (theirs === undefined) return;
-    now.current = { held: theirs, text: theirs, theirs: undefined };
-    setHeld(theirs);
-    setText(theirs);
-    setTheirs(undefined);
+    if (theirs !== undefined) take(theirs);
   };
 
   const rename = async (e: FormEvent) => {
@@ -149,11 +164,13 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
 
   const remove = async () => {
     // What is in the editor goes with the note.
-    now.current = { held: undefined, text: "", theirs: undefined };
+    live.current.held = undefined;
     if (await write.run(() => client.core.deleteObject(groupId, note.id))) navigate(`${base}/notes`, true);
   };
 
   const dirty = held !== undefined && text !== held;
+  // A viewer reads only: the core refuses their writes, so the editor offers none.
+  const reads = data.group?.role === "viewer";
   return (
     <>
       <p className="meta">
@@ -195,24 +212,30 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
           void write.run(() => save());
         }}
       >
-        <textarea className="note" value={text} onChange={(e) => setText(e.target.value)} aria-label="The note" rows={14} disabled={held === undefined} />
-        <span className="actions">
-          <button type="submit" disabled={write.busy || !dirty || theirs !== undefined}>
-            Save
-          </button>
-          <span className="meta" role="status">
-            {held === undefined ? "Opening…" : dirty ? "Not saved yet" : "Saved"}
+        <textarea className="note" value={text} onChange={(e) => setText(e.target.value)} aria-label="The note" rows={14} disabled={held === undefined} readOnly={reads} />
+        {reads ? (
+          <p className="meta">You read this group only.</p>
+        ) : (
+          <span className="actions">
+            <button type="submit" disabled={write.busy || !dirty || theirs !== undefined}>
+              Save
+            </button>
+            <span className="meta" role="status">
+              {held === undefined ? "Opening…" : dirty ? "Not saved yet" : "Saved"}
+            </span>
           </span>
-        </span>
+        )}
       </form>
-      <p className="actions">
-        <button type="button" className="link" onClick={() => setTitle(note.body.fields.title)} disabled={write.busy}>
-          Rename the note
-        </button>
-        <button type="button" className="link" onClick={() => void remove()} disabled={write.busy}>
-          Delete the note
-        </button>
-      </p>
+      {!reads && (
+        <p className="actions">
+          <button type="button" className="link" onClick={() => setTitle(note.body.fields.title)} disabled={write.busy}>
+            Rename the note
+          </button>
+          <button type="button" className="link" onClick={() => void remove()} disabled={write.busy}>
+            Delete the note
+          </button>
+        </p>
+      )}
     </>
   );
 }

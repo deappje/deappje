@@ -2,7 +2,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { body, type Fields } from "./core/objects";
-import { addMember, type Browser, fields, newGroup, ofType, syncAll, World } from "./core/testing";
+import { addMember, type Browser, failure, fields, newGroup, ofType, syncAll, World } from "./core/testing";
 import { fixedImage } from "./media/testing";
 import { formatAmount } from "./screens/group/amounts";
 import { focus, indicator, leave, open, PNG } from "./screens/testing";
@@ -417,6 +417,37 @@ describe("sections", () => {
     expect(await b.core.readObject(g, n)).toBeUndefined();
     expect(await ofType(b, g, "NoteUpdate")).toEqual([]);
     done();
+  });
+
+  it("F80 notes, a viewer: the editor shows the note and writes nothing", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Read only");
+    await addMember(a, b, g, "viewer");
+    const n = await a.core.createObject(g, undefined, body("Note", { title: "Plan" }));
+    await a.core.saveNote(g, n, "milk\n");
+    await syncAll(a, b);
+
+    open(b, `/g/${g}/notes/${n}`);
+    const editor = () => screen.getByRole("textbox", { name: "The note" }) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor().value).toBe("milk\n"));
+    expect(editor().readOnly).toBe(true);
+    expect(screen.getByText("You read this group only.")).toBeDefined();
+    expect(section().queryByRole("button")).toBeNull();
+    // The core refuses a viewer's session like every write of theirs, before the outbox:
+    // nothing waits to be sent, and the group goes on syncing.
+    expect(await failure(b.core.saveNote(g, n, "milk\neggs\n"))).toMatchObject({ kind: "forbidden" });
+    expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
+    expect((await b.core.sync()).failed).toEqual([]);
+    expect(await b.core.readNote(g, n)).toBe("milk\n");
+    // What a member writes still reaches the viewer's editor.
+    await a.core.saveNote(g, n, "milk\nbread\n");
+    await a.core.sync();
+    focus();
+    await waitFor(() => expect(editor().value).toBe("milk\nbread\n"));
+    a.dispose();
+    b.dispose();
   });
 
   it("F81 calendar: events by date; a form whose end is before its start is refused before anything is written", async () => {
