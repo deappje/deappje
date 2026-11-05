@@ -772,6 +772,45 @@ impl Inner {
         Ok((session_id, text))
     }
 
+    /// Subgroup trust is parent trust (`02-device.md`): a device that holds
+    /// the parent's key was verified by a person when it joined the
+    /// parent, so its request for a subgroup's keys is answered without a
+    /// tap. Hands the keys to every request of the listing that is for a
+    /// subgroup this device holds, from a device the server lists among
+    /// the parent's key holders under the very key the request carries
+    /// (and, where this device has pinned one for it, the pinned one).
+    /// Answers the requests that are left for a person: every other one,
+    /// and any the server refused this device to answer (a viewer answers
+    /// only its own user's devices).
+    async fn answer_subgroup_requests(&mut self, requests: Vec<crate::keys::KeyRequest>) -> Vec<crate::keys::KeyRequest> {
+        let mut holders: std::collections::BTreeMap<Uuid, Vec<crate::keys::DeviceInfo>> = std::collections::BTreeMap::new();
+        let mut left = Vec::new();
+        let mut handed = Vec::new();
+        for request in requests {
+            let parent = self.parents.get(&request.group_id).copied().filter(|p| request.device.id != self.device_id && self.keyring.holds(request.group_id) && self.keyring.holds(*p));
+            let Some(parent) = parent else {
+                left.push(request);
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = holders.entry(parent) {
+                slot.insert(crate::keys::Devices::list_devices(&self.connect, self.device_id, parent).await.unwrap_or_default());
+            }
+            let trusted = holders[&parent].iter().any(|d| d.id == request.device.id && d.user_id == request.device.user_id && d.public_key == request.device.public_key);
+            let mut kx = KeyExchange { device_id: self.device_id, device_key: &*self.device_key, keyring: &mut self.keyring, pins: &mut self.pins, rng: &mut self.rng };
+            if trusted && kx.approve(&self.connect, &request).await.is_ok() {
+                handed.push(request.group_id);
+            } else {
+                left.push(request);
+            }
+        }
+        handed.sort();
+        handed.dedup();
+        for group_id in handed {
+            self.persist_trust(Some(group_id));
+        }
+        left
+    }
+
     /// A viewer reads only: its write is refused here, before the outbox,
     /// with the answer the server would give at the push. A role the server
     /// has not told (an older server) refuses nothing.
@@ -1016,11 +1055,29 @@ impl Core {
 
     /// Adds a member of the parent group to a subgroup, as `member` or
     /// `viewer`, without an invite (`02-group.md`): the caller is an admin
-    /// or member of the subgroup. The new member's devices ask for the
-    /// subgroup's keys at their next sync, and a holder approves them like
-    /// any other request.
+    /// or member of the subgroup. Subgroup trust is parent trust
+    /// (`02-device.md`): the new member's devices that hold the parent's
+    /// key get the subgroup's keys without a person approving anything.
+    /// At once, published by this device, when the subgroup has one key
+    /// generation and this device minted it (the device that made the
+    /// subgroup, before any rotation); otherwise at the devices' next sync
+    /// they ask, and the next holder to sync or to list its requests
+    /// answers them by itself. The membership is the answer either way: a
+    /// hand-over that fails here is left to that second path.
     pub async fn add_member(&self, group_id: Uuid, user_id: Uuid, role: String) -> Result<Membership, CoreError> {
-        Ok(self.inner.lock().await.connect.add_member(group_id, user_id, &role).await?)
+        let mut inner = self.inner.lock().await;
+        let membership = inner.connect.add_member(group_id, user_id, &role).await?;
+        let inner = &mut *inner;
+        if let Some(parent) = inner.parents.get(&group_id).copied()
+            && let Ok(holders) = crate::keys::Devices::list_devices(&inner.connect, inner.device_id, parent).await
+        {
+            let theirs: Vec<crate::keys::DeviceInfo> = holders.into_iter().filter(|d| d.user_id == user_id).collect();
+            let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
+            if kx.publish_to(&inner.connect, group_id, &theirs).await.is_ok_and(|landed| !landed.is_empty()) {
+                inner.persist_trust(Some(group_id));
+            }
+        }
+        Ok(membership)
     }
 
     /// Deletes a group and its subgroups for everyone, an admin's call:
@@ -1133,11 +1190,16 @@ impl Core {
         Ok(JoinResult { group_id: membership.group_id, request_id: request.id })
     }
 
-    /// The key requests this device may approve.
+    /// The key requests this device may approve: the ones that need a
+    /// person. A subgroup's request from a device that holds the parent's
+    /// key needs none (subgroup trust is parent trust, `02-device.md`): it
+    /// is answered here and now, and is not in the list.
     pub async fn pending_key_requests(&self) -> Result<Vec<PendingRequestView>, CoreError> {
-        let inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().await;
+        let requests = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await?;
+        let requests = inner.answer_subgroup_requests(requests).await;
         let secrets = inner.invite_secrets();
-        let pending = crate::keys::pending_requests_for(inner.device_id, &inner.connect, |invite_id| secrets.iter().find(|(id, _)| *id == invite_id).map(|(_, s)| s.clone())).await?;
+        let pending = crate::keys::pending_requests_of(inner.device_id, requests, |invite_id| secrets.iter().find(|(id, _)| *id == invite_id).map(|(_, s)| s.clone()));
         Ok(pending
             .into_iter()
             .map(|p| PendingRequestView {
@@ -1197,7 +1259,14 @@ impl Core {
         let groups = inner.connect.list_groups().await?;
         inner.remember_roles(&groups);
         let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-        for event in kx.receive(&inner.connect, None).await? {
+        let wraps = crate::keys::Devices::get_wrapped_keys(&inner.connect, inner.device_id, None).await?;
+        // The groups the server holds a key of for this device. A device
+        // that kept the keys of a group its user was taken out of and put
+        // back into holds some locally and none there: it asks again, like
+        // a device that holds none, or it would never get a later
+        // generation.
+        let wrapped: std::collections::BTreeSet<Uuid> = wraps.iter().map(|k| k.group_id).collect();
+        for event in kx.take(wraps) {
             match event {
                 KeyEvent::Received { group_id, .. } => {
                     if !report.keys_received.contains(&group_id) {
@@ -1209,9 +1278,17 @@ impl Core {
             }
         }
         inner.persist_trust(None);
+        // Subgroup trust is parent trust: the requests of devices that
+        // hold a parent's key are answered without a person. Asked for
+        // only by a device that holds a subgroup.
+        if inner.parents.keys().any(|sub| inner.keyring.holds(*sub))
+            && let Ok(requests) = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await
+        {
+            inner.answer_subgroup_requests(requests).await;
+        }
         let listed: Vec<Uuid> = groups.iter().map(|g| g.id).collect();
         for g in groups {
-            if !inner.keyring.holds(g.id) {
+            if !inner.keyring.holds(g.id) || !wrapped.contains(&g.id) {
                 let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
                 if let Err(e) = kx.request_keys(&inner.connect, g.id, None).await {
                     report.failed.push(format!("{}: keys: {e}", g.id));

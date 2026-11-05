@@ -1050,8 +1050,10 @@ impl WasmCore {
     }
 
     /// Adds a member of the parent group to a subgroup, as `member` or
-    /// `viewer`, without an invite. Their devices ask for its keys at their
-    /// next sync.
+    /// `viewer`, without an invite. Their devices that hold the parent's
+    /// key get the subgroup's keys without anyone approving: at once when
+    /// this device made the subgroup, otherwise after their next sync and
+    /// a holder's.
     #[wasm_bindgen(js_name = addMember, unchecked_return_type = "Membership")]
     pub async fn add_member(&self, group_id: String, user_id: String, role: String) -> Result<JsValue, JsValue> {
         Ok(membership_to_js(&self.inner.add_member(id(&group_id, "groupId")?, id(&user_id, "userId")?, role).await.map_err(js_error)?))
@@ -1104,7 +1106,9 @@ impl WasmCore {
         Ok(join_to_js(&self.inner.join(link).await.map_err(js_error)?))
     }
 
-    /// The key requests this device may approve.
+    /// The key requests this device may approve: the ones that need a
+    /// person. A subgroup's request from a device that holds the parent's
+    /// key is answered here and is not in the list.
     #[wasm_bindgen(js_name = pendingKeyRequests, unchecked_return_type = "PendingRequestView[]")]
     pub async fn pending_key_requests(&self) -> Result<JsValue, JsValue> {
         Ok(list(&self.inner.pending_key_requests().await.map_err(js_error)?, pending_to_js))
