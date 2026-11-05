@@ -74,6 +74,7 @@ impl Device {
 
 pub(super) const ANNA: Uuid = Uuid::from_u128(0xA11A);
 pub(super) const BOB: Uuid = Uuid::from_u128(0xB0B);
+pub(super) const CARL: Uuid = Uuid::from_u128(0xCA41);
 /// 2026-11-05 12:00 UTC.
 pub(super) const NOON: i64 = 20_762 * DAY_MS + 12 * HOUR_MS;
 

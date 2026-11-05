@@ -1335,8 +1335,15 @@ impl Core {
 
     /// Encrypts and uploads a file into an object's slot; the reference
     /// goes into the object's value (the shell edits the object with it).
+    /// Refused (`Forbidden`) for a viewer before anything is sent, like
+    /// every write: a new file is the first half of a write to its object,
+    /// which a viewer cannot make, and it would only use up the group's
+    /// upload quota. The storage service itself presigns for any member
+    /// (`02-storage.md`): a viewer may put back a file it holds, which is
+    /// serving, not writing.
     pub async fn upload_file(&self, group_id: Uuid, object_id: Uuid, slot: String, bytes: Vec<u8>) -> Result<FileRef, CoreError> {
         let mut inner = self.inner.lock().await;
+        inner.may_write(group_id)?;
         let content_key = inner.rng.bytes32();
         let nonce = inner.rng.nonce24();
         let mut stored = nonce.to_vec();

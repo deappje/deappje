@@ -4,7 +4,7 @@
 
 use uuid::Uuid;
 
-use super::derived_tests::{BOB, Device, api_code, two_in_a_group};
+use super::derived_tests::{BOB, CARL, Device, NOON, api_code, two_in_a_group};
 use super::*;
 use crate::harness::block_on;
 
@@ -14,6 +14,48 @@ fn post(text: &str) -> ObjectBody {
 
 fn pending(device: &Device, g: Uuid) -> Vec<Uuid> {
     block_on(device.core.list_objects(g)).into_iter().filter(|o| o.pending).map(|o| o.id).collect()
+}
+
+// ---- F36: who may put a file into the bucket ----
+
+#[test]
+fn f36_a_viewers_upload_is_refused_before_anything_is_sent() {
+    let (server, a, b, g) = two_in_a_group();
+    let album = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    let photo = a.create(g, Some(album), ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() }));
+    a.sync();
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    b.sync();
+    let key = blob_key(g, photo, "full");
+
+    // A viewer's upload is refused like every write of theirs, and
+    // nothing reaches the bucket.
+    assert!(matches!(block_on(b.core.upload_file(g, photo, "full".into(), vec![7; 100])), Err(CoreError::Forbidden { .. })));
+    assert!(!server.bucket_has(&key));
+
+    // A member's lands; the viewer reads it.
+    let file = block_on(a.core.upload_file(g, photo, "full".into(), vec![7; 100])).unwrap();
+    assert!(server.bucket_has(&key));
+    a.edit(g, photo, ObjectBody::Photo(Photo { width: 4, height: 3, full: Some(file.clone()), ..Default::default() }));
+    a.sync();
+    b.sync();
+    assert_eq!(block_on(b.core.download_file(g, photo, file)).unwrap(), vec![7; 100]);
+
+    // Promoted, the same upload goes.
+    block_on(a.core.set_member_role(g, BOB, "member".into())).unwrap();
+    b.sync();
+    block_on(b.core.upload_file(g, photo, "file".into(), vec![8; 10])).unwrap();
+    assert!(server.bucket_has(&blob_key(g, photo, "file")));
+
+    // What the storage service refuses, the model refuses the same: a
+    // slot it does not know, a file over the slot's cap, a stranger.
+    assert_eq!(api_code(block_on(a.core.upload_file(g, photo, "thumb".into(), vec![1]))), "invalid_argument");
+    assert_eq!(api_code(block_on(a.core.upload_file(g, photo, "FULL".into(), vec![1]))), "invalid_argument");
+    let over = vec![0; crate::harness::SLOT_MAX_BYTES as usize - 39];
+    assert_eq!(api_code(block_on(a.core.upload_file(g, photo, "full".into(), over))), "invalid_argument", "one byte over the cap once sealed");
+    let c = Device::new(&server, 3, CARL, NOON);
+    assert_eq!(api_code(block_on(c.core.upload_file(g, photo, "full".into(), vec![1]))), "permission_denied");
+    assert_eq!(api_code(block_on(c.core.download_file(g, photo, FileRef { slot: "full".into(), ..Default::default() }))), "permission_denied");
 }
 
 // ---- F44: a write the server refuses for good ----

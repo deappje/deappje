@@ -45,6 +45,9 @@ struct Groups {
     next_group: u64,
 }
 
+/// A slot's size cap, `full` and `file` alike (`config/base/slot.json`).
+pub const SLOT_MAX_BYTES: i64 = 25 * 1024 * 1024;
+
 /// The server. Off the browser also a UniFFI object that is a
 /// [`Transport`], so a Swift or Kotlin test opens a
 /// [`crate::facade::Core`] over it and drives a whole group without a
@@ -576,17 +579,30 @@ impl ModelServer {
         let now = self.relay.now_ms();
         Ok(match method {
             "PresignUpload" => {
+                // `handle_presign_upload_request`, in its order: the key's
+                // shape, the size, the member check (any role: a file is
+                // inert without an object, and a viewer may re-upload one
+                // it holds), the slot and its cap. The quota is not
+                // modelled: no test reaches twenty gibibytes.
                 let r = proto::PresignUploadRequest::decode(body).map_err(decode)?;
                 let group_id = uuid(&r.group_id, "group_id")?;
+                let slot = parse_key(group_id, &r.key)?;
+                if r.size <= 0 {
+                    return Err(err(Code::InvalidArgument, "size: a positive number of bytes"));
+                }
                 self.require_role(group_id, user)?;
-                if !r.key.starts_with(&format!("g/{group_id}/o/")) {
-                    return Err(err(Code::PermissionDenied, "key outside the group's prefix"));
+                if !matches!(slot, "full" | "file") {
+                    return Err(err(Code::InvalidArgument, format!("key: unknown slot {slot:?}")));
+                }
+                if r.size > SLOT_MAX_BYTES {
+                    return Err(err(Code::InvalidArgument, format!("size: over the slot's cap of {SLOT_MAX_BYTES} bytes")));
                 }
                 proto::PresignUploadResponse { key: r.key.clone(), url: format!("{}/bucket/{}?size={}", self.base_url, r.key, r.size), expires_at_ms: now + 900_000 }.encode()
             }
             "PresignDownload" => {
                 let r = proto::PresignDownloadRequest::decode(body).map_err(decode)?;
                 let group_id = uuid(&r.group_id, "group_id")?;
+                parse_key(group_id, &r.key)?;
                 self.require_role(group_id, user)?;
                 proto::PresignDownloadResponse { key: r.key.clone(), url: format!("{}/bucket/{}", self.base_url, r.key), expires_at_ms: now + 900_000 }.encode()
             }
@@ -639,6 +655,29 @@ impl ModelServer {
         let body = serde_json::json!({ "code": name, "message": e.message }).to_string();
         Response { status, headers: vec![Header::new("content-type", "application/json")], body: body.into_bytes() }
     }
+}
+
+/// `parse_key` of `nanoservices/storage/src/handlers.rs`: a key is exactly
+/// `g/<group>/o/<object>/<slot>` under the caller's group, the object id
+/// in canonical form, the slot lowercase letters, digits, `-` and `_`.
+/// Answers the slot.
+fn parse_key(group_id: Uuid, key: &str) -> Result<&str, ApiError> {
+    let bad = |why: &str| err(Code::InvalidArgument, format!("key: {why}"));
+    let parts: Vec<&str> = key.split('/').collect();
+    let [g, group, o, object, slot] = parts[..] else { return Err(bad("expected g/<group_id>/o/<object_id>/<slot>")) };
+    if g != "g" || o != "o" {
+        return Err(bad("expected g/<group_id>/o/<object_id>/<slot>"));
+    }
+    if group != group_id.to_string() {
+        return Err(err(Code::PermissionDenied, "key: outside the group's prefix"));
+    }
+    if Uuid::parse_str(object).map(|id| id.to_string()).ok().as_deref() != Some(object) {
+        return Err(bad("the object id is not a uuid in canonical form"));
+    }
+    if slot.is_empty() || slot.len() > 32 || !slot.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+        return Err(bad("the slot is lowercase letters, digits, - and _"));
+    }
+    Ok(slot)
 }
 
 fn entry_to(e: crate::relay::Entry) -> proto::Entry {
