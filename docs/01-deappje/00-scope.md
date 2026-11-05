@@ -121,6 +121,11 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 | Expense pools settled independently | include | `expense_pool` (43), the parent of `expense` and `settlement`; balances derived per pool; a general pool per group as a singleton | Round 20 (2026-10-29). Same people, separate tabs: no key boundary needed, so an object type, not a subgroup. |
 | Group calendar in the user's own calendar | include | client-side: the phones mirror a group's events and member birthdays into a system calendar per group (EventKit, the Android calendar provider), which the user keeps local or puts in an account calendar that syncs on its own; the web client exports an `.ics` file | Round 20 (2026-10-29). Live in practice: the mirror updates on every sync. |
 | Calendar subscription URL (webcal) | exclude | | Round 20. A feed is plaintext a calendar app fetches from the server, which holds only ciphertext; a device uploading a plaintext feed would put on the server the one thing it never sees. |
+| Venue map on the project's own tiles | include | OpenStreetMap vector tiles as PMTiles cells in the environment's public bucket; a phone keeps the cells of its groups' venues and draws offline, the browser reads them by range; MapLibre draws; one tile lookup and one style in the core (`08-map.md`) | Round 25 (2026-11-05). Every embedded map tells its tile host the area a device looks at, and where a group goes is group data. Nothing new on the server. |
+| Map look chosen by the user | include | a preset plus colours, border width, a switch per border level and labels, kept on the device; the core turns it into the style document | Round 25. Vector tiles are drawn on the device, so the look is data and costs no tiles. |
+| Map look shared by a group | later | an object type of its own (81) | Round 25. Per device first; an open call in `08-map.md`. |
+| Third party's embedded map (MapKit, Google Maps, public tile servers) | exclude | | Round 25. The tile host sees the area viewed, and the look is the provider's. |
+| Address search (geocoding) | exclude | a venue's place is a pin, the device's own position or typed coordinates | Round 25. A geocoder is a server that reads the query; the platforms' own send it to Apple or Google. Search inside the cells a device holds is later. |
 
 ### Platform
 
@@ -137,7 +142,9 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 
 ## Open candidates (not yet asked)
 
-None. Round 1 (2026-10-14) decided ticket payments, presence and group deletion; the invite
+Four, from round 25, each with the default the plan builds on until it is answered
+(`08-map.md`, "Open calls"): how the browser gets map tiles, whether a map look is shared by
+a group, the first coverage, and which bucket holds the tiles. Round 1 (2026-10-14) decided ticket payments, presence and group deletion; the invite
 model was defaulted (code with expiry and max uses). Round 2 (2026-10-15) reversed round 1 on
 notes: a CRDT with merge-on-conflict. Round 3 (2026-10-17) extended that to every type: every
 value is a `yrs` document, conflicted copies are gone, and payload schemas are key schemas over
@@ -218,7 +225,14 @@ pinning a commit of this one. One commit now holds the server, the core, the web
 both apps; the UniFFI bindings are a build target rather than a published artefact; the apps
 are built by a second workflow, `apps.yaml`, on GitHub's own runners (Android on Linux, iOS on
 macOS, both free for a public repository), while the scaffold's `build.yaml` and `verify.sh`
-keep seeing only the server, since every app target is behind the `--//:apps` flag.
+keep seeing only the server, since every app target is behind the `--//:apps` flag. Round 24
+(2026-11-05): the three shells got one screen map and an order to be finished in
+(`07-shells.md`): the core's derivations first and once, each shell beside it, and the rule
+that a shell never derives what the core owes. Round 25 (2026-11-05): the map of Places draws
+the project's own tiles (`08-map.md`): OpenStreetMap vector tiles as PMTiles cells in the
+environment's public bucket, kept on a phone and read by range in the browser, drawn by
+MapLibre from a style the core makes out of the user's look; no third party's map, tiles,
+fonts or geocoder, and nothing new on the server.
 
 ## Status
 

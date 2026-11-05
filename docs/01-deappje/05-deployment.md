@@ -170,6 +170,16 @@ touched: `MODULE.bazel` gains modules outside the `basable:` markers, `build.yam
   requires Sign in with Apple once an app offers a third-party login, and Sign in with Basable
   is one; that is a store question for the submission, not a plan change.
 
+## The map's tiles
+
+Round 25 (`08-map.md`). The map's tiles are files in each environment's public bucket under
+`tiles/`, beside `site/`, which is the platform's and the only prefix it prunes. They are
+not part of a deploy: a person publishes a build with `//tools/tiles`, using the
+environment's `object-storage` key, a few times a year, and moves `tiles/current.json`
+last. The apps and the web client get the address of `tiles/` as a value of the
+environment, like the API's. Removing `objectStorage` from an environment removes its
+tiles with the bucket.
+
 ## Out of the scaffold, "later, via the agent"
 
 Database backups and the public-bucket website move. The apps are in this repository (above)

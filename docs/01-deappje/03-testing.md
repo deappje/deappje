@@ -201,6 +201,29 @@ edit where the strategy allows, delete, and the other device sees each step)
   pending list; `history_ready` calls `historyReady(requestId, throughSeq, complete)` then
   `sync`; an unknown reason is ignored; a malformed payload is ignored and logged.
 
+**The map** (`08-map.md`; F90-F93 are the core's, over a tile bucket the in-memory server
+grows: a manifest and cells a test makes from a few fixture tiles)
+- F90 look to style: `mapStyle(look)` for the default look has a layer per border level;
+  switching a level off hides it; a border width and a colour land in that layer's paint;
+  the same look gives the same document on every platform (a conformance vector).
+- F91 cells: `mapCells(group)` is the cells under the group's venues that have a place, each
+  once; a venue without one adds none.
+- F92 coverage: a cell the manifest lists comes with its size and hash; one it does not is
+  reported not covered.
+- F93 tiles: `mapTile` answers `world`'s tiles below the cell zoom, a cell's tile once the
+  cell is on the device and matches the manifest's hash, and nothing otherwise; a cell
+  whose bytes do not match is refused and said so.
+- F94 fetching (a phone, with a memory downloader): opening Places fetches the missing
+  cells of the group's venues once, showing their size first; with wifi-only on, a metered
+  network holds the fetch; a cell on the device is not fetched again; a new build is.
+- F95 pins and places: venues with a place are pins, and selecting one opens the venue; a
+  venue without one is in the list only; a long press sets a venue's place; "here" takes it
+  from the position seam.
+- F96 the look: a changed colour, border width or border switch gives the map a new style
+  and holds after the app is opened again.
+- F97 nobody else: the style and the shell's map configuration name no host but the tile
+  address (a test lists every URL in both).
+
 **Screens** (where the shell has the screen; rendered against a client over `ModelServer`)
 - F60 sign-in shows the one button and, signed in, the groups list.
 - F61 groups: create shows the new group; join by link shows the group without keys and the
