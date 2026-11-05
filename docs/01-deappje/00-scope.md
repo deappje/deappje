@@ -126,6 +126,7 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 | Map look shared by a group | later | an object type of its own (81) | Round 25. Per device first; an open call in `08-map.md`. |
 | Third party's embedded map (MapKit, Google Maps, public tile servers) | exclude | | Round 25. The tile host sees the area viewed, and the look is the provider's. |
 | Address search (geocoding) | exclude | a venue's place is a pin, the device's own position or typed coordinates | Round 25. A geocoder is a server that reads the query; the platforms' own send it to Apple or Google. Search inside the cells a device holds is later. |
+| Live location on the map | include | a `location` object (81) per member per group that the member's phone writes for a set time (15 minutes, an hour, 8 hours), at most once a minute and only after moving 50 metres, deleted at its end; its pushes are quiet, so nobody is woken; phones share, the browser shows (`08-map.md`, "Live location") | Round 26 (2026-11-06). The log already carries encrypted values to exactly the group's devices; the server learns that somebody shares and for how long, never where. |
 
 ### Platform
 
@@ -142,7 +143,8 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 
 ## Open candidates (not yet asked)
 
-One, from round 25 (`08-map.md`, "Before step 4", P2): how a browser of another project is
+Two. From round 26 (`08-map.md`, "Live location"): whether a phone that stands still writes
+now and then, so that it can be told from one that is gone. From round 25 (`08-map.md`, "Before step 4", P2): how a browser of another project is
 admitted to `basable-maps`' tiles, which is the platform's owner's call. The round's other
 calls were answered on 2026-11-05: the browser reads tiles live, a look is per device, the
 whole planet is covered, and the tiles live in `basable-maps`, a public project of its own.
@@ -235,7 +237,12 @@ the project's own tiles (`08-map.md`): OpenStreetMap vector tiles of the whole p
 PMTiles cells in the public bucket of `basable-maps`, a public project of its own that every
 map-drawing project reads, kept on a phone and read by range in the browser, drawn by
 MapLibre from a style the core makes out of the user's look; no third party's map, tiles,
-fonts or geocoder, and nothing new on the server.
+fonts or geocoder, and nothing new on the server. Round 26 (2026-11-06): the ninth section is
+the Map, the group's recommendations and its members' live positions; a position is an object
+of its own (81) a phone writes for a set time, at most once a minute and only after moving,
+pushed quiet so that it wakes nobody, which is one field on the relay's push. The same day
+settled what the three shells write alike, where their first passes had differed: the upload
+qualities, and an all-day event's end as the midnight after its last day.
 
 ## Status
 

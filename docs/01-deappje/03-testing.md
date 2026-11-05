@@ -225,6 +225,15 @@ grows: a manifest and cells a test makes from a few fixture tiles)
   and holds after the app is opened again.
 - F97 nobody else: the style and the shell's map configuration name no host but the tile
   address (a test lists every URL in both).
+- F98 live location (the core): `shareLocation(group, until)` and a first `locationFix` write
+  the member's `location`, pushed `quiet` (the model server wakes nobody for it); a fix
+  within a minute of the last write, or less than 50 metres from it, writes nothing; one
+  after both does; another member's edit is refused with `forbidden`; `stopSharing`, or a
+  fix after `until`, deletes it; `liveLocations` never answers one past its `until`; a
+  device that syncs an hour past it deletes it; it is in no timeline, unread count or export.
+- F99 live location (a phone, with a memory position seam): sharing for a set time shows
+  the notice with its end and a stop; the fixes reach the core while it runs and stop with
+  it; the other members' positions are pins with their age, and one past its end is gone.
 
 **Screens** (where the shell has the screen; rendered against a client over `ModelServer`)
 - F60 sign-in shows the one button and, signed in, the groups list.
@@ -235,7 +244,7 @@ grows: a manifest and cells a test makes from a few fixture tiles)
 - F63 timeline: posts newest first; compose adds one; edit and delete on own posts only.
 - F64 sync indicator: an outage shows the offline state and clears when the server is back.
 - F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls,
-  Money, Places in that order (`07-shells.md`); each opens its list.
+  Money, Map in that order (`07-shells.md`); each opens its list.
 - F66 timeline, rich: a post with a photo shows the thumbnail; a comment and a reaction show
   under it; another member's post offers no edit or delete.
 - F67 chat: messages oldest first; a reply shows its parent's excerpt; edit and delete on own
@@ -251,7 +260,8 @@ grows: a manifest and cells a test makes from a few fixture tiles)
   changes it and adds none.
 - F83 money: the pools with the general pool first; an expense in each split (`equal`,
   `weights`, `exact`); a settlement; an edit of a settlement is not offered.
-- F84 places: venues by category; adding one shows it; a comment and a reaction under it.
+- F84 map, the list: the group's recommendations (venues) by category; adding one shows it; a
+  comment and a reaction under it.
 - F85 members: the members with roles; an admin changes a role, and removes a member, after
   which the keys are rotated; a member edits only their own profile; leaving removes the
   group from the list.
@@ -281,7 +291,7 @@ it once it shows it and asserts what the call answers, never a number of its own
   that does not, and still does after a restart without the server. A deleted album leaves no
   entry.
 - F71 calendar: a timed event, an all-day event over four days (an all-day event's `starts`
-  and `ends` are midnight UTC of its first and of its last day, both inclusive), a yearly
+  and `ends` are midnight UTC of its first day and of the day after its last), a yearly
   all-day event from 1950 and two member profiles with birthdays (one with a year, one on 29
   February without);
   `calendar(group, firstDay, lastDay, fromMs, toMs)` for November answers the same on A and

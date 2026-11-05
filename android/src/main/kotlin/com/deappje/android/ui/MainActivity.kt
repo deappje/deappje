@@ -5,37 +5,37 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.deappje.android.AppGraph
 import com.deappje.android.DeappjeApplication
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * The one activity. It owns what only the platform does: the Custom Tab the
- * sign-in opens, the deappje://auth return that carries the code, and the
- * foreground: a sync when the app comes forward and every 30 seconds while
+ * sign-in opens, the deappje://auth return that carries the code, an invite
+ * link the phone was asked to open, and the foreground: a sync when the app comes forward and every 30 seconds while
  * it stays there (core/AGENTS.md, "Wake-ups"), with the approvals list
  * re-read each time since no sync lists it.
  */
 class MainActivity : ComponentActivity() {
-    private val model: AppViewModel by viewModels { AppViewModel.factory((application as DeappjeApplication).graph) }
+    private val graph: AppGraph get() = (application as DeappjeApplication).graph
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         returned(intent)
         setContent {
             DeappjeTheme {
-                DeappjeApp(model, onSignIn = { model.signIn(::openInBrowser) })
+                DeappjeApp(graph.model, graph::run, onSignIn = ::signIn)
             }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
-                    model.refresh()
+                    graph.run { refresh() }
                     delay(SYNC_INTERVAL_MS)
                 }
             }
@@ -48,16 +48,23 @@ class MainActivity : ComponentActivity() {
         returned(intent)
     }
 
-    /** The browser's way back: deappje://auth?code=... */
+    /** What the activity was opened with: the browser's way back, deappje://auth?code=..., or an invite link. */
     private fun returned(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "deappje" && data.host == "auth") {
-            data.getQueryParameter("code")?.let(model::finishLogin)
+        when {
+            data.scheme == "deappje" && data.host == "auth" -> data.getQueryParameter("code")?.let { code -> graph.run { finishLogin(code) } }
+            // https://<environment>/join/<code>#<secret> (AndroidManifest.xml): the core reads the link whole.
+            data.scheme == "https" && data.path.orEmpty().startsWith("/join/") -> graph.run { openLink(data.toString()) }
         }
+        // Handled once: a rotation must not join or sign in again.
+        intent.data = null
     }
 
-    private fun openInBrowser(url: Uri) {
-        CustomTabsIntent.Builder().build().launchUrl(this, url)
+    /** The core starts the flow; the browser it continues in is a Custom Tab. */
+    private fun signIn() {
+        lifecycleScope.launch {
+            graph.model.signIn()?.let { url -> CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, Uri.parse(url)) }
+        }
     }
 
     private companion object {

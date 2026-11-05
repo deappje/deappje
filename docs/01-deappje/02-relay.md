@@ -79,7 +79,7 @@ completed late still leaves its requester the whole window to read `complete`.
 
 ## Push
 
-`PushObjectsRequest { group_id, objects: [{ id, value?, base_seq, deleted }] }`. `base_seq` is the seq of the row the device edited
+`PushObjectsRequest { group_id, quiet, objects: [{ id, value?, base_seq, deleted }] }`. `base_seq` is the seq of the row the device edited
 from, 0 for a new object.
 
 Before the transaction: `CheckMembershipRequest`, and the role must be `admin` or `member` (a
@@ -110,7 +110,11 @@ and pushes a live object with the tombstone's seq as its base is un-deleting, wh
 client's decision. A delete whose base is stale conflicts like any edit and is pushed again with
 the current seq.
 
-After commit: `GroupHeadAdvanced { group_id, head_seq, writer_device }` once; `ObjectDeleted
+After commit: `GroupHeadAdvanced { group_id, head_seq, writer_device }` once, unless the push
+was `quiet` (round 26, `08-map.md`, L6: a phone that writes its position every minute marks
+the push quiet, so no member's device is woken for it; the head advances all the same and
+the next pull finds the row; the server cannot tell what a quiet push holds, and a client
+that marks other writes quiet only delays its own group); `ObjectDeleted
 { group_id, object_id }` per tombstone, so `storage` can delete the object's files; the server
 does not know which objects have any.
 

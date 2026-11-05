@@ -3,7 +3,9 @@
 Round 25 (2026-11-05). Places (`06-object-types.md`, type 80; `07-shells.md`, "Group:
 Places") gets a map, and nothing outside the project learns where a group's places are.
 `01-architecture.md` already puts map tiles and geocoding on the client; this file says
-how. Nothing here adds a message, a table or a nanoservice: the server stays as it is.
+how. Since round 26 (2026-11-06) the section is the Map, and it also shows where the
+group's members are for as long as they choose ("Live location"). No message, table or
+nanoservice is added; the one change on the server is a field on the relay's push.
 
 ## Why not a map that is already there
 
@@ -47,7 +49,7 @@ address is one value, the same for preview and live, handed to the core at const
 | `basable-maps` (its own repository, public) | the bucket with `tiles/`; the tool that, given a planet build, cuts `world` and every cell, hashes them, writes the manifest, uploads, and moves `current.json` last (in Rust on the `pmtiles` crate if its writer is up to it, S4, around Protomaps' `pmtiles extract` otherwise), run inside the project, where its bucket key is; the fonts as glyph ranges and the icons as a sprite; the presets; and a crate: the cell arithmetic, the manifest, the tile lookup over a byte-range trait, a look turned into a style. |
 | The core (this repository) | depends on that crate and exports it to the shells: `mapCells(group)` and the cell under a coordinate, a fetched cell checked against the manifest's hash, `mapTile`, `mapStyle`; keeps the look and which cells are on the device. |
 | A shell (this repository) | shows MapLibre with the core's style and answers its tile requests from the core (a protocol handler in the browser, the HTTP client's interceptor on Android, a URL protocol on iOS); fetches the cells the core names with the platform's downloader, on wifi unless the user says otherwise, with their size shown first; the pins, the long press, the device's position, the look editor. The fonts and icons are vendored from `basable-maps` into the web bundle and the apps at build. |
-| deappje's server | nothing. |
+| deappje's server | no tiles and no map traffic; one field, `quiet`, on the relay's push ("Live location", L6). |
 
 A device drops a cell no venue of its groups needs after 30 days unused. A new build is
 taken cell by cell, when the map next wants the cell and the network allows; the old
@@ -79,6 +81,37 @@ The map says "© OpenStreetMap" in a corner on every shell: the tiles are a prod
 of the OpenStreetMap database under the ODbL. The Protomaps design is CC0 and its code
 BSD-3; the project's presets are its own.
 
+## Live location
+
+Round 26 (2026-11-06). The Map shows the group's recommendations and, for as long as each
+chooses, where its members are.
+
+| # | Decision | Rationale |
+|---|---|---|
+| L1 | A position is an object like any other: type 81, `location`, one per member per group (id = UUIDv5(group_id, "location/" + user_id)), holding `geo`, `accuracy_m`, `recorded_at` and `until`. Only its member's devices write it. | The log already carries encrypted values to exactly the group's devices; a position needs nothing more. The server sees that something was written, never a place. |
+| L2 | Sharing is for a set time: the person picks 15 minutes, an hour or 8 hours, and `until` says when it ends. There is no sharing without an end. | A position nobody remembered to stop is how this feature fails everywhere else. |
+| L3 | While sharing, the phone writes at most once a minute, and only when it has moved at least 50 metres from the position it last wrote. A phone that stands still writes nothing. | The user's rule (2026-11-06). A still phone costs no data, no writes and almost no battery. |
+| L4 | That rule is the core's: the shell hands every fix to `locationFix`, and the core decides whether it is written. | One implementation of "a minute and 50 metres" on both phones. |
+| L5 | It ends by a tombstone: the sharer's phone deletes the object at `until` or when its person stops. No device shows a position past its `until`, and a device that syncs and finds one more than an hour past it deletes it, the first to notice, as with old messages. | A phone that died mid-share must not leave its last position in every device's store. |
+| L6 | A position write wakes nobody: its push is marked `quiet`, and the relay advances the head without `GroupHeadAdvanced` (`02-relay.md`, "Push"). A device gets positions when it syncs: on the timer while the app is open, and when the Map is opened. | A write a minute would otherwise be a silent push a minute to every member's phone, which the phones' systems throttle and their batteries pay for. The one change on the server in this file. |
+| L7 | A position is never in the timeline, the unread counts or the export. | It is where someone is now, not something the group made. |
+| L8 | Phones share; the browser shows. | A tab does not run in the background. |
+| L9 | The phone's own positioning: `CLLocationManager` on iOS with background updates while sharing, the platform's `LocationManager` on Android in a foreground service with its notice. Not Google's fused provider. | The fused provider sends what the phone hears (networks, cells) to Google. iOS's positioning is the system's and cannot be chosen. |
+
+The core: `shareLocation(group, until)`, `stopSharing(group)`, `locationFix(lat, lng,
+accuracy, at)`, `sharing()` (in which groups, until when) and `liveLocations(group)`, the
+positions to show now with whose they are, how old and until when. The shell: the
+permission, the fixes (in the background while sharing), the notice on every screen that
+sharing is on and until when, with a way to stop it, and the pins.
+
+What the server learns: that a device writes about once a minute for a while, so that
+somebody shares, and for how long. Not who looks, and never where.
+
+**Open call: a still phone and a dead one look the same.** Both stop writing. The default
+is the rule as given: nothing is written without movement, and the screen says when the
+position was taken. The alternative is one write every 15 minutes while still, so a
+missing one means the phone is gone.
+
 ## Spikes, before any of it is built
 
 | # | Question | How |
@@ -102,9 +135,10 @@ A spike that answers no changes the decision it tests in this file before code f
 ## Order
 
 After the shells' second pass (`07-shells.md`, "Order") and once P1 and P2 hold: the
-spikes that are deappje's (S2, S3, S5, S6; S1 and S4 are `basable-maps`'); then the core
-(the crate behind `mapCells`, `mapTile` and `mapStyle`, with F90 to F93); then each shell
-(F94 to F97).
+spikes that are deappje's (S2, S3, S5, S6; S1 and S4 are `basable-maps`'); then the relay's
+`quiet` and the core (the crate behind `mapCells`, `mapTile` and `mapStyle`, type 81 and
+the location calls, the section's name in `GroupSection`; F90 to F93 and F98); then each
+shell (F94 to F97 and F99).
 
 ## Decided on 2026-11-05
 
@@ -113,6 +147,10 @@ spikes that are deappje's (S2, S3, S5, S6; S1 and S4 are `basable-maps`'); then 
 3. The whole planet is covered.
 4. The tiles, the tool, the fonts and the shared code live in `basable-maps`, a public
    repository of its own, not in each project that draws a map.
+
+And on 2026-11-06 (round 26): the section is the Map, with the recommendations and live
+positions; a position is an object of its own that a phone writes for a set time, at most
+once a minute and only after moving.
 
 ## Later
 

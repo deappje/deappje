@@ -7,28 +7,33 @@ struct GroupsView: View {
     @Bindable var model: AppModel
     @State private var newGroup = false
     @State private var joining = false
+    @State private var showingDevice = false
 
     var body: some View {
         List {
             if model.groups.isEmpty {
                 ContentUnavailableView("No groups yet", systemImage: "person.3", description: Text("Make one, or join through a link someone sent you."))
             }
-            ForEach(model.groups, id: \.id) { group in
+            ForEach(model.groupRows) { group in
                 NavigationLink(value: group.id) {
                     VStack(alignment: .leading) {
-                        Text(model.groupNames[group.id] ?? "Group")
-                        if !group.holdsKeys {
+                        Text(group.name ?? "Group")
+                        if group.waiting {
                             Text("Waiting for a member to approve this device")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(.leading, group.isSubgroup ? 20 : 0)
                 }
             }
         }
         .navigationTitle("Groups")
         .navigationDestination(for: Uuid.self) { groupId in
-            TimelineView(model: model, groupId: groupId)
+            GroupScreen(model: model, groupId: groupId)
+        }
+        .navigationDestination(isPresented: $showingDevice) {
+            ThisDeviceView(model: model)
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -44,7 +49,7 @@ struct GroupsView: View {
                     Button("New group", systemImage: "plus") { newGroup = true }
                     Button("Join by link", systemImage: "link") { joining = true }
                     Divider()
-                    Button("Sign out", role: .destructive) { Task { await model.signOut() } }
+                    Button("This device", systemImage: "iphone") { showingDevice = true }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }
@@ -55,10 +60,10 @@ struct GroupsView: View {
             await model.refreshPending()
         }
         .safeAreaInset(edge: .bottom) {
-            ErrorBanner(message: model.lastError)
+            StatusFooter(model: model)
         }
         .sheet(isPresented: $newGroup) {
-            TextSheet(title: "New group", prompt: "Name", action: "Create") { name in
+            TextSheet(title: "New group", prompt: "Name", action: "Create", prose: true) { name in
                 _ = await model.createGroup(name: name)
             }
         }
@@ -75,6 +80,9 @@ struct TextSheet: View {
     let title: String
     let prompt: String
     let action: String
+    /// Whether the text is prose (a name, a comment) and not a link: prose
+    /// is capitalised and corrected as the keyboard does.
+    var prose = false
     let perform: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -84,8 +92,8 @@ struct TextSheet: View {
         NavigationStack {
             Form {
                 TextField(prompt, text: $text, axis: .vertical)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(prose ? .sentences : .never)
+                    .autocorrectionDisabled(!prose)
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

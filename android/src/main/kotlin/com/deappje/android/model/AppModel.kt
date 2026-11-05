@@ -1,0 +1,471 @@
+package com.deappje.android.model
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import uniffi.deappje_core.Core
+import uniffi.deappje_core.CoreException
+import uniffi.deappje_core.GroupKind
+import uniffi.deappje_core.GroupProfile
+import uniffi.deappje_core.GroupView
+import uniffi.deappje_core.LoginStart
+import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.PendingRequestView
+import uniffi.deappje_core.SyncReport
+import uniffi.deappje_core.Uuid
+
+/** Where the app is (docs/01-deappje/07-shells.md, "Screen map"). */
+sealed interface Screen {
+    data object Groups : Screen
+
+    data object Approvals : Screen
+
+    data object ThisDevice : Screen
+
+    data class Group(val id: Uuid) : Screen
+}
+
+/**
+ * A group as the list shows it: the core's view, its profile's name when
+ * this device can read it, and how deep under its parents it sits.
+ */
+data class GroupRow(val view: GroupView, val name: String?, val depth: Int, val kind: GroupKind = GroupKind.GROUP) {
+    /** Joined, and no member has approved this device yet: nothing to read. */
+    val waiting: Boolean get() = !view.holdsKeys
+}
+
+/** A key request this device may approve, with the name of its group. */
+data class PendingRow(val request: PendingRequestView, val groupName: String?)
+
+/** Something the shell itself will not do, said to the person as it is: a form that does not add up, a file that is no image. */
+internal class Refusal(val reason: String) : Exception(reason)
+
+/** Which of the three the app shows: the wait for the kept session, the sign-in, or the screens. */
+enum class Stage { Restoring, SignIn, SignedIn }
+
+/** Everything the screens draw. */
+data class UiState(
+    val environment: String,
+    val deviceKeyBackend: String,
+    val restoring: Boolean = true,
+    val signedIn: Boolean = false,
+    val email: String? = null,
+    val userId: Uuid? = null,
+    val deviceId: Uuid = "",
+    val fingerprint: String = "",
+    val screen: Screen = Screen.Groups,
+    val groups: List<GroupRow> = emptyList(),
+    val pending: List<PendingRow> = emptyList(),
+    val group: GroupState? = null,
+    /** What a photo is resized to before it is uploaded from this phone, unless a group says otherwise. */
+    val uploadQuality: UploadQuality = UploadQuality.DEFAULT,
+    val busy: Boolean = false,
+    /** The last sync could not reach the server: what the phone holds stays on the screen. */
+    val offline: Boolean = false,
+    /** What the last sync said went wrong, if anything. */
+    val syncError: String? = null,
+    val notice: String? = null,
+) {
+    val stage: Stage
+        get() = when {
+            restoring -> Stage.Restoring
+            !signedIn -> Stage.SignIn
+            else -> Stage.SignedIn
+        }
+}
+
+/**
+ * The screens' state and every call into the core (docs/01-deappje/
+ * 01-architecture.md, "The shells"): the shell renders what the core
+ * answers and does what only the platform can. Plain Kotlin with no Android
+ * in it, so the feature suite drives it on the JVM over the in-memory
+ * server exactly as the Compose screens do on a phone
+ * (docs/01-deappje/03-testing.md, "Screens").
+ *
+ * Every operation is a suspend function that returns once the state shows
+ * its result; the app launches them from the view model's scope. One gate
+ * keeps them in order: a tap and the timer's sync never interleave their
+ * state. The core holds its own lock around each call.
+ *
+ * The sections of a group are extension functions over this class, one
+ * file per section.
+ */
+class AppModel(
+    internal val core: Core,
+    /** The deployment's origin, the prefix of an invite link as it is shared. */
+    internal val origin: String,
+    environment: String,
+    deviceKeyBackend: String,
+    /** The zone a moment is read in for the calendar. */
+    internal val zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    /** The platform's image codec; without one nothing is attached. */
+    internal val images: ImageCodec? = null,
+    /** What the shell itself remembers on this phone. */
+    internal val preferences: Preferences = MemoryPreferences(),
+    /** The time, for what a form starts from and when an invite ends. */
+    internal val now: () -> Long = System::currentTimeMillis,
+    /** A fresh id for what gets one inside an object (a poll's option). */
+    internal val newId: () -> Uuid = { java.util.UUID.randomUUID().toString() },
+    internal val log: (String) -> Unit = {},
+) : WakeUpTarget {
+    internal val mutable = MutableStateFlow(
+        UiState(
+            environment = environment,
+            deviceKeyBackend = deviceKeyBackend,
+            uploadQuality = UploadQuality.named(preferences.get(PREF_UPLOAD_QUALITY)) ?: UploadQuality.DEFAULT,
+        ),
+    )
+    val state: StateFlow<UiState> get() = mutable
+
+    private val gate = Mutex()
+
+    /** Done once [start] has run: a wake-up that starts the process waits for the session before it acts. */
+    private val started = CompletableDeferred<Unit>()
+
+    /** The sign-in the browser is out on, kept until it returns with the code. */
+    private var loginStart: LoginStart? = null
+
+    /** The push token the platform handed over before the device was registered. */
+    private var pushToken: Pair<String, String>? = null
+
+    /** The kept session could not be checked yet (no network at the start): asked again at every refresh. */
+    @Volatile private var awaitingSession = false
+
+    /** An invite link the phone was opened with before anyone was signed in: joined once someone is. */
+    private var openedLink: String? = null
+
+    /** The open note's text as the store has it, as far as the editor knows (Notes.kt). */
+    @Volatile internal var noteKnown: String? = null
+
+    /** What the editor holds of the open note that the store does not have yet; the editor writes it as it is typed. */
+    @Volatile internal var noteDraft: String? = null
+
+    // ---- Signing in ----
+
+    /** What the app does first: the device's own facts, then the kept session if it still signs in. */
+    suspend fun start() = try {
+        quiet {
+            val fingerprint = core.fingerprint()
+            val deviceId = core.deviceId()
+            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId) }
+            restore()
+        }
+    } finally {
+        started.complete(Unit)
+    }
+
+    /**
+     * Asks who the kept session signs in as. The core asks the server, so
+     * a phone that starts without network cannot know: that is not being
+     * signed out. The app keeps waiting, says it is offline, and asks again
+     * at the next refresh.
+     */
+    private suspend fun restore() {
+        val identity = try {
+            core.restoreSession()
+        } catch (e: CoreException.Login) {
+            awaitingSession = true
+            mutable.update { it.copy(offline = true, syncError = describe(e)) }
+            return
+        }
+        awaitingSession = false
+        mutable.update { it.copy(offline = false, syncError = null) }
+        try {
+            if (identity != null) signedIn(identity.email)
+        } finally {
+            mutable.update { it.copy(restoring = false) }
+        }
+    }
+
+    /** Starts the native sign-in; the answer is the URL the app opens in the system browser. */
+    suspend fun signIn(): String? {
+        var url: String? = null
+        act {
+            val start = core.startLogin(RETURN_TO)
+            loginStart = start
+            url = start.browserUrl
+        }
+        return url
+    }
+
+    /** The browser came back to deappje://auth with the code. */
+    suspend fun finishLogin(code: String) = act {
+        val start = loginStart
+        if (start == null) {
+            notice("The sign-in did not start in this app; try again.")
+            return@act
+        }
+        val identity = core.finishLogin(start, code)
+        loginStart = null
+        signedIn(identity.email)
+    }
+
+    /** Ends the session; the device, its key and its store stay. */
+    suspend fun logout() = act {
+        core.logout()
+        signedOut()
+    }
+
+    /** Back to the sign-in: nothing of the session stays on the screen. */
+    private fun signedOut() {
+        noteDraft = null
+        noteKnown = null
+        mutable.update {
+            UiState(
+                environment = it.environment,
+                deviceKeyBackend = it.deviceKeyBackend,
+                restoring = false,
+                deviceId = it.deviceId,
+                fingerprint = it.fingerprint,
+                uploadQuality = it.uploadQuality,
+            )
+        }
+    }
+
+    /**
+     * Whether the session is gone: the server refused a call as
+     * unauthenticated and, asked, no longer knows the token. Then the app
+     * is back at the sign-in and says why, instead of failing every sync.
+     */
+    private suspend fun sessionEnded(): Boolean {
+        val identity = try {
+            core.restoreSession()
+        } catch (e: CoreException.Login) {
+            return false
+        }
+        if (identity != null) return false
+        signedOut()
+        notice("Your session has ended. Sign in again; this device and what it holds stay.")
+        return true
+    }
+
+    private suspend fun signedIn(email: String?) {
+        val userId = core.userId()
+        mutable.update { it.copy(signedIn = true, email = email, userId = userId, restoring = false) }
+        if (reaching { core.registerDevice(PLATFORM) }) {
+            pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
+        }
+        refreshNow()
+        openedLink?.let { link ->
+            openedLink = null
+            joinNow(link)
+        }
+    }
+
+    /** The platform's push token, now or whenever it changes; it goes to the server once the device is registered. */
+    suspend fun pushToken(provider: String, token: String) = quiet {
+        pushToken = provider to token
+        if (mutable.value.signedIn) reaching { core.setPushToken(provider, token) }
+    }
+
+    // ---- Keeping up ----
+
+    /** What the foreground, the timer and a wake-up ask for: one sync, then every list re-read. */
+    suspend fun refresh() {
+        if (awaitingSession) {
+            quiet { if (awaitingSession) restore() }
+            return
+        }
+        if (!mutable.value.signedIn) return
+        quiet { refreshNow() }
+    }
+
+    /** Runs [call]; an unreachable server is the offline state, not an error to show. */
+    internal suspend fun reaching(call: suspend () -> Unit): Boolean = try {
+        call()
+        true
+    } catch (e: CoreException.Api) {
+        if (e.code != UNAVAILABLE) throw e
+        mutable.update { it.copy(offline = true, syncError = describe(e)) }
+        false
+    }
+
+    internal suspend fun refreshNow() {
+        // What is being written in the note editor goes into the store first: it is
+        // saved against the text it was written on, before a sync changes that text.
+        flushNote()
+        var report: SyncReport? = null
+        val reached = try {
+            reaching { report = core.sync() }
+        } catch (e: CoreException.Api) {
+            if (e.code == PERMISSION_DENIED && sessionEnded()) return
+            throw e
+        }
+        if (reached) {
+            val failed = report?.failed.orEmpty()
+            mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
+            reloadLists()
+            reloadMembers()
+        }
+        reloadGroup()
+        report?.let(::tell)
+    }
+
+    /** What a sync found that a person must know. */
+    private fun tell(report: SyncReport) {
+        when {
+            report.pinAlerts.isNotEmpty() ->
+                notice("A known device offers another key: " + report.pinAlerts.joinToString { "${it.deviceId} (${it.offered})" })
+            report.invalid.isNotEmpty() ->
+                notice("A change of yours no longer fits and waits for you: " + report.invalid.joinToString { it.reason })
+            report.editsDropped.isNotEmpty() ->
+                notice("An edit of yours was dropped: what it changed was deleted meanwhile.")
+        }
+    }
+
+    /** The groups and the key requests, as the server has them now. */
+    private suspend fun reloadLists() {
+        val views = core.listGroups()
+        val named = views.map { g ->
+            val profile = if (g.holdsKeys) core.readObject(g.id, core.groupProfileId(g.id))?.body as? ObjectBody.GroupProfile else null
+            Triple(g, profile?.v1?.name?.takeIf { it.isNotBlank() }, profile?.v1?.kind ?: GroupKind.GROUP)
+        }
+        val groups = nested(named)
+        val pending = core.pendingKeyRequests().map { r -> PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name) }
+        val open = mutable.value.screen as? Screen.Group
+        if (open != null && groups.none { it.view.id == open.id }) {
+            // Removed from it, or it was deleted: there is nothing left to show.
+            mutable.update { it.copy(screen = Screen.Groups, group = null) }
+        }
+        mutable.update { it.copy(groups = groups, pending = pending) }
+    }
+
+    /** Every group with its subgroups right under it, in the order the server lists them. */
+    private fun nested(groups: List<Triple<GroupView, String?, GroupKind>>): List<GroupRow> {
+        val ids = groups.map { it.first.id }.toSet()
+        val out = ArrayList<GroupRow>()
+        fun place(parent: Uuid?, depth: Int) {
+            for ((view, name, kind) in groups) {
+                val under = view.parentGroupId?.takeIf { it in ids }
+                if (under == parent) {
+                    out.add(GroupRow(view, name, depth, kind))
+                    place(view.id, depth + 1)
+                }
+            }
+        }
+        place(null, 0)
+        return out
+    }
+
+    // ---- Groups ----
+
+    /** A new group with its profile, or a subgroup of [parent]. */
+    suspend fun createGroup(name: String, parent: Uuid? = null, kind: GroupKind = GroupKind.GROUP) = act {
+        val id = core.createGroup(parent)
+        core.createObject(id, null, ObjectBody.GroupProfile(GroupProfile(name.trim(), "", ByteArray(0), null, kind)))
+        refreshNow()
+    }
+
+    /** Joins through a pasted link; a member of the group approves this device next. */
+    suspend fun join(link: String) = act { joinNow(link) }
+
+    /** An invite link the phone was asked to open: joined now, or right after the sign-in when nobody is signed in yet. */
+    suspend fun openLink(link: String) = act {
+        if (mutable.value.signedIn) {
+            joinNow(link)
+        } else {
+            openedLink = link
+            notice("Sign in to join the group this link invites you to.")
+        }
+    }
+
+    private suspend fun joinNow(link: String) {
+        core.join(link.trim())
+        notice("Joined; waiting for a member to approve this device. Your code: ${mutable.value.fingerprint}")
+        refreshNow()
+    }
+
+    /** Approves a key request: the invite vouched for it, or the person compared the code. */
+    suspend fun approve(requestId: Uuid) = act {
+        core.approveKeyRequest(requestId)
+        refreshNow()
+    }
+
+    /** Goes to [screen]; a group opens on its timeline, read from what the phone holds. */
+    suspend fun open(screen: Screen) = quiet {
+        flushNote()
+        noteDraft = null
+        noteKnown = null
+        val group = (screen as? Screen.Group)?.let { GroupState(id = it.id, uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id)))) }
+        mutable.update { it.copy(screen = screen, group = group) }
+        reloadGroup()
+        if (group != null) reaching { reloadMembers() }
+        reloadGroup()
+    }
+
+    // ---- Wake-ups (core/AGENTS.md, "Wake-ups") ----
+
+    override suspend fun sync() {
+        started.await()
+        refresh()
+    }
+
+    override suspend fun pendingKeyRequests() {
+        started.await()
+        if (!mutable.value.signedIn) return
+        quiet { if (reaching { reloadLists() }) mutable.update { it.copy(offline = false) } }
+    }
+
+    override suspend fun historyReady(requestId: Uuid, throughSeq: Long, complete: Boolean) {
+        started.await()
+        if (!mutable.value.signedIn) return
+        quiet { core.historyReady(requestId, throughSeq, complete) }
+    }
+
+    // ---- Plumbing ----
+
+    fun dismissNotice() = mutable.update { it.copy(notice = null) }
+
+    /** Says something to the person once, as the notice every screen shows. */
+    fun notice(text: String) = mutable.update { it.copy(notice = text) }
+
+    /** One operation a tap asked for: in order, busy while it runs, its failure a notice. */
+    internal suspend fun act(block: suspend () -> Unit) = gate.withLock {
+        mutable.update { it.copy(busy = true) }
+        try {
+            attempt(block)
+        } finally {
+            mutable.update { it.copy(busy = false) }
+        }
+    }
+
+    /** One operation nobody waits on: in order, its failure a notice. */
+    internal suspend fun quiet(block: suspend () -> Unit) = gate.withLock { attempt(block) }
+
+    private suspend fun attempt(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CoreException) {
+            notice(describe(e))
+        } catch (e: Refusal) {
+            notice(e.reason)
+        }
+    }
+
+    companion object {
+        /** What `register_device` is told, and `device.platform` holds. */
+        const val PLATFORM = "android"
+
+        /** The URL the browser returns to (AndroidManifest.xml). */
+        const val RETURN_TO = "deappje://auth"
+
+        private const val UNAVAILABLE = "unavailable"
+        private const val PERMISSION_DENIED = "permission_denied"
+
+        fun describe(e: CoreException): String = when (e) {
+            is CoreException.Api -> "The server said ${e.code}: ${e.detail}"
+            is CoreException.NotSignedIn -> "Sign in first."
+            is CoreException.NoKey -> "This device holds no key of that group yet."
+            is CoreException.Invalid -> e.reason
+            is CoreException.Forbidden -> e.reason
+            is CoreException.Unknown -> "That object is not on this device."
+            is CoreException.Login -> "Sign-in failed: ${e.detail}"
+            is CoreException.Link -> "That is not an invite link."
+            is CoreException.Crypto -> e.detail
+            is CoreException.Pin -> "Device ${e.deviceId} offers another key than before."
+        }
+    }
+}

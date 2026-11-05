@@ -18,6 +18,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.deappje.android.model.Screen
+import com.deappje.android.model.UiState
 
 /**
  * The key requests this device may approve (docs/01-deappje/02-device.md):
@@ -26,12 +28,12 @@ import androidx.compose.ui.unit.dp
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ApprovalsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostState) {
+fun ApprovalsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Approvals") },
-                navigationIcon = { TextButton(onClick = { model.show(Screen.Groups) }) { Text("Back") } },
+                navigationIcon = { TextButton(onClick = { run { open(Screen.Groups) } }) { Text("Back") } },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -41,12 +43,12 @@ fun ApprovalsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostS
             return@Scaffold
         }
         LazyColumn(Modifier.padding(padding)) {
-            items(state.pending, key = { it.requestId }) { request ->
-                val group = state.groups.firstOrNull { it.view.id == request.groupId }
+            items(state.pending, key = { it.request.requestId }) { row ->
+                val request = row.request
                 Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Column(Modifier.padding(16.dp)) {
                         Text("${request.platform} device of ${request.userId}", style = MaterialTheme.typography.titleMedium)
-                        Text("Group: ${group?.name ?: request.groupId}")
+                        Text("Group: ${row.groupName ?: request.groupId}")
                         Text("Code: ${request.fingerprint}", style = MaterialTheme.typography.titleLarge)
                         Text(
                             when (request.inviteVerified) {
@@ -57,7 +59,7 @@ fun ApprovalsScreen(state: UiState, model: AppViewModel, snackbar: SnackbarHostS
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Button(
-                            onClick = { model.approve(request.requestId) },
+                            onClick = { run { approve(request.requestId) } },
                             enabled = request.inviteVerified != false && !state.busy,
                             modifier = Modifier.padding(top = 8.dp),
                         ) { Text("Approve") }

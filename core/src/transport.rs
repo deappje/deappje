@@ -63,10 +63,11 @@ impl Response {
     }
 }
 
-/// Why no response came: the network, not the server.
+/// Why no response came: the network, not the server. Not a flat error:
+/// a shell's transport throws it, and UniFFI cannot lift a flat error
+/// out of a foreign trait (the call would panic instead of failing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Error))]
-#[cfg_attr(not(target_arch = "wasm32"), uniffi(flat_error))]
 pub enum TransportError {
     /// What the platform said.
     Network(String),

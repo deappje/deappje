@@ -1,0 +1,66 @@
+package com.deappje.android.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.deappje.android.model.Screen
+import com.deappje.android.model.UiState
+import com.deappje.android.model.UploadQuality
+import com.deappje.android.model.setUploadQuality
+
+/**
+ * This device: the code a member compares before approving it, where its
+ * key lives, the quality photos are uploaded at from here, and the way
+ * out. The code as a QR for another device to scan is what a pairing QR
+ * says, which is the core's, and is drawn here when the core gives it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThisDeviceScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("This device") },
+                navigationIcon = { TextButton(onClick = { run { open(Screen.Groups) } }) { Text("Back") } },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            SyncIndicator(state)
+            Text("This device's code", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+            SelectionContainer { Text(state.fingerprint, style = MaterialTheme.typography.displaySmall) }
+            Text(
+                "When this device asks for a group's keys without an invite link, a member compares this code with the one on their Approvals screen before approving.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            Text("Signed in as ${state.email ?: state.userId.orEmpty()}")
+            Text("Device key: ${state.deviceKeyBackend}", style = MaterialTheme.typography.bodySmall)
+            SelectionContainer { Text("Device id: ${state.deviceId}", style = MaterialTheme.typography.bodySmall) }
+            Text("Environment: ${state.environment}", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            Choice("Photos go up", UploadQuality.entries.map { it to it.title }, state.uploadQuality) { quality -> run { setUploadQuality(quality) } }
+            Text("This phone's default; a group's settings can say otherwise for that group. A photo is resized here, before it is encrypted.", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            Button(onClick = { run { logout() } }, enabled = !state.busy) { Text("Sign out") }
+            Text("Signing out keeps this device's key and what it holds; signing in again goes on where it was.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

@@ -31,16 +31,16 @@ struct ApprovalsView: View {
                             .font(.subheadline)
                         Text(request.fingerprint)
                             .font(.body.monospaced())
-                        switch request.inviteVerified {
-                        case true?:
+                        switch request.advice {
+                        case .invite:
                             Label("Came through your invite link", systemImage: "checkmark.seal")
                                 .font(.caption)
                                 .foregroundStyle(.green)
-                        case false?:
+                        case .mismatch:
                             Label("The invite tag does not match: do not approve", systemImage: "xmark.octagon")
                                 .font(.caption)
                                 .foregroundStyle(.red)
-                        case nil:
+                        case .compare:
                             Label("Compare the code with the other screen", systemImage: "eye")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -49,7 +49,7 @@ struct ApprovalsView: View {
                             Task { await model.approve(request) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(request.inviteVerified == false)
+                        .disabled(request.advice == .mismatch)
                     }
                     .padding(.vertical, 4)
                 }
@@ -59,7 +59,7 @@ struct ApprovalsView: View {
         .refreshable { await model.refreshPending() }
         .task { await model.refreshPending() }
         .safeAreaInset(edge: .bottom) {
-            ErrorBanner(message: model.lastError)
+            StatusFooter(model: model)
         }
     }
 }
