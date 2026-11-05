@@ -3,7 +3,8 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { body, type Fields } from "./core/objects";
 import { addMember, type Browser, fields, newGroup, ofType, syncAll, World } from "./core/testing";
-import { focus, indicator, leave, open } from "./screens/testing";
+import { fixedImage } from "./media/testing";
+import { focus, indicator, leave, open, PNG } from "./screens/testing";
 
 // Feature suite, "Screens", the sections of a group (F67-F69, F80-F84 of
 // docs/01-deappje/03-testing.md): each rendered by the app's own routes
@@ -117,6 +118,86 @@ describe("sections", () => {
     focus();
     await waitFor(() => expect(texts()).toEqual(["hello, all", "hi back", "fourth", "sure", "from Bob, last"]));
     expect(message("from Bob, last").getByText(/^Bob · /)).toBeDefined();
+    done();
+  });
+
+  it("F68 photos: albums with their covers; a photo added to an album shows in it; setting the cover changes the album's tile", async () => {
+    const { a, b, g, B, done } = await pair("Albums");
+    open(a, `/g/${g}/photos`);
+    await screen.findByText("No albums yet.");
+
+    // A new album: a tile with its title and no cover, since it names none.
+    fireEvent.change(screen.getByRole("textbox", { name: "A new album's title" }), { target: { value: "Summer" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    const tile = await screen.findByRole("link", { name: "Summer" });
+    const album = (await ofType(a, g, "Album"))[0].id;
+    expect(tile.getAttribute("href")).toBe(`/g/${g}/photos/${album}`);
+    expect(tile.querySelector("img")).toBeNull();
+    await settled();
+
+    // The album opens at its own path; a picked image is added to it and shows in it.
+    fireEvent.click(tile);
+    expect(window.location.pathname).toBe(`/g/${g}/photos/${album}`);
+    expect(screen.getByRole("heading", { name: "Summer", level: 3 })).toBeDefined();
+    expect(screen.getByText("No photos in this album yet.")).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Add photos"), { target: { files: [fixedImage(1600, 1200)] } });
+    await waitFor(() => expect(screen.getAllByRole("img", { name: "Photo" })).toHaveLength(1));
+    await settled();
+    const mine = (await ofType(a, g, "Photo"))[0];
+    expect(mine).toMatchObject({ parent_id: album, pending: false });
+    expect(fields<Fields["Photo"]>(mine).full?.slot).toBe("full");
+
+    // Another member's photo in the album arrives with a sync.
+    await b.core.sync();
+    const theirs = await b.core.createObject(g, album, body("Photo", { width: 1, height: 1, caption: "hills", thumbnail: [...PNG] }));
+    await b.core.sync();
+    focus();
+    const hills = await screen.findByRole("img", { name: "hills" });
+    expect(screen.getAllByRole("img")).toHaveLength(2);
+    expect(screen.queryByText("Cover")).toBeNull();
+
+    // A photo at full size, with its caption, its comments and its reactions; from there it becomes the cover.
+    const shown: Blob[] = [];
+    URL.createObjectURL = (blob: Blob) => `blob:test/${shown.push(blob)}`;
+    URL.revokeObjectURL = () => {};
+    fireEvent.click(hills.closest("a")!);
+    expect(window.location.pathname).toBe(`/g/${g}/photos/${album}/${theirs}`);
+    expect(screen.getByText("hills", { selector: "p.text" })).toBeDefined();
+    expect(screen.getByText(/^Bob · /)).toBeDefined();
+    expect(screen.getByRole("group", { name: "React" })).toBeDefined();
+    fireEvent.change(screen.getByRole("textbox", { name: "Write a comment" }), { target: { value: "where is this?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await screen.findByText("where is this?");
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "React with 😮" }));
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Reactions" })).getByRole("listitem").textContent).toBe("😮 Anna"));
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Use as the cover" }));
+    await screen.findByText("This is the album's cover.");
+    await settled();
+    expect(fields<Fields["Album"]>(await a.core.readObject(g, album))).toEqual({ title: "Summer", cover_photo_id: theirs });
+
+    // The album's tile now shows that photo; the album marks it.
+    fireEvent.click(screen.getByRole("link", { name: "Summer" }));
+    expect(window.location.pathname).toBe(`/g/${g}/photos/${album}`);
+    expect(within(screen.getByRole("img", { name: "hills" }).closest("li") as HTMLElement).getByText("Cover")).toBeDefined();
+    fireEvent.click(screen.getByRole("link", { name: "Albums" }));
+    const cover = () => screen.getByRole("link", { name: "Summer" }).querySelector("img")?.getAttribute("src");
+    expect(cover()).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...PNG))}`);
+
+    // Setting another cover changes the tile, on the other device too.
+    fireEvent.click(screen.getByRole("link", { name: "Summer" }));
+    fireEvent.click(screen.getByRole("img", { name: "Photo" }).closest("a")!);
+    expect(window.location.pathname).toBe(`/g/${g}/photos/${album}/${mine.id}`);
+    fireEvent.click(screen.getByRole("button", { name: "Use as the cover" }));
+    await screen.findByText("This is the album's cover.");
+    await settled();
+    fireEvent.click(screen.getByRole("link", { name: "Albums" }));
+    expect(cover()).toBe(`data:application/octet-stream;base64,${btoa(String.fromCharCode(...fields<Fields["Photo"]>(mine).thumbnail))}`);
+    const seen = await seenBy(b, g, "Album");
+    expect(seen.map((o) => fields<Fields["Album"]>(o))).toEqual([{ title: "Summer", cover_photo_id: mine.id }]);
+    expect((await ofType(b, g, "Photo")).map((p) => p.parent_id)).toEqual([album, album]);
+    expect((await ofType(b, g, "Comment")).map((c) => [c.parent_id, c.author === B])).toEqual([[theirs, false]]);
     done();
   });
 });

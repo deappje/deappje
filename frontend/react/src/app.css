@@ -69,6 +69,14 @@ button.emoji[aria-pressed="true"] { background: rgba(56, 189, 248, 0.25); border
 .messages > li { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
 .messages .text { margin: 0 0 0.25rem; white-space: pre-wrap; }
 .reply-to { margin: 0 0 0.25rem; padding-left: 0.6rem; border-left: 2px solid var(--accent); color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+/* Albums and their photos. */
+.tiles { list-style: none; padding: 0; margin: 1rem 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 0.75rem; }
+.tile { display: grid; gap: 0.35rem; color: var(--text); text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
+.tile-cover { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+.tile-empty { display: grid; place-items: center; border: 1px dashed var(--border); box-sizing: border-box; color: var(--muted); font-weight: 400; }
+.section h3 { margin: 0.5rem 0; }
+.section a { color: var(--accent); }
+.section a.tile { color: var(--text); }
 /* A group: the sections beside the one that is open; under the title at a phone's width. */
 .panel:has(.group) { max-width: 64rem; }
 .group { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 0 2rem; }
