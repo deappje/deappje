@@ -457,3 +457,79 @@ fn f74_unread_counts_follow_this_devices_own_markers() {
     assert!(block_on(b.core.unread_counts()).is_empty());
     assert!(b.storage.keys("u/".to_owned()).is_empty());
 }
+
+// ---- F75: message retention ----
+
+#[test]
+fn f75_the_first_device_to_notice_an_old_message_deletes_it_with_its_children() {
+    let (server, a, b, g) = two_in_a_group();
+    let advance = |ms: i64| {
+        a.clock.advance(ms);
+        b.clock.advance(ms);
+    };
+    let message = |text: &str| ObjectBody::Message(Message { text: text.into(), reply_to: None });
+    let held = |d: &Device, id: Uuid| block_on(d.core.read_object(g, id)).is_some();
+
+    // An old message with a photo, a comment and a thread; a post beside it.
+    let old = a.create(g, None, message("old"));
+    let picture = a.create(g, Some(old), photo());
+    block_on(a.core.upload_file(g, picture, "full".into(), vec![1; 32])).unwrap();
+    let post = a.create(g, None, ObjectBody::Post(Post { text: "a post stays".into() }));
+    a.sync();
+    b.sync();
+    let comment = b.create(g, Some(old), ObjectBody::Comment(Comment { text: "ha".into() }));
+    // Seven months on: a reply in the thread, and a newer message.
+    advance(210 * DAY_MS);
+    let reply = b.create(g, Some(old), message("a late reply"));
+    let newer = b.create(g, None, message("newer"));
+    b.sync();
+    a.sync();
+    assert!(a.sync().retention_swept.is_empty() && b.sync().retention_swept.is_empty(), "nothing is twelve months old yet");
+
+    // A day short of twelve months after the old message: still nothing. A
+    // day past it: the first device to sync deletes it, in that sync, with
+    // what hangs under it, the late reply included.
+    advance(154 * DAY_MS);
+    assert!(b.sync().retention_swept.is_empty());
+    advance(2 * DAY_MS);
+    let report = b.sync();
+    assert_eq!(report.retention_swept, vec![RetentionSweep { group_id: g, messages: 2 }], "{report:?}");
+    assert!(report.changed.contains(&g));
+    for id in [old, picture, comment, reply] {
+        assert!(!held(&b, id));
+    }
+    assert!(held(&b, newer) && held(&b, post));
+    assert!(block_on(b.core.list_objects(g)).iter().all(|o| !o.pending), "the tombstones went in the same sync");
+    assert!(!server.bucket_has(&blob_key(g, picture, "full")), "the photo's file went with its tombstone");
+    // The other device finds it done.
+    let report = a.sync();
+    assert!(report.retention_swept.is_empty() && report.changed.contains(&g), "{report:?}");
+    for id in [old, picture, comment, reply] {
+        assert!(!held(&a, id));
+    }
+    assert!(held(&a, newer) && held(&a, post));
+    assert!(b.sync().retention_swept.is_empty(), "once");
+
+    // The setting is the group profile's: 0 is never, and a shorter time
+    // takes what is older than that. A viewer deletes nothing.
+    let profile = a.core.group_profile_id(g);
+    a.edit(g, profile, ObjectBody::GroupProfile(GroupProfile { name: "Us".into(), message_retention_months: Some(0), ..Default::default() }));
+    a.sync();
+    advance(3_000 * DAY_MS);
+    assert!(b.sync().retention_swept.is_empty() && a.sync().retention_swept.is_empty());
+    assert!(held(&a, newer));
+    a.edit(g, profile, ObjectBody::GroupProfile(GroupProfile { name: "Us".into(), message_retention_months: Some(1), ..Default::default() }));
+    let fresh = a.create(g, None, message("just now"));
+    let report = a.sync();
+    assert_eq!(report.retention_swept, vec![RetentionSweep { group_id: g, messages: 1 }], "{report:?}");
+    b.sync();
+    assert!(!held(&a, newer) && !held(&b, newer) && held(&a, fresh) && held(&b, fresh));
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    advance(40 * DAY_MS);
+    let report = b.sync();
+    assert!(report.retention_swept.is_empty() && held(&b, fresh), "a viewer writes nothing: {report:?}");
+    assert!(block_on(b.core.list_objects(g)).iter().all(|o| !o.pending));
+    assert_eq!(a.sync().retention_swept, vec![RetentionSweep { group_id: g, messages: 1 }]);
+    b.sync();
+    assert!(!held(&a, fresh) && !held(&b, fresh) && held(&a, post) && held(&b, post));
+}

@@ -331,6 +331,18 @@ pub struct PinAlert {
     pub offered: String,
 }
 
+/// Messages a sync deleted because they outlived the group's
+/// `message_retention_months`: this device was the first to notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct RetentionSweep {
+    /// The group.
+    pub group_id: Uuid,
+    /// How many messages went, thread replies under them included; their
+    /// photos, comments and reactions went with them.
+    pub messages: u32,
+}
+
 /// What a sync did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -351,6 +363,10 @@ pub struct SyncReport {
     pub history_served: u32,
     /// Edits dropped because their object was deleted meanwhile.
     pub edits_dropped: Vec<DroppedEdit>,
+    /// Messages this sync deleted for their age, per group
+    /// (`group_profile.message_retention_months`); empty when another
+    /// device got there first or nothing was due.
+    pub retention_swept: Vec<RetentionSweep>,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -523,6 +539,51 @@ impl Inner {
     fn views(&self, group_id: Uuid) -> Vec<ObjectView> {
         let Some(group) = self.store.group(group_id) else { return Vec::new() };
         group.rows.keys().filter_map(|id| self.view(group_id, *id)).collect()
+    }
+
+    /// Folds what a group's sync did into the report; whether the group's
+    /// rows changed.
+    fn fold_events(&mut self, group_id: Uuid, events: Vec<SyncEvent>, report: &mut SyncReport) -> bool {
+        let mut changed = false;
+        for e in events {
+            match e {
+                SyncEvent::Applied { .. } | SyncEvent::BecameHolder => changed = true,
+                SyncEvent::Accepted { id, seq } => {
+                    self.own_write(group_id, id, seq);
+                    changed = true;
+                }
+                SyncEvent::EditDropped { id } => {
+                    report.edits_dropped.push(DroppedEdit { group_id, object_id: id });
+                    changed = true;
+                }
+                SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id, object_id: id, reason }),
+                SyncEvent::StartedOver => {
+                    report.started_over.push(group_id);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    /// The retention sweep of one group (the scope ledger's "Auto-delete
+    /// of old messages"): a holder that may write deletes every message
+    /// older than the group profile's `message_retention_months` (12 when
+    /// the profile does not say, 0 for never), with the children it holds.
+    /// Nothing without a profile the device can read: it cannot know the
+    /// setting. Answers how many messages went into the outbox.
+    fn sweep_retention(&mut self, group_id: Uuid) -> Result<u32, CoreError> {
+        if self.store.group(group_id).is_none_or(|g| g.phase != Phase::Holder) || self.may_write(group_id).is_err() {
+            return Ok(0);
+        }
+        let Some(ObjectBody::GroupProfile(profile)) = self.view(group_id, ids::group_profile(group_id)).map(|v| v.body) else { return Ok(0) };
+        let months = profile.retention_months();
+        if months == 0 {
+            return Ok(0);
+        }
+        let cutoff = crate::civil::months_before(self.now(), months);
+        Ok(self.syncer().sweep_messages(group_id, cutoff)?)
     }
 
     /// A viewer reads only: its write is refused here, before the outbox,
@@ -882,35 +943,36 @@ impl Core {
                 continue;
             }
             inner.store.ensure(g.id);
-            let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
-            match syncer.sync_group(&inner.connect, g.id).await {
-                Ok(events) => {
-                    let mut changed = false;
-                    for e in events {
-                        match e {
-                            SyncEvent::Applied { .. } | SyncEvent::BecameHolder => changed = true,
-                            SyncEvent::Accepted { id, seq } => {
-                                inner.own_write(g.id, id, seq);
-                                changed = true;
-                            }
-                            SyncEvent::EditDropped { id } => {
-                                report.edits_dropped.push(DroppedEdit { group_id: g.id, object_id: id });
-                                changed = true;
-                            }
-                            SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id: g.id, object_id: id, reason }),
-                            SyncEvent::StartedOver => {
-                                report.started_over.push(g.id);
-                                changed = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                    inner.settle_seen(g.id);
-                    if changed {
-                        report.changed.push(g.id);
+            // The group's sync, and once more when the retention sweep that
+            // follows it found messages to delete, so they go in this sync.
+            let mut changed = false;
+            for pass in 0..2 {
+                let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
+                match syncer.sync_group(&inner.connect, g.id).await {
+                    Ok(events) => changed |= inner.fold_events(g.id, events, &mut report),
+                    Err(e) => {
+                        report.failed.push(format!("{}: {e}", g.id));
+                        break;
                     }
                 }
-                Err(e) => report.failed.push(format!("{}: {e}", g.id)),
+                if pass > 0 {
+                    break;
+                }
+                match inner.sweep_retention(g.id) {
+                    Ok(0) => break,
+                    Ok(messages) => {
+                        report.retention_swept.push(RetentionSweep { group_id: g.id, messages });
+                        changed = true;
+                    }
+                    Err(e) => {
+                        report.failed.push(format!("{}: retention: {e}", g.id));
+                        break;
+                    }
+                }
+            }
+            inner.settle_seen(g.id);
+            if changed {
+                report.changed.push(g.id);
             }
             let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
             match syncer.serve_history(&inner.connect, g.id).await {

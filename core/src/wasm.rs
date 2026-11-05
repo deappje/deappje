@@ -186,6 +186,15 @@ export interface SyncReport {
     history_served: number;
     /** Edits dropped because their object was deleted meanwhile. */
     edits_dropped: DroppedEdit[];
+    /** Messages this sync deleted for their age (`message_retention_months`), per group. */
+    retention_swept: RetentionSweep[];
+}
+
+/** Messages a sync deleted because they outlived the group's retention: this device was the first to notice. */
+export interface RetentionSweep {
+    group_id: string;
+    /** How many messages went, thread replies under them included. */
+    messages: number;
 }
 
 /** A file in the bucket, inside its object's value. Byte fields cross as number arrays. */
@@ -666,6 +675,7 @@ fn report_to_js(r: &SyncReport) -> JsValue {
     let invalid: Array = r.invalid.iter().map(|w| Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("reason", w.reason.as_str()).done()).collect();
     let pins: Array = r.pin_alerts.iter().map(|p| Obj::new().id("device_id", p.device_id).set("pinned", p.pinned.as_str()).set("offered", p.offered.as_str()).done()).collect();
     let dropped: Array = r.edits_dropped.iter().map(|d| Obj::new().id("group_id", d.group_id).id("object_id", d.object_id).done()).collect();
+    let swept: Array = r.retention_swept.iter().map(|w| Obj::new().id("group_id", w.group_id).set("messages", f64::from(w.messages)).done()).collect();
     Obj::new()
         .ids("changed", &r.changed)
         .ids("keys_received", &r.keys_received)
@@ -675,6 +685,7 @@ fn report_to_js(r: &SyncReport) -> JsValue {
         .strings("failed", &r.failed)
         .set("history_served", f64::from(r.history_served))
         .set("edits_dropped", dropped)
+        .set("retention_swept", swept)
         .done()
 }
 
