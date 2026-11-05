@@ -32,11 +32,12 @@ are spaced by tens per feature area; a breaking change takes the next free numbe
 | 41 | `settlement` | expense_pool | from, to, amount, currency, date | | records a payment made outside the app; money never moves here |
 | 42 | `ticket_share` | expense | holder (member id, or a name for a plus-one), status (`held` / `offered` / `used`) | file | the ticket file for one participant; a transfer is a holder change plus the matching participant change on the expense; the client pins the attachment of every share whose holder is the local user (downloaded at once, never evicted) so the gate needs no network |
 | 43 | `expense_pool` | none | title, archived | | expenses settled independently: a ski trip, the monthly dinners; balances are derived per pool and the client archives a pool whose balances are all zero; the group's general pool is a singleton, id = UUIDv5(group_id, "pool"), created by the first client that needs it, so every expense has a pool (round 20) |
-| 50 | `event` | none | title, starts, ends, all_day, location, geo, yearly | | a birthday for someone not in the app is a yearly all-day event; an all-day event's `starts` and `ends` are midnight UTC of its first and last day, both inclusive (one day: `ends` = `starts`), which is what every shell writes and the core's calendar reads |
+| 50 | `event` | none | title, starts, ends, all_day, location, geo, yearly | | a birthday for someone not in the app is a yearly all-day event; an all-day event's `starts` is midnight UTC of its first day and its `ends` midnight UTC of the day after its last (one day: `ends` = `starts` plus a day), which is what every shell writes, the core's calendar reads, and a calendar file means |
 | 60 | `poll` | none | question, kind (`choice` / `dates`), options (repeated { id, text or slot, pos }), multi, closes_at | | the datepicker is kind `dates` |
 | 61 | `vote` | poll | answers (repeated { option_id, answer }) | | one per user: id = UUIDv5(poll_id, user_id) |
 | 70 | `message` | none, or a message (thread) | text, reply_to | | photos as children; an edit is a new seq, deletion a tombstone |
 | 80 | `venue` | none | name, category (`bar` / `pub` / `club` / `restaurant` / `other`), address, geo, url, notes | | recommendations; comments and reactions are children |
+| 81 | `location` | none | geo, accuracy_m, recorded_at, until | | a member's position while they share it: one per user per group, id = UUIDv5(group_id, "location/" + user_id), written by that user's phone at most once a minute and only after moving 50 metres, deleted at `until` (`08-map.md`, "Live location"); never in the timeline, the unread counts or the export |
 
 Derived on the client, never stored: balances per pool, poll tallies, the calendar (events plus member
 birthdays), unread counts, sort orders, and the timeline. Deleting a parent is the client's
@@ -97,6 +98,7 @@ Three strategies, none on the server (`01-architecture.md`, "Values and conflict
 | event | rebase, validated | start and end edited apart can cross: shown to the user |
 | poll | rebase, elements for options | votes are children, so an option change never fights a vote |
 | venue | rebase | comments and reactions are children |
+| location | per-user singleton | the user's own devices; a later position replaces the earlier whole |
 
 A concurrent create of the same singleton id is a conflict on `base_seq = 0`: the second device
 rebases its fields onto the row that got there first.

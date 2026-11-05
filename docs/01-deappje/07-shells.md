@@ -31,7 +31,7 @@ scrolling bar under the group's title; the browser as a side list.
 | Group: Calendar | events and member birthdays by date; create and edit; on a phone "Mirror into this phone's calendar", in the browser "Export .ics" (F81, F89) | object 50; the calendar derivation |
 | Group: Polls | polls; a choice poll and a dates poll; one's vote; the tally (F82) | objects 60, 61; the tally derivation |
 | Group: Money | pools, the general pool first; a pool's expenses and settlements, its balances, "settle up"; an expense with each split; a ticket with a share and file per person (F83) | objects 43, 40, 41, 42; the balance derivation |
-| Group: Places | venues by category, with comments and reactions (F84); the map on the project's own tiles, its pins, picking a place, the look (`08-map.md`, F94-F97) | object 80; the map calls |
+| Group: Map | the group's recommendations (venues) by category with comments and reactions, as a list (F84) and as pins; who shares their position now, and sharing one's own for a set time; the map on the project's own tiles, picking a place, the look (`08-map.md`, F94-F99) | objects 80, 81; the map and location calls |
 | Members | members with roles; an admin changes a role and removes a member (then rotates the keys); one's own profile; leave (F85) | `listMembers`, `setMemberRole`, `removeMember`, `rotateKeys`, `leaveGroup`, object 2 |
 | Invite | role, expiry, uses; the link, its QR, the share sheet or copy (F86) | `createInvite` |
 | Approvals | pending key requests with fingerprint and whether the invite vouches; approve; on a phone, scan a device's QR (F62, F89) | `pendingKeyRequests`, `approveKeyRequest`, the pairing calls |
@@ -44,25 +44,35 @@ makes the thumbnail (at most 64 KiB, fixed size) and hands both to the core.
 
 ## What every shell writes the same
 
-A value one shell writes is read by the other two, so these are not a shell's to choose
-(set from the web client's first pass, 2026-11-05, and the core's calendar):
+A value one shell writes is read by the other two, so these are not a shell's to choose.
+Set on 2026-11-06 from the three first passes, which had each chosen differently:
 
-- **Upload quality**: small 1280, medium 2048 (the default), large 4096 pixels on the
-  longest edge, re-encoded as JPEG, before the core gets the bytes.
+- **Upload quality**: `standard`, 1600 pixels on the longest edge (the default); `high`,
+  2560; `original`, the file as picked. Standard and high are re-encoded as JPEG, which
+  drops what the camera wrote into the file (where and when it was taken); original keeps
+  the file whole, and the setting says so.
 - **Thumbnail**: 320 pixels on the longest edge, JPEG, the quality lowered and then the
   size until it is within 64 KiB. An avatar is made the same way.
-- **Days**: an all-day event's `starts` and `ends` are midnight UTC of its first and its
-  last day, both inclusive (one day: `ends` equals `starts`); a todo's due date and an
+- **Days**: an all-day event's `starts` is midnight UTC of its first day and its `ends`
+  midnight UTC of the day after its last (one day: `ends` is `starts` plus a day), which
+  is how a calendar file and the phones' own calendars count. A todo's due date and an
   expense's date are that day's midnight UTC. A timed event is its two instants.
 - **The general pool** is written on first use at `generalPoolId` with the title
   "General".
+- **A reply** in the chat has its thread's first message as its parent and names the
+  message it answers in `reply_to`. Deleting a thread's first message deletes its
+  replies, and the screen says so first.
 - **A ticket transfer** changes the share's holder and, when the old holder took part in
   the expense and the new one did not, swaps that participant on the expense.
 - **A poll past `closes_at`** takes no more answers in the screen; the core counts what
   arrives all the same.
 - **A viewer** is offered no write: the forms and the edit and delete actions are not
   shown. The core's refusal is the backstop, not the screen.
+- **One's own**: edit and delete are offered on one's own posts, comments and messages
+  only. An invite is offered to admins only.
+- **An album without a cover** shows a placeholder, not a photo of the shell's choosing.
 - **QR**: an invite's QR is its link; the device page's QR is the core's `pairingCode()`.
+- **The ninth section is called Map** (round 26); its list is headed Recommendations.
 
 ## Order
 
@@ -79,7 +89,8 @@ A value one shell writes is read by the other two, so these are not a shell's to
    activity, birthdays, balances, tallies, unread), the calendar mirror or `.ics`,
    pairing by scan, export.
 4. **The map** (`08-map.md`, after 3, and once `basable-maps` serves the planet): its
-   spikes, the core's map calls, then the map in each shell's Places.
+   spikes, the core's map and location calls, then the map and live positions in each
+   shell's Map section. Until then the section is its list of recommendations.
 
 ## Waits on a person
 
@@ -88,7 +99,7 @@ TestFlight; the Play Console and its upload key; a Firebase project (its values 
 Android push source on) and an APNs key (the server's push secret); Sign in with Apple
 before an App Store submission; an icon.
 
-The map of Places is a decision, not a missing screen: every embedded map fetches tiles,
+The map itself is a decision, not a missing screen: every embedded map fetches tiles,
 and whoever serves them sees the area a device looks at, Apple's MapKit and Google's SDK
 included. No shell embeds a third party's map. The list ships first; the map comes with
 tiles the project serves itself, designed in `08-map.md` and built as step 4 above.
