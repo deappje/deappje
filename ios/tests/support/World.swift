@@ -102,6 +102,15 @@ public final class World: @unchecked Sendable {
         return Phone(core: core, userId: userId, storage: storage, secrets: secrets, deviceKey: deviceKey, clock: clock)
     }
 
+    /// A phone started again over what it kept, as it is before anything
+    /// reaches the server: the same storage, secrets and key, nobody
+    /// restored yet. What the core answers from its own store, it answers
+    /// here.
+    public func restarted(_ kept: Phone, via transport: Transport? = nil) -> Phone {
+        let n = nextPhone()
+        return Phone(core: core(storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, seed: 1000 + n, via: transport), userId: kept.userId, storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, clock: clock)
+    }
+
     /// A phone signed in as nobody: no token.
     public func anonymous() -> Phone {
         let n = nextPhone()

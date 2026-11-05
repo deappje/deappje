@@ -106,7 +106,7 @@ public struct GroupScreen: View {
     @ViewBuilder private var section: some View {
         switch screen.section {
         case .timeline:
-            TimelineView(timeline: screen.timeline)
+            TimelineView(screen: screen)
         case .chat:
             ChatView(chat: screen.chat)
         case .photos:

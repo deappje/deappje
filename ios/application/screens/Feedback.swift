@@ -7,11 +7,18 @@ enum ReactionChoices {
     static let all = ["👍", "❤️", "😂", "😮", "😢", "🎉"]
 }
 
-/// What hangs under a post, a photo or a venue: each member's reaction,
-/// then the comments oldest first, and the ways to add one's own.
+/// What hangs under a post, a photo or a venue: the reactions, then the
+/// comments oldest first, and the ways to add one's own. Under a post the
+/// reactions are the core's counts per emoji (the timeline entry's);
+/// elsewhere each member's reaction is shown as it is.
 struct FeedbackView: View {
     let model: SectionModel
     let target: Uuid
+    /// The reactions counted per emoji, where the core counted them.
+    var counts: [ReactionCount]?
+    /// The comments to show, where the core named them; the target's own
+    /// otherwise.
+    var listed: [ObjectView]?
     @State private var commenting = false
     @State private var editing: ObjectView?
 
@@ -22,7 +29,7 @@ struct FeedbackView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             reactions
-            ForEach(model.comments(of: target), id: \.id) { comment in
+            ForEach(listed ?? model.comments(of: target), id: \.id) { comment in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(model.authorName(comment))
                         .font(.caption.weight(.semibold))
@@ -61,13 +68,24 @@ struct FeedbackView: View {
     private var reactions: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(model.reactions(of: target), id: \.id) { reaction in
-                    Text("\(reaction.body.reaction?.emoji ?? "") \(model.authorName(reaction))")
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(reaction.author == model.userId ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12), in: Capsule())
-                        .accessibilityLabel("\(model.authorName(reaction)) reacted \(reaction.body.reaction?.emoji ?? "")")
+                if let counts {
+                    ForEach(counts, id: \.emoji) { reaction in
+                        Text("\(reaction.emoji) \(reaction.count)")
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(reaction.mine ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12), in: Capsule())
+                            .accessibilityLabel("\(reaction.count) reacted \(reaction.emoji)\(reaction.mine ? ", you among them" : "")")
+                    }
+                } else {
+                    ForEach(model.reactions(of: target), id: \.id) { reaction in
+                        Text("\(reaction.body.reaction?.emoji ?? "") \(model.authorName(reaction))")
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(reaction.author == model.userId ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12), in: Capsule())
+                            .accessibilityLabel("\(model.authorName(reaction)) reacted \(reaction.body.reaction?.emoji ?? "")")
+                    }
                 }
                 if model.context.canWrite {
                     Menu {
@@ -127,6 +145,9 @@ struct ThumbnailView: View {
 struct PhotoStrip: View {
     let model: SectionModel
     let photos: [ObjectView]
+    /// Whether a tap opens the photo: not for a subgroup's, which this
+    /// group's model does not hold.
+    var opens = true
     @State private var showing: ObjectView?
 
     var body: some View {
@@ -142,7 +163,8 @@ struct PhotoStrip: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityHint("Opens the photo")
+                        .disabled(!opens)
+                        .accessibilityHint(opens ? "Opens the photo" : "")
                     }
                 }
             }

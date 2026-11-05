@@ -1,41 +1,56 @@
 import DeappjeCore
 import SwiftUI
 
-/// A group's posts, newest first, each with its photos, reactions and
-/// comments, and a composer; own posts can be edited and deleted.
+/// A group's timeline as the core projects it: posts with their photos,
+/// reactions and comments, and between them what else happened, one line
+/// each, leading to what it is about; a composer; edit and delete on one's
+/// own posts.
 struct TimelineView: View {
-    @Bindable var timeline: TimelineModel
+    let screen: GroupScreenModel
     @State private var draft = ""
     @State private var attachments: [PreparedImage] = []
     @State private var editing: ObjectView?
 
+    private var timeline: TimelineModel {
+        screen.timeline
+    }
+
     var body: some View {
         List {
-            if timeline.posts.isEmpty {
-                Text("No posts yet")
+            if timeline.entries.isEmpty {
+                Text(timeline.kinds.isEmpty ? "Nothing here yet" : "No posts yet")
                     .foregroundStyle(.secondary)
             }
-            ForEach(timeline.posts, id: \.id) { post in
-                VStack(alignment: .leading, spacing: 6) {
-                    if !TimelineModel.text(of: post).isEmpty {
-                        Text(TimelineModel.text(of: post))
-                    }
-                    PhotoStrip(model: timeline, photos: timeline.photos(of: post.id))
-                    ObjectByline(object: post, author: timeline.authorName(post))
-                    FeedbackView(model: timeline, target: post.id)
+            ForEach(timeline.entries, id: \.self) { entry in
+                if entry.kind == .post {
+                    PostRow(timeline: timeline, entry: entry, edit: { editing = $0 })
+                } else {
+                    ActivityRow(screen: screen, entry: entry)
                 }
-                .swipeActions {
-                    if timeline.canChange(post) {
-                        Button("Delete", systemImage: "trash", role: .destructive) {
-                            Task { try? await timeline.delete(post.id) }
-                        }
-                        Button("Edit", systemImage: "pencil") { editing = post }
-                    }
+            }
+            if timeline.hasMore {
+                Button("Show earlier") {
+                    Task { await timeline.loadMore() }
                 }
+                .frame(maxWidth: .infinity)
             }
         }
         .listStyle(.plain)
         .refreshable { await timeline.settle() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Show", selection: Binding(get: { timeline.kinds == [.post] }, set: { postsOnly in
+                        Task { await timeline.show(postsOnly ? [.post] : []) }
+                    })) {
+                        Text("Everything").tag(false)
+                        Text("Posts only").tag(true)
+                    }
+                } label: {
+                    Label("Show", systemImage: "line.3.horizontal.decrease.circle")
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if timeline.context.canWrite {
                 ComposeBar(prompt: "Write a post", draft: $draft, attachments: $attachments) { files in
@@ -54,6 +69,164 @@ struct TimelineView: View {
         .sheet(item: $editing) { post in
             EditTextSheet(title: "Edit post", prompt: "Post", text: TimelineModel.text(of: post)) { text in
                 try? await timeline.edit(post.id, text: text)
+            }
+        }
+    }
+}
+
+/// A post on the timeline: its text, its photos, who and when, then the
+/// reactions as the core counted them and the comments. A subgroup's post
+/// is shown as it is and leads to the subgroup.
+private struct PostRow: View {
+    let timeline: TimelineModel
+    let entry: TimelineEntry
+    let edit: (ObjectView) -> Void
+
+    var body: some View {
+        if let post = timeline.object(of: entry) {
+            VStack(alignment: .leading, spacing: 6) {
+                if let subgroup = timeline.subgroupName(of: entry) {
+                    NavigationLink(value: entry.groupId) {
+                        Label("In \(subgroup)", systemImage: "rectangle.stack")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                if !TimelineModel.text(of: post).isEmpty {
+                    Text(TimelineModel.text(of: post))
+                }
+                PhotoStrip(model: timeline, photos: timeline.photos(of: entry), opens: !timeline.isElsewhere(entry))
+                ObjectByline(object: post, author: timeline.isElsewhere(entry) ? timeline.line(byline: entry) : timeline.authorName(post))
+                if timeline.isElsewhere(entry) {
+                    ReadOnlyFeedback(timeline: timeline, entry: entry)
+                } else {
+                    FeedbackView(model: timeline, target: post.id, counts: entry.reactions, listed: timeline.comments(of: entry))
+                }
+            }
+            .swipeActions {
+                if !timeline.isElsewhere(entry), timeline.canChange(post) {
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        Task { try? await timeline.delete(post.id) }
+                    }
+                    Button("Edit", systemImage: "pencil") { edit(post) }
+                }
+            }
+        }
+    }
+}
+
+/// What hangs under a subgroup's post, to read: writing there is the
+/// subgroup's screen.
+private struct ReadOnlyFeedback: View {
+    let timeline: TimelineModel
+    let entry: TimelineEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !entry.reactions.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(entry.reactions, id: \.emoji) { reaction in
+                        Text("\(reaction.emoji) \(reaction.count)")
+                            .font(.caption)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(reaction.mine ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12), in: Capsule())
+                    }
+                }
+            }
+            ForEach(timeline.comments(of: entry), id: \.id) { comment in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(timeline.name(of: comment.author))
+                        .font(.caption.weight(.semibold))
+                    Text(comment.body.comment?.text ?? "")
+                        .font(.callout)
+                }
+            }
+        }
+    }
+}
+
+/// Something that happened, in one line, leading to what it is about.
+private struct ActivityRow: View {
+    let screen: GroupScreenModel
+    let entry: TimelineEntry
+
+    private var timeline: TimelineModel {
+        screen.timeline
+    }
+
+    private var label: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: TimelineModel.systemImage(for: entry.kind))
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(timeline.line(for: entry))
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                HStack(spacing: 6) {
+                    if let subgroup = timeline.subgroupName(of: entry) {
+                        Text("In \(subgroup)")
+                    }
+                    Text(Date(timeIntervalSince1970: Double(entry.atMs) / 1000), style: .relative)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        switch timeline.target(of: entry) {
+        case .none:
+            label
+        case let .section(section):
+            Button {
+                Task { await screen.open(section) }
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens \(section.title)")
+        case let .album(id):
+            NavigationLink {
+                AlbumView(photos: screen.photos, albumId: id)
+                    .task { await screen.photos.load() }
+            } label: {
+                label
+            }
+        case let .photo(id):
+            NavigationLink {
+                PhotoPage(model: screen.photos, photoId: id)
+                    .task { await screen.photos.load() }
+            } label: {
+                label
+            }
+        case let .note(id):
+            NavigationLink {
+                NoteEditorView(notes: screen.notes, noteId: id)
+                    .task { await screen.notes.load() }
+            } label: {
+                label
+            }
+        case let .pool(id):
+            NavigationLink {
+                PoolView(money: screen.money, poolId: id)
+                    .task { await screen.money.load() }
+            } label: {
+                label
+            }
+        case let .venue(id):
+            NavigationLink {
+                VenueView(places: screen.places, venueId: id)
+                    .task { await screen.places.load() }
+            } label: {
+                label
+            }
+        case let .group(id):
+            NavigationLink(value: id) {
+                label
             }
         }
     }

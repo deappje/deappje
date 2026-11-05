@@ -175,6 +175,7 @@ ios_test(
 ios_test(
     name = "feature_screens_test",
     srcs = [
+        "features/DerivedFeatureTests.swift",
         "features/MediaFeatureTests.swift",
         "features/MoreSectionsFeatureTests.swift",
         "features/PeopleFeatureTests.swift",
