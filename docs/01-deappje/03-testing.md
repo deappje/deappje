@@ -82,7 +82,11 @@ shown, not pushed), notes
 (two devices typing offline produce two `note_update` children that combine to the same text in
 either order), the derivations (each a pure function with vectors of its own: the timeline's
 folding, the calendar's yearly expansion, shares to the minor unit, settle up, tallies, unread
-markers, the export archive, the pairing code; and F70-F79 below through the whole facade), the cascade (deleting a parent batches the children the device holds; a child of
+markers, the export archive, the pairing code; and F70-F79 below through the whole facade), the
+outbox's ends (a write the relay refuses for good is refused alone and named, a viewer's whole
+outbox with it, a derived delete without a word; a delete made offline survives a start-over;
+and F18, F19, F36-F39, F44, F51-F55 below through the whole facade,
+`core/src/facade/followup_tests.rs`), the cascade (deleting a parent batches the children the device holds; a child of
 a tombstoned parent that arrives later is dead and gets tombstoned), the
 invite tag, and a simulated multi-device sync harness that drives random
 push/pull/ack/offline interleavings, with eviction and a simulated holder serving history,
@@ -122,6 +126,33 @@ device to see something syncs it first.
 - F04 logout: after `logout`, `restoreSession` yields none and a write fails `not_signed_in`.
 - F05 outage: with `setOutage(true)` a `sync` fails with kind `api` / code `unavailable`, the
   store is unchanged, the outbox keeps the write; `setOutage(false)` and the next sync lands it.
+- F18 parts of the server down: `setOutage` stops the relay and the device service, which is
+  what stops a sync; `setOutageOf(part, true)` takes one of `group`, `relay`, `device`,
+  `storage`, `bucket`, `kratos` down by itself and `setOffline(true)` leaves no request
+  answered at all. With `storage` or `bucket` down `uploadFile` and `downloadFile` fail
+  `unavailable` and nothing reaches the bucket (a file that is there is never told
+  `not_found`; one that never was is); with `group` down `listGroups`, `listMembers` and
+  `sync` fail `unavailable` and what the device holds is still read; with `relay` down a
+  sync answers with the group in `failed`; with `kratos` down `restoreSession` fails and the
+  session is not ended; offline every one of them fails and the outbox keeps its write. Each
+  comes back, and the next sync lands the write.
+- F19 as last heard: `knownGroups()` and `knownMembers(group)` answer what `listGroups` and
+  `listMembers` answer, with `fresh` true. With the server unreachable (offline, or `group`
+  down) they answer the same groups (role, parent, `holds_keys`, `phase`) and members with
+  `fresh` false, also after a restart, while `listGroups` and `listMembers` fail as before;
+  a viewer's write is refused `forbidden` with or without a network. A role changed while
+  the device could not hear is as last heard until the next fresh answer. `knownMembers` of
+  a group whose members the device never listed fails `unavailable`. A refusal is an answer:
+  removed from the group, `knownMembers` fails `permission_denied` and `knownGroups` lacks
+  it, from memory too; leaving or forgetting a group forgets what was heard of it.
+- F52 offline start: `knownSession()` answers the identity with `fresh` true. A client
+  reopened without a network has no `userId` and `restoreSession` fails; `knownSession()`
+  answers the same identity with `fresh` false, `userId` is known, `knownGroups` lists the
+  groups, a write goes into the outbox and `sync` fails `unavailable`; back online the same
+  call is fresh and the write lands. With `kratos` down the same. A server that answers "not
+  signed in" (`modelServer.signOut(token)`) yields none, forgets the token and the identity,
+  and nobody is remembered after, offline either. A session the server never answered for
+  (another token) is nobody offline; `logout` forgets.
 
 **Groups and membership**
 - F06 create: `createGroup` makes the group, its profile singleton (`groupProfileId`), the
@@ -139,6 +170,25 @@ device to see something syncs it first.
 - F11 members: `listMembers` carries every member with role and joined time, in a stable order.
 - F12 profile: two admins edit different fields of the group profile offline; both edits
   survive the sync (field-level rebase); the same field goes to the later push.
+- F51 subgroup trust is parent trust: A makes a subgroup and `addMember`s B; B's device,
+  which holds the parent's key, holds the subgroup's at its next sync with no request and no
+  approval (`pendingKeyRequests` on A stays empty). B's second device, approved into the
+  parent later, asks for the subgroup's keys at its sync, and the next holder's `sync`
+  answers it without a tap. C, added by B (whose device did not mint the subgroup's key),
+  asks, and A's `pendingKeyRequests` answers the request there and lists nothing. A device
+  that holds no key of the parent waits for a person in both groups; once approved into the
+  parent the subgroup follows by itself. A request carrying another key than the one pinned
+  for its device is never answered. A viewer of the subgroup answers nobody else's device.
+  After a rotation in the subgroup `addMember` publishes nothing (no device is left with
+  one generation of two): the device asks, a holder answers with every generation, and it
+  reads what was written under each.
+- F53 rotation after a member is gone: C `leaveGroup`s; no screen rotates. The next holder to
+  `sync` reports the group in `keys_rotated`, once; what it writes after is under the next
+  key generation; the other holder's sync has `keys_received` for the group and rotates
+  nothing. After the next departure whoever syncs first rotates and the other does not. An
+  admin's `removeMember` followed by `rotateKeys` is one rotation; `removeDevice` of one's
+  own device brings none; a joiner brings none; the device knows across a restart who was
+  there under the latest key.
 
 **A second device, history and the window**
 - F13 own device: A2 signs in as A's user, registers, syncs; A's `pendingKeyRequests` shows it
@@ -189,6 +239,51 @@ edit where the strategy allows, delete, and the other device sees each step)
 - F35 unknown field: an object written with a newer schema version is shown and not rewritten.
   The core's conformance vectors cover this; a shell skips it until the in-memory server can
   hand out a newer version.
+- F36 files: a viewer's `uploadFile` is refused `forbidden` and nothing reaches the bucket; a
+  member's lands and the viewer downloads it; promoted, the same upload goes. A slot that is
+  not `full` or `file`, a file over the slot's 25 MiB and a stranger's upload or download
+  are refused as the storage service refuses them (`invalid_argument`,
+  `permission_denied`). The reference `uploadFile` answers has an empty `name` and
+  `media_type`; set by the shell before it goes into the object, the other device reads
+  both; a name that is a path and a media type that is not printable ASCII are `invalid`.
+- F37 expired file: `advance` 28 days and `expireFiles()`; `downloadFile` fails `not_found`.
+  B `requestFile(group, object)` answers true, and again true without a second request on
+  the server. A's `sync` names the object and its file in `files_wanted` and serves no
+  history; `supplyFile` with other bytes fails `crypto`, with the file's bytes answers true
+  and the bucket has the file again; a second `supplyFile` answers false and sends nothing.
+  B's next `sync` has the object in `files_answered` with `restored` true, once, and the same
+  reference downloads. A viewer supplies too; the request survives the requester's restart.
+  An object that names no file is `invalid`, one not held or never pushed `unknown`. With
+  nobody answering, `advance` past the window and `sweep()`: the requester's sync answers
+  `restored` false. In a group no other device holds `requestFile` answers false.
+- F38 note session: B `openNote` (the text, a `session_id`); A saves another line and both
+  sync, so B holds A's update under its open editor. `saveNoteSession(session, text)` with
+  B's typed text keeps both changes: `saved` true, `merged` true, `text` what the editor
+  shows now (`saveNote` with the same text would have deleted A's line). Continuing from
+  the answered session adds only what was typed since; a save with nothing new has `saved`
+  false. A second save from the session a first save was made from (the person typed on
+  while it ran) writes nothing twice. Two sessions open offline merge like F26. A closed or
+  unknown session is `invalid`, a viewer's save `forbidden`, a note that is gone `unknown`.
+- F39 one section's objects: `listObjectsOf(group, ["Post"])` is the posts,
+  `(["Post", "Album"])` both, `(["Photo"], album)` the album's photos, `([], post)`
+  everything under the post, `([])` what `listObjects` answers; the same views, the same on
+  both devices. A pending write is listed with `pending`; a deleted object and what went
+  with it are not. A name that is no type is `invalid`.
+- F54 the general pool: `ensureGeneralPool(group)` on two devices before either synced; after
+  both sync there is one pool at `generalPoolId` titled "General" and nothing pending.
+  Called again it writes nothing; a pool renamed meanwhile keeps its name. A viewer is
+  answered the id of a pool that exists and refused `forbidden` where there is none.
+- F55 a file attached offline: without a network `uploadFile` fails `unavailable`;
+  `attachFile` answers a reference, the object edited with it shows `pending`, and
+  `downloadFile` answers the bytes from the device, also after a restart. Back online one
+  `sync` has `files_uploaded` 1, the bucket has the file, the photo is pushed and the other
+  device downloads it. With `bucket` down the file waits: the sync lists the file in
+  `failed`, the photo that names it and a comment under it stay pending and off the server,
+  a post written beside them lands; with the bucket back the next sync sends all three. A
+  sync between `attachFile` and the edit that names the file neither uploads nor drops it.
+  A file over the slot's cap refuses the write that names it (`writes_refused`). An object
+  deleted before its file went takes the file along; `uploadFile` to the same slot replaces
+  what waited; a viewer's `attachFile` is `forbidden`.
 
 **Conflicts**
 - F40 different fields: two devices edit different fields of one object offline; both kept.
@@ -197,6 +292,15 @@ edit where the strategy allows, delete, and the other device sees each step)
   (`SyncReport.edits_dropped` names the object).
 - F43 invalid rebase: a rebase result that fails validation is parked and reported
   (`invalid` in the `SyncReport`), never pushed; fixing the object clears it.
+- F44 refused for good: B, a member, writes offline a new post, an edit of a list and a
+  delete of its own post (with the comment under it); A makes B a viewer. B's `sync` does
+  not fail: `writes_refused` names each object with its `write` (`create`, `edit`,
+  `delete`), the server's `reason` and, for the create and the edit, the `body` that did not
+  go; nothing is pending; the new post is gone, the list has the server's title, the
+  deleted post and its comment are back; what B holds is what the server has. The next sync
+  refuses nothing, A's later post arrives, and a new write is refused `forbidden` before the
+  outbox. An outage is no refusal: the write stays and the next sync lands it. A restart
+  between the write and the refusal changes nothing.
 
 **Wake-ups (the shell's dispatcher, a unit test; the phones only, the browser gets no push)**
 - F50 reasons `head`, `keys`, `rotate`, `history` call `sync`; `key_request` refreshes the
@@ -346,7 +450,7 @@ it once it shows it and asserts what the call answers, never a number of its own
   storage, is gone from `listDevices`, and after `logout` has no session.
 - F79 deleting: `addMember` on a top-level group and for a user outside the parent fails
   `failed_precondition`, as `admin` `invalid_argument`, by a non-member `permission_denied`;
-  a member of the parent added to a subgroup syncs, is approved and holds it. `deleteGroup`
+  a member of the parent added to a subgroup syncs and holds it, nobody approving (F51). `deleteGroup`
   by a member is refused; by the admin it empties `listGroups`, this device's storage, the
   server's log and keys of the group and its subgroup, and the bucket. B's next sync reports
   both in `groups_gone` with `deleted` true, once, and B still holds and can export them (a
