@@ -1,6 +1,7 @@
 package com.deappje.android.model
 
 import kotlinx.coroutines.flow.update
+import uniffi.deappje_core.MemberProfile
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.ObjectView
 import uniffi.deappje_core.Uuid
@@ -22,6 +23,9 @@ enum class Section(val title: String) {
     Places("Places"),
 }
 
+/** What of a group is on the screen: its sections, or one of the pages beside them. */
+enum class GroupPage { Sections, Members, Invite, Settings }
+
 /** The open group as its screen shows it, read from what the phone holds. */
 data class GroupState(
     val id: Uuid,
@@ -29,6 +33,7 @@ data class GroupState(
     val name: String? = null,
     /** The caller's role: `admin`, `member` or `viewer`. */
     val role: String = "",
+    val page: GroupPage = GroupPage.Sections,
     val section: Section = Section.Timeline,
     val timeline: List<PostRow> = emptyList(),
     val chat: List<MessageRow> = emptyList(),
@@ -39,8 +44,12 @@ data class GroupState(
     val polls: List<PollRow> = emptyList(),
     val pools: List<PoolRow> = emptyList(),
     val places: List<PlaceGroup> = emptyList(),
-    /** The invite link last made, as it is shared. */
-    val inviteLink: String? = null,
+    /** The invite last made on this phone: its link and the link's QR. */
+    val invite: InviteState? = null,
+    /** The group's profile as the settings page edits it. */
+    val settings: GroupSettings? = null,
+    /** The group this is a subgroup of, if it is one. */
+    val parentGroupId: Uuid? = null,
     /** What a photo is resized to before it is uploaded into this group from this phone; null follows the phone's default. */
     val uploadQuality: UploadQuality? = null,
     /** The members as the server lists them, with the names they gave themselves. */
@@ -63,6 +72,9 @@ data class GroupState(
     /** A viewer reads only (the core refuses its writes): the screens offer it none. */
     val canWrite: Boolean get() = role != "viewer"
 
+    /** An admin changes roles and removes members; the server refuses anyone else. */
+    val isAdmin: Boolean get() = role == "admin"
+
     val album: AlbumRow? get() = albums.firstOrNull { it.id == openAlbum }
 
     val list: TodoListRow? get() = lists.firstOrNull { it.id == openList }
@@ -80,18 +92,6 @@ data class GroupState(
 /** A decrypted file on its way to a viewer: whose it is and its bytes. */
 class OpenFile(val objectId: Uuid, val bytes: ByteArray)
 
-/** A member of the group. */
-data class MemberRow(
-    val userId: Uuid,
-    /** `admin`, `member` or `viewer`. */
-    val role: String,
-    val joinedAtMs: Long,
-    /** The name the member gave themselves, or the start of their id until they do. */
-    val name: String,
-    /** Whether this is the reader. */
-    val me: Boolean,
-)
-
 /**
  * The objects of a group as the sections read them: by id, by parent, the
  * reader, and the names the members gave themselves.
@@ -100,10 +100,11 @@ internal class Held(val objects: List<ObjectView>, val me: Uuid?) {
     private val byParent: Map<Uuid?, List<ObjectView>> = objects.groupBy { it.parentId }
     private val byId: Map<Uuid, ObjectView> = objects.associateBy { it.id }
 
-    /** Each member's display name, from the profile only that member writes. */
-    val names: Map<Uuid, String> = objects
-        .mapNotNull { o -> (o.body as? ObjectBody.MemberProfile)?.v1?.displayName?.takeIf { it.isNotBlank() }?.let { o.author to it } }
-        .toMap()
+    /** Each member's profile in this group: the one object only that member writes. */
+    val profiles: Map<Uuid, MemberProfile> = objects.mapNotNull { o -> (o.body as? ObjectBody.MemberProfile)?.v1?.let { o.author to it } }.toMap()
+
+    /** Each member's display name, as they gave it. */
+    val names: Map<Uuid, String> = profiles.mapValues { it.value.displayName }.filterValues { it.isNotBlank() }
 
     fun under(parent: Uuid): List<ObjectView> = byParent[parent].orEmpty()
 
@@ -129,7 +130,9 @@ internal suspend fun AppModel.reloadGroup() {
         val next = group.copy(
             name = profile?.v1?.name?.takeIf { it.isNotBlank() } ?: row?.name,
             role = row?.view?.role ?: group.role,
-            members = group.members.map { it.copy(name = held.name(it.userId)) },
+            parentGroupId = row?.view?.parentGroupId ?: group.parentGroupId,
+            settings = profile?.v1?.let { GroupSettings(it.name, it.description, it.avatar, it.messageRetentionMonths?.toInt() ?: DEFAULT_RETENTION_MONTHS, it.kind) },
+            members = group.members.map { it.with(held) },
             timeline = timeline(held),
             chat = chat(held),
             albums = albums(held),
@@ -177,6 +180,7 @@ suspend fun AppModel.back() {
         group.openAlbum != null -> openAlbum(null)
         group.openList != null -> openList(null)
         group.openPool != null -> openPool(null)
+        group.page != GroupPage.Sections -> showPage(GroupPage.Sections)
         else -> open(Screen.Groups)
     }
 }
@@ -192,14 +196,7 @@ internal suspend fun AppModel.write(block: suspend (groupId: Uuid) -> Unit) = ac
 internal fun AppModel.inGroup(change: (GroupState) -> GroupState) = mutable.update { s -> s.copy(group = s.group?.let(change)) }
 
 /** Shows one section's list. */
-fun AppModel.showSection(section: Section) = inGroup { it.copy(section = section) }
+fun AppModel.showSection(section: Section) = inGroup { it.copy(page = GroupPage.Sections, section = section) }
 
-/** An invite link for the open group, shown until dismissed. */
-suspend fun AppModel.invite() = act {
-    val id = mutable.value.group?.id ?: return@act
-    val link = core.createInvite(id, "member", 0L, 0)
-    refreshNow()
-    inGroup { if (it.id == id) it.copy(inviteLink = origin + link) else it }
-}
-
-fun AppModel.dismissInvite() = inGroup { it.copy(inviteLink = null) }
+/** Shows the sections, or one of the pages beside them: the members, the invite, the settings. */
+fun AppModel.showPage(page: GroupPage) = inGroup { it.copy(page = page) }

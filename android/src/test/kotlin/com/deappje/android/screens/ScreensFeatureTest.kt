@@ -98,6 +98,17 @@ class ScreensFeatureTest : HostCoreTest() {
         appB.join("https://example.com/nothing")
         assertEquals("That is not an invite link.", appB.state.value.notice)
         assertEquals(1, appB.state.value.groups.size)
+
+        // A link the phone was asked to open before anyone signed in is joined right after the sign-in.
+        val (userC) = world.users()
+        val c = world.phone(userC)
+        val appC = AppModel(c.core, ORIGIN, "test", "software X25519")
+        appC.openLink(invite(a, g))
+        assertTrue(appC.state.value.groups.isEmpty())
+        assertEquals("Sign in to join the group this link invites you to.", appC.state.value.notice)
+        appC.start()
+        assertEquals(listOf(g to true), appC.state.value.groups.map { it.view.id to it.waiting })
+        assertEquals(2, a.core.pendingKeyRequests().count { it.groupId == g })
     }
 
     @Test

@@ -35,6 +35,7 @@
     "androidx.lifecycle:lifecycle-viewmodel-savedstate": -99060621,
     "androidx.savedstate:savedstate": 1795478577,
     "androidx.savedstate:savedstate-ktx": 1322700431,
+    "com.google.zxing:core": 1987196911,
     "com.squareup.okhttp3:okhttp": 1833581826,
     "net.java.dev.jna:jna": -158030494,
     "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable": 534272127,
@@ -129,6 +130,7 @@
     "androidx.tracing:tracing:aar": -873275606,
     "androidx.versionedparcelable:versionedparcelable:aar": -1541205927,
     "com.google.guava:listenablefuture": -1728764445,
+    "com.google.zxing:core": -1315386353,
     "com.squareup.okhttp3:okhttp": -2132519659,
     "com.squareup.okio:okio": -1886150286,
     "com.squareup.okio:okio-jvm": 1840746749,
@@ -636,6 +638,12 @@
         "jar": "e4ad7607e5c0477c6f890ef26a49cb8d1bb4dffb650bab4502afee64644e3069"
       },
       "version": "1.0"
+    },
+    "com.google.zxing:core": {
+      "shasums": {
+        "jar": "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"
+      },
+      "version": "3.5.3"
     },
     "com.squareup.okhttp3:okhttp": {
       "shasums": {
@@ -1596,6 +1604,39 @@
     "com.google.guava:listenablefuture": [
       "com.google.common.util.concurrent"
     ],
+    "com.google.zxing:core": [
+      "com.google.zxing",
+      "com.google.zxing.aztec",
+      "com.google.zxing.aztec.decoder",
+      "com.google.zxing.aztec.detector",
+      "com.google.zxing.aztec.encoder",
+      "com.google.zxing.client.result",
+      "com.google.zxing.common",
+      "com.google.zxing.common.detector",
+      "com.google.zxing.common.reedsolomon",
+      "com.google.zxing.datamatrix",
+      "com.google.zxing.datamatrix.decoder",
+      "com.google.zxing.datamatrix.detector",
+      "com.google.zxing.datamatrix.encoder",
+      "com.google.zxing.maxicode",
+      "com.google.zxing.maxicode.decoder",
+      "com.google.zxing.multi",
+      "com.google.zxing.multi.qrcode",
+      "com.google.zxing.multi.qrcode.detector",
+      "com.google.zxing.oned",
+      "com.google.zxing.oned.rss",
+      "com.google.zxing.oned.rss.expanded",
+      "com.google.zxing.oned.rss.expanded.decoders",
+      "com.google.zxing.pdf417",
+      "com.google.zxing.pdf417.decoder",
+      "com.google.zxing.pdf417.decoder.ec",
+      "com.google.zxing.pdf417.detector",
+      "com.google.zxing.pdf417.encoder",
+      "com.google.zxing.qrcode",
+      "com.google.zxing.qrcode.decoder",
+      "com.google.zxing.qrcode.detector",
+      "com.google.zxing.qrcode.encoder"
+    ],
     "com.squareup.okhttp3:okhttp": [
       "okhttp3",
       "okhttp3.internal",
@@ -1756,6 +1797,7 @@
       "androidx.tracing:tracing:aar",
       "androidx.versionedparcelable:versionedparcelable:aar",
       "com.google.guava:listenablefuture",
+      "com.google.zxing:core",
       "com.squareup.okhttp3:okhttp",
       "com.squareup.okio:okio",
       "com.squareup.okio:okio-jvm",
@@ -1854,6 +1896,7 @@
       "androidx.tracing:tracing:aar",
       "androidx.versionedparcelable:versionedparcelable:aar",
       "com.google.guava:listenablefuture",
+      "com.google.zxing:core",
       "com.squareup.okhttp3:okhttp",
       "com.squareup.okio:okio",
       "com.squareup.okio:okio-jvm",

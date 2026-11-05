@@ -9,7 +9,7 @@ load("@rules_android//android:rules.bzl", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
-load(":environment.bzl", "environment_source")
+load(":environment.bzl", "environment_source", "join_host")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -97,6 +97,7 @@ kt_jvm_library(
     target_compatible_with = APPS,
     deps = [
         ":bindings_host",
+        "@maven_host//:com_google_zxing_core",
         "@maven_host//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
     ],
 )
@@ -139,6 +140,7 @@ kt_android_library(
         "@maven_app//:androidx_core_core_ktx",
         "@maven_app//:androidx_lifecycle_lifecycle_runtime_compose",
         "@maven_app//:androidx_lifecycle_lifecycle_viewmodel_compose",
+        "@maven_app//:com_google_zxing_core",
         "@maven_app//:com_squareup_okhttp3_okhttp",
         "@maven_app//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@maven_app//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
@@ -152,6 +154,12 @@ android_binary(
     name = "app",
     custom_package = "com.deappje.android",
     manifest = "AndroidManifest.xml",
+    # The host of an invite link, for the manifest's join filter: the
+    # environment's own, as the base URL is.
+    manifest_values = select({
+        "//:environment_live": {"joinHost": join_host("live")},
+        "//conditions:default": {"joinHost": join_host("preview")},
+    }),
     resource_files = glob(["res/**"]),
     target_compatible_with = APPS,
     visibility = ["//visibility:public"],
@@ -173,6 +181,7 @@ TEST_DEPS = [
     ":model_host",
     ":shell_host",
     ":test_support",
+    "@maven_host//:com_google_zxing_core",
     "@maven_host//:junit_junit",
     "@maven_host//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
 ]

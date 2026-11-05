@@ -16,8 +16,8 @@ import kotlinx.coroutines.launch
 
 /**
  * The one activity. It owns what only the platform does: the Custom Tab the
- * sign-in opens, the deappje://auth return that carries the code, and the
- * foreground: a sync when the app comes forward and every 30 seconds while
+ * sign-in opens, the deappje://auth return that carries the code, an invite
+ * link the phone was asked to open, and the foreground: a sync when the app comes forward and every 30 seconds while
  * it stays there (core/AGENTS.md, "Wake-ups"), with the approvals list
  * re-read each time since no sync lists it.
  */
@@ -48,12 +48,16 @@ class MainActivity : ComponentActivity() {
         returned(intent)
     }
 
-    /** The browser's way back: deappje://auth?code=... */
+    /** What the activity was opened with: the browser's way back, deappje://auth?code=..., or an invite link. */
     private fun returned(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "deappje" && data.host == "auth") {
-            data.getQueryParameter("code")?.let { code -> graph.run { finishLogin(code) } }
+        when {
+            data.scheme == "deappje" && data.host == "auth" -> data.getQueryParameter("code")?.let { code -> graph.run { finishLogin(code) } }
+            // https://<environment>/join/<code>#<secret> (AndroidManifest.xml): the core reads the link whole.
+            data.scheme == "https" && data.path.orEmpty().startsWith("/join/") -> graph.run { openLink(data.toString()) }
         }
+        // Handled once: a rotation must not join or sign in again.
+        intent.data = null
     }
 
     /** The core starts the flow; the browser it continues in is a Custom Tab. */

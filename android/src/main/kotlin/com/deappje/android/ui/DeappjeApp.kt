@@ -46,7 +46,7 @@ fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLoc
             when (screen) {
                 Screen.Groups -> GroupsScreen(state, run, snackbar)
                 Screen.Approvals -> ApprovalsScreen(state, run, snackbar)
-                Screen.ThisDevice -> GroupsScreen(state, run, snackbar)
+                Screen.ThisDevice -> ThisDeviceScreen(state, run, snackbar)
                 is Screen.Group -> GroupScreen(state, run, snackbar)
             }
         }

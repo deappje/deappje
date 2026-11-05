@@ -48,7 +48,7 @@ fun GroupsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                     TextButton(onClick = { run { open(Screen.Approvals) } }) {
                         Text(if (state.pending.isEmpty()) "Approvals" else "Approvals (${state.pending.size})")
                     }
-                    TextButton(onClick = { run { logout() } }) { Text("Sign out") }
+                    TextButton(onClick = { run { open(Screen.ThisDevice) } }) { Text("This device") }
                 },
             )
         },
@@ -69,11 +69,12 @@ fun GroupsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                 Button(onClick = { val pasted = link; run { join(pasted) }; link = "" }, enabled = link.isNotBlank() && !state.busy) { Text("Join") }
             }
             Text(
-                "Signed in as ${state.email ?: state.userId.orEmpty()}. Device key: ${state.deviceKeyBackend}.",
+                "Signed in as ${state.email ?: state.userId.orEmpty()}.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             HorizontalDivider(Modifier.padding(top = 8.dp))
+            if (state.groups.isEmpty()) Empty("No groups yet. Create one, or paste an invite link.")
             LazyColumn {
                 items(state.groups, key = { it.view.id }) { group ->
                     ListItem(

@@ -2,7 +2,7 @@
 <!-- The Android shell (docs/01-deappje/05-deployment.md, "The apps"). The
      deappje://auth intent filter is the return URL of the Kratos native
      sign-in: the browser comes back with ?code=... and the activity hands it
-     to the core. No backup: the store and the secrets belong to this device,
+     to the core; the https join filter takes an invite link. No backup: the store and the secrets belong to this device,
      whose key never changes (docs/01-deappje/02-device.md). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.deappje.android">
@@ -31,6 +31,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="deappje" android:host="auth" />
+            </intent-filter>
+            <!-- An invite link opened on this phone: https://<environment>/join/<code>#<secret>.
+                 The host is the build's environment (android/BUILD.bazel, manifest_values).
+                 Android hands a web link to an app only once the site vouches for it
+                 (/.well-known/assetlinks.json with the signing key's fingerprint, README);
+                 until then the link opens in the browser and is pasted into the app. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${joinHost}" android:pathPrefix="/join/" />
             </intent-filter>
         </activity>
 

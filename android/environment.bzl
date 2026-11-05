@@ -6,6 +6,10 @@ environments.bzl and is never written in Kotlin by hand.
 
 load("//:environments.bzl", "base_url")
 
+def join_host(environment):
+    """The host an invite link of the environment names: what the manifest's join filter matches."""
+    return base_url(environment).removeprefix("https://")
+
 def environment_source(environment):
     """The lines of Environment.kt for one environment."""
     return [

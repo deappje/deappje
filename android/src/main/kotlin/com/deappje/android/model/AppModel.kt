@@ -127,6 +127,9 @@ class AppModel(
     /** The push token the platform handed over before the device was registered. */
     private var pushToken: Pair<String, String>? = null
 
+    /** An invite link the phone was opened with before anyone was signed in: joined once someone is. */
+    private var openedLink: String? = null
+
     /** The open note's text as the store has it, as far as the editor knows (Notes.kt). */
     @Volatile internal var noteKnown: String? = null
 
@@ -193,6 +196,10 @@ class AppModel(
             pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
         }
         refreshNow()
+        openedLink?.let { link ->
+            openedLink = null
+            joinNow(link)
+        }
     }
 
     /** The platform's push token, now or whenever it changes; it goes to the server once the device is registered. */
@@ -289,8 +296,20 @@ class AppModel(
         refreshNow()
     }
 
-    /** Joins through a pasted or opened link; a member of the group approves this device next. */
-    suspend fun join(link: String) = act {
+    /** Joins through a pasted link; a member of the group approves this device next. */
+    suspend fun join(link: String) = act { joinNow(link) }
+
+    /** An invite link the phone was asked to open: joined now, or right after the sign-in when nobody is signed in yet. */
+    suspend fun openLink(link: String) = act {
+        if (mutable.value.signedIn) {
+            joinNow(link)
+        } else {
+            openedLink = link
+            notice("Sign in to join the group this link invites you to.")
+        }
+    }
+
+    private suspend fun joinNow(link: String) {
         core.join(link.trim())
         notice("Joined; waiting for a member to approve this device. Your code: ${mutable.value.fingerprint}")
         refreshNow()

@@ -240,7 +240,8 @@ register_toolchains("@androidndk//:all")
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 
 # The app's graph: Compose and Material 3, the lifecycle runtime, Custom Tabs,
-# OkHttp, the coroutines the bindings use, and JNA as the AAR that carries
+# OkHttp, the coroutines the bindings use, ZXing's core for the QR of an
+# invite link (one jar, no Android in it), and JNA as the AAR that carries
 # libjnidispatch.so per ABI. Its own name, since protobuf's module also fills
 # a repository called `maven`. Pinned in android/maven_app_install.json
 # (`REPIN=1 bazel run @maven_app//:pin` after a change here). AndroidX pins
@@ -288,6 +289,7 @@ maven.install(
         "androidx.lifecycle:lifecycle-viewmodel-savedstate:2.9.4",
         "androidx.savedstate:savedstate:1.3.3",
         "androidx.savedstate:savedstate-ktx:1.3.3",
+        "com.google.zxing:core:3.5.3",
         "com.squareup.okhttp3:okhttp:4.12.0",
         "net.java.dev.jna:jna:aar:5.17.0",
         "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.4.21",
@@ -311,11 +313,13 @@ maven.install(
 
 # The host tests' graph (the kt_jvm_tests of android/BUILD.bazel): JNA as the
 # plain jar with the desktop libjnidispatch, the coroutines, OkHttp and its
-# MockWebServer, JUnit 4. Pinned in android/maven_host_install.json
+# MockWebServer, ZXing's core (the model draws the QR, a test reads it back),
+# JUnit 4. Pinned in android/maven_host_install.json
 # (`REPIN=1 bazel run @maven_host//:pin`).
 maven.install(
     name = "maven_host",
     artifacts = [
+        "com.google.zxing:core:3.5.3",
         "com.squareup.okhttp3:mockwebserver:4.12.0",
         "com.squareup.okhttp3:okhttp:4.12.0",
         "junit:junit:4.13.2",
