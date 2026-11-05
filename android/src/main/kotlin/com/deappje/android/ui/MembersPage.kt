@@ -99,8 +99,8 @@ private fun birthday(b: Birthday): String {
 /** One's own profile in this group: the name, the birthday, the picture. */
 @Composable
 private fun ProfileDialog(member: MemberRow, busy: Boolean, run: Run, onDismiss: () -> Unit) {
-    // A name is the member's own once they chose one; until then the row shows the start of their id.
-    var name by remember { mutableStateOf(if (member.birthday != null || member.avatar != null || !member.userId.startsWith(member.name)) member.name else "") }
+    // A name is the member's own once they wrote a profile; until then the row shows the start of their id.
+    var name by remember { mutableStateOf(if (member.hasProfile) member.name else "") }
     var day by remember { mutableStateOf(member.birthday?.day?.toString().orEmpty()) }
     var month by remember { mutableStateOf(member.birthday?.month?.toInt()) }
     var year by remember { mutableStateOf(member.birthday?.year?.toString().orEmpty()) }
@@ -118,7 +118,8 @@ private fun ProfileDialog(member: MemberRow, busy: Boolean, run: Run, onDismiss:
                     Choice("Month", listOf<Pair<Int?, String>>(null to "none") + Month.entries.map { it.value to it.getDisplayName(TextStyle.FULL, Locale.getDefault()) }, month) { month = it }
                 }
                 OutlinedTextField(value = year, onValueChange = { year = it.filter(Char::isDigit).take(4) }, label = { Text("Year, or leave empty") }, singleLine = true)
-                if (member.avatar != null || name.isNotBlank()) TextButton(onClick = sources.pick) { Text("Choose a picture") }
+                // A picture goes into the profile, so there has to be one.
+                if (member.hasProfile) TextButton(onClick = sources.pick) { Text("Choose a picture") }
             }
         },
         confirmButton = { TextButton(onClick = { val (n, b) = name to born; run { saveProfile(n, b) }; onDismiss() }, enabled = name.isNotBlank() && !busy) { Text("Save") } },

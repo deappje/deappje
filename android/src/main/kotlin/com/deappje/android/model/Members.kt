@@ -18,11 +18,13 @@ class MemberRow(
     val me: Boolean,
     val birthday: Birthday? = null,
     val avatar: ByteArray? = null,
+    /** Whether the member has written a profile here: until then [name] is the start of their id. */
+    val hasProfile: Boolean = false,
 ) {
     /** The row with what the member's profile says. */
     internal fun with(held: Held): MemberRow {
         val profile = held.profiles[userId]
-        return MemberRow(userId, role, joinedAtMs, held.name(userId), me, profile?.birthday, profile?.avatar?.takeIf { it.isNotEmpty() })
+        return MemberRow(userId, role, joinedAtMs, held.name(userId), me, profile?.birthday, profile?.avatar?.takeIf { it.isNotEmpty() }, profile != null)
     }
 }
 

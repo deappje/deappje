@@ -88,18 +88,18 @@ fun SettingsPage(state: UiState, group: GroupState, run: Run) {
     }
     if (subgroup) {
         var title by remember { mutableStateOf("") }
-        var as_ by remember { mutableStateOf(GroupKind.GROUP) }
+        var subKind by remember { mutableStateOf(GroupKind.GROUP) }
         AlertDialog(
             onDismissRequest = { subgroup = false },
             title = { Text("New subgroup") },
             text = {
                 Column {
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Name") }, singleLine = true)
-                    Choice("It is", listOf(GroupKind.GROUP to "a group of its own", GroupKind.CHAT to "a side chat"), as_) { as_ = it }
+                    Choice("It is", listOf(GroupKind.GROUP to "a group of its own", GroupKind.CHAT to "a side chat"), subKind) { subKind = it }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { val (t, k) = title to as_; run { createGroup(t, group.id, k) }; subgroup = false }, enabled = title.isNotBlank()) { Text("Create") }
+                TextButton(onClick = { val (t, k) = title to subKind; run { createGroup(t, group.id, k) }; subgroup = false }, enabled = title.isNotBlank()) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = { subgroup = false }) { Text("Cancel") } },
         )
