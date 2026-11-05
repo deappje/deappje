@@ -7,6 +7,7 @@ struct GroupsView: View {
     @Bindable var model: AppModel
     @State private var newGroup = false
     @State private var joining = false
+    @State private var showingDevice = false
 
     var body: some View {
         List {
@@ -31,6 +32,9 @@ struct GroupsView: View {
         .navigationDestination(for: Uuid.self) { groupId in
             GroupScreen(model: model, groupId: groupId)
         }
+        .navigationDestination(isPresented: $showingDevice) {
+            ThisDeviceView(model: model)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 NavigationLink {
@@ -45,7 +49,7 @@ struct GroupsView: View {
                     Button("New group", systemImage: "plus") { newGroup = true }
                     Button("Join by link", systemImage: "link") { joining = true }
                     Divider()
-                    Button("Sign out", role: .destructive) { Task { await model.signOut() } }
+                    Button("This device", systemImage: "iphone") { showingDevice = true }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
                 }

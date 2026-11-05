@@ -23,6 +23,9 @@ struct DeappjeApp: App {
                     model.registerForPush = { UIApplication.shared.registerForRemoteNotifications() }
                     await model.start()
                 }
+                .onOpenURL { url in
+                    Task { await model.open(url) }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:

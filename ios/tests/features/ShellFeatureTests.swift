@@ -169,6 +169,24 @@ final class ShellFeatureTests: XCTestCase {
         let asked = try await a.core.pendingKeyRequests().filter { $0.groupId == g }
         XCTAssertEqual(asked.count, 1)
 
+        // A link the system opens the app with joins the same way; opened
+        // before the sign-in, it is joined after it.
+        let (userC, _, _) = world.users()
+        let c = try await world.phone(userC)
+        let another = try await invite(a, g)
+        let opened = try XCTUnwrap(URL(string: another.replacingOccurrences(of: World.origin, with: "deappje:/")))
+        XCTAssertEqual(opened.scheme, "deappje")
+        let modelC = AppModel(core: c.core, browser: NoBrowser())
+        let taken = await modelC.open(opened)
+        XCTAssertTrue(taken)
+        XCTAssertEqual(modelC.groupRows, [])
+        await modelC.start()
+        modelC.deactivated()
+        XCTAssertEqual(modelC.groupRows.map(\.id), [g])
+        XCTAssertEqual(modelC.groupRows.map(\.waiting), [true])
+        let other = await modelC.open(try XCTUnwrap(URL(string: "deappje://login?code=abc")))
+        XCTAssertFalse(other, "the sign-in's return is not an invite")
+
         // A link that is none is said, and nothing is joined.
         let nothing = await modelB.join(link: "https://app.example/elsewhere")
         XCTAssertNil(nothing)

@@ -54,6 +54,8 @@ public final class AppModel: WakeUpTarget {
     public private(set) var pending: [PendingRequestView] = []
     /// This device's fingerprint, what an approver compares.
     public private(set) var fingerprint: String = ""
+    /// This device's id.
+    public private(set) var deviceId: Uuid = ""
     /// The last thing that went wrong, for the screen; nil once something
     /// went right again.
     public var lastError: String?
@@ -73,6 +75,9 @@ public final class AppModel: WakeUpTarget {
     public var beforeSync: (@MainActor () async -> Void)?
 
     private let browser: LoginBrowser
+    /// An invite link opened while nobody was signed in: joined once
+    /// somebody is.
+    private var linkToJoin: String?
     private var syncLoop: Task<Void, Never>?
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
@@ -87,6 +92,7 @@ public final class AppModel: WakeUpTarget {
     /// At launch: whether the kept session still signs in.
     public func start() async {
         fingerprint = await core.fingerprint()
+        deviceId = await core.deviceId()
         do {
             if let identity = try await core.restoreSession() {
                 await signedIn(identity)
@@ -127,6 +133,10 @@ public final class AppModel: WakeUpTarget {
         }
         registerForPush?()
         await activated()
+        if let link = linkToJoin {
+            linkToJoin = nil
+            _ = await join(link: link)
+        }
     }
 
     /// Ends the session and forgets what the screens showed.
@@ -315,6 +325,36 @@ public final class AppModel: WakeUpTarget {
         } catch {
             report(error)
             return nil
+        }
+    }
+
+    /// An invite link the system opened the app with (`deappje://join/...`
+    /// or the deployment's own `/join/` address): joined at once, or after
+    /// the sign-in when nobody is signed in yet. Returns whether the URL
+    /// was an invite link.
+    @discardableResult
+    public func open(_ url: URL) async -> Bool {
+        let link = url.absoluteString
+        guard link.contains("/join/"), link.contains("#") else { return false }
+        if case .signedIn = state {
+            _ = await join(link: link)
+        } else {
+            linkToJoin = link
+        }
+        return true
+    }
+
+    /// Leaves a group: the core forgets it and its keys, and it is gone
+    /// from the list. Returns whether the server let the member go.
+    public func leaveGroup(_ groupId: Uuid) async -> Bool {
+        do {
+            try await core.leaveGroup(groupId: groupId)
+            lastError = nil
+            await loadGroups()
+            return true
+        } catch {
+            report(error)
+            return false
         }
     }
 

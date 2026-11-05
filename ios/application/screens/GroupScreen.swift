@@ -8,7 +8,15 @@ public struct GroupScreen: View {
     @Bindable var model: AppModel
     let groupId: Uuid
     @State private var screen: GroupScreenModel
-    @State private var inviteLink: String?
+    @State private var destination: Destination?
+    @Environment(\.dismiss) private var dismiss
+
+    /// The screens about the group itself, reached from its menu.
+    enum Destination: String, Identifiable, Hashable {
+        case members, invite, settings
+
+        var id: String { rawValue }
+    }
 
     /// `section` is the one to open on; the timeline unless said.
     public init(model: AppModel, groupId: Uuid, section: GroupSection = .timeline) {
@@ -49,17 +57,28 @@ public struct GroupScreen: View {
         .navigationTitle(model.groupNames[groupId] ?? "Group")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if holdsKeys {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Invite", systemImage: "person.badge.plus") {
-                        Task {
-                            if let link = await model.createInvite(groupId: groupId) {
-                                UIPasteboard.general.string = link
-                                inviteLink = link
-                            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Members", systemImage: "person.2") { destination = .members }
+                    if holdsKeys {
+                        if group?.role == "admin" {
+                            Button("Invite", systemImage: "person.badge.plus") { destination = .invite }
                         }
+                        Button("Group settings", systemImage: "gearshape") { destination = .settings }
                     }
+                } label: {
+                    Label("Group", systemImage: "ellipsis.circle")
                 }
+            }
+        }
+        .navigationDestination(item: $destination) { destination in
+            switch destination {
+            case .members:
+                MembersView(app: model, groupId: groupId) { dismiss() }
+            case .invite:
+                InviteView(app: model, groupId: groupId)
+            case .settings:
+                GroupSettingsView(app: model, groupId: groupId)
             }
         }
         .task(id: model.revision) {
@@ -68,11 +87,6 @@ public struct GroupScreen: View {
         }
         .safeAreaInset(edge: .bottom) {
             StatusFooter(model: model)
-        }
-        .alert("Invite link copied", isPresented: Binding(get: { inviteLink != nil }, set: { if !$0 { inviteLink = nil } })) {
-            Button("OK") { inviteLink = nil }
-        } message: {
-            Text(inviteLink ?? "")
         }
     }
 

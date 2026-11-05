@@ -112,6 +112,13 @@ public enum Media {
         }
     }
 
+    /// A member's or a group's picture: like a thumbnail, it travels
+    /// inside a value and may not weigh more than 64 KiB; its longest edge
+    /// is 256 pixels.
+    public static func avatar(_ picked: Data) throws -> Data {
+        try thumbnail(picked, edge: 256, budget: thumbnailBudget)
+    }
+
     /// An image's size in pixels as it is seen, or nil when the bytes are
     /// no image.
     public static func pixelSize(_ data: Data) -> (width: Int, height: Int)? {
