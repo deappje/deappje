@@ -55,6 +55,10 @@ data class GroupState(
     val openList: Uuid? = null,
     /** The note in the editor, if one is open. */
     val note: NoteDetail? = null,
+    /** The pool whose expenses and settlements are shown, if one is open. */
+    val openPool: Uuid? = null,
+    /** A file fetched for the person to look at (a ticket), until the screen has handed it to a viewer. */
+    val openFile: OpenFile? = null,
 ) {
     /** A viewer reads only (the core refuses its writes): the screens offer it none. */
     val canWrite: Boolean get() = role != "viewer"
@@ -63,6 +67,8 @@ data class GroupState(
 
     val list: TodoListRow? get() = lists.firstOrNull { it.id == openList }
 
+    val pool: PoolRow? get() = pools.firstOrNull { it.id == openPool }
+
     /** The open photo, found wherever photos hang: in an album, under a post, on a message. */
     val photo: PhotoRow?
         get() = openPhoto?.let { id ->
@@ -70,6 +76,9 @@ data class GroupState(
                 .firstOrNull { it.id == id }
         }
 }
+
+/** A decrypted file on its way to a viewer: whose it is and its bytes. */
+class OpenFile(val objectId: Uuid, val bytes: ByteArray)
 
 /** A member of the group. */
 data class MemberRow(
@@ -113,6 +122,7 @@ internal suspend fun AppModel.reloadGroup() {
     val profile = held[core.groupProfileId(id)]?.body as? ObjectBody.GroupProfile
     val general = core.generalPoolId(id)
     val note = reloadNote(id, held)
+    val nowMs = now()
     mutable.update { s ->
         val group = s.group?.takeIf { it.id == id } ?: return@update s
         val row = s.groups.firstOrNull { it.view.id == id }
@@ -126,7 +136,7 @@ internal suspend fun AppModel.reloadGroup() {
             lists = todoLists(held),
             notes = notes(held),
             days = days(held, zone),
-            polls = polls(held),
+            polls = polls(held, nowMs),
             pools = pools(held, general),
             places = places(held),
             note = note,
@@ -137,6 +147,7 @@ internal suspend fun AppModel.reloadGroup() {
             group = next.copy(
                 openAlbum = next.openAlbum?.takeIf { next.album != null },
                 openList = next.openList?.takeIf { next.list != null },
+                openPool = next.openPool?.takeIf { next.pool != null },
                 openPhoto = next.openPhoto?.takeIf { !photoGone },
                 photoFull = next.photoFull?.takeIf { !photoGone },
             ),
@@ -165,6 +176,7 @@ suspend fun AppModel.back() {
         group.note != null -> closeNote()
         group.openAlbum != null -> openAlbum(null)
         group.openList != null -> openList(null)
+        group.openPool != null -> openPool(null)
         else -> open(Screen.Groups)
     }
 }

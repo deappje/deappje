@@ -1,10 +1,20 @@
 package com.deappje.android.model
 
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Currency
+import uniffi.deappje_core.CoreException
+import uniffi.deappje_core.Expense
 import uniffi.deappje_core.ExpenseKind
+import uniffi.deappje_core.ExpensePool
 import uniffi.deappje_core.FileRef
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.Participant
+import uniffi.deappje_core.Settlement
 import uniffi.deappje_core.ShareStatus
 import uniffi.deappje_core.Split
+import uniffi.deappje_core.TicketShare
 import uniffi.deappje_core.Uuid
 
 /** Who an expense is split among, with the weight or the exact amount the split needs. */
@@ -120,3 +130,151 @@ private fun settlements(held: Held, pool: Uuid): List<SettlementRow> = held.unde
     }
     .sortedWith(compareByDescending<Pair<SettlementRow, Long>> { it.first.dateMs }.thenByDescending { it.second })
     .map { it.first }
+
+/** Amounts as people write them and as an object holds them: whole minor units of the currency. */
+object Amounts {
+    /** How many digits the currency has after the point; two for a code this phone does not know. */
+    fun digits(currency: String): Int = try {
+        Currency.getInstance(currency).defaultFractionDigits.coerceAtLeast(0)
+    } catch (_: IllegalArgumentException) {
+        2
+    }
+
+    /** An amount in minor units as it is written: `12.50 EUR`. */
+    fun format(amount: Long, currency: String): String = BigDecimal.valueOf(amount, digits(currency)).toPlainString() + " " + currency
+
+    /** What was typed, in minor units: `12.5` and `12,50` are 1250 in a two-digit currency; null when it is no positive amount of it. */
+    fun parse(text: String, currency: String): Long? = try {
+        BigDecimal(text.trim().replace(',', '.')).movePointRight(digits(currency)).longValueExact().takeIf { it > 0 }
+    } catch (_: NumberFormatException) {
+        null
+    } catch (_: ArithmeticException) {
+        null
+    }
+}
+
+/** A day as an expense or a settlement holds it: midnight UTC. */
+internal fun dayMs(date: LocalDate): Long = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+/** The day an expense or a settlement names. */
+fun moneyDay(dateMs: Long): LocalDate = LocalDate.ofEpochDay(Math.floorDiv(dateMs, 86_400_000L))
+
+/** What the expense form holds. Whether it adds up is the core's to say. */
+data class ExpenseForm(
+    val description: String,
+    /** In minor units of the currency. */
+    val amount: Long,
+    val currency: String,
+    val paidBy: Uuid,
+    /** Who it is split among, each with a weight or an exact amount when the split needs one (0 otherwise). */
+    val participants: List<Pair<Uuid, Long>>,
+    val split: Split = Split.EQUAL,
+    val kind: ExpenseKind = ExpenseKind.EXPENSE,
+    val date: LocalDate,
+)
+
+/** A new pool of expenses, settled on its own. */
+suspend fun AppModel.createPool(title: String) = write { g -> core.createObject(g, null, ObjectBody.ExpensePool(ExpensePool(title.trim(), false))) }
+
+/** Archives a pool, or brings it back. */
+suspend fun AppModel.archivePool(id: Uuid, archived: Boolean) = write { g ->
+    val current = core.readObject(g, id)?.body as? ObjectBody.ExpensePool ?: return@write
+    core.editObject(g, id, ObjectBody.ExpensePool(current.v1.copy(archived = archived)))
+}
+
+/** Opens a pool's expenses and settlements; null goes back to the pools. */
+fun AppModel.openPool(id: Uuid?) = inGroup { it.copy(openPool = id) }
+
+/** The general pool is created by the first phone that needs it, so every expense has a pool (06-object-types.md). */
+private suspend fun AppModel.ensurePool(groupId: Uuid, pool: Uuid) {
+    if (pool == core.generalPoolId(groupId) && core.readObject(groupId, pool) == null) {
+        core.createObjectWithId(groupId, pool, null, ObjectBody.ExpensePool(ExpensePool(GENERAL_POOL_TITLE, false)))
+    }
+}
+
+/** Saves the form as a new expense in [pool], or over [id]. */
+suspend fun AppModel.saveExpense(pool: Uuid, id: Uuid?, form: ExpenseForm) = write { g ->
+    val expense = ObjectBody.Expense(
+        Expense(
+            form.amount, form.currency.trim().uppercase(), form.paidBy, form.participants.map { Participant(it.first, it.second) },
+            form.split, form.kind, form.description.trim(), dayMs(form.date),
+        ),
+    )
+    if (id == null) {
+        ensurePool(g, pool)
+        core.createObject(g, pool, expense)
+    } else {
+        core.editObject(g, id, expense)
+    }
+}
+
+/** Deletes an expense and, by the core's cascade, its ticket shares. */
+suspend fun AppModel.deleteExpense(id: Uuid) = write { g -> core.deleteObject(g, id) }
+
+/** Records a payment made outside the app. It is never edited: undoing it is deleting it. */
+suspend fun AppModel.addSettlement(pool: Uuid, from: Uuid, to: Uuid, amount: Long, currency: String, date: LocalDate) = write { g ->
+    ensurePool(g, pool)
+    core.createObject(g, pool, ObjectBody.Settlement(Settlement(from, to, amount, currency.trim().uppercase(), dayMs(date))))
+}
+
+suspend fun AppModel.deleteSettlement(id: Uuid) = write { g -> core.deleteObject(g, id) }
+
+/** The slot a ticket's file is uploaded into. */
+const val SLOT_FILE = "file"
+
+/** A ticket of a ticket expense, for a member or for a plus-one by name, with its file when there is one. */
+suspend fun AppModel.addTicketShare(expense: Uuid, holder: Uuid?, holderName: String = "", file: ByteArray? = null) = write { g ->
+    fun share(ref: FileRef?) = ObjectBody.TicketShare(TicketShare(holder, if (holder == null) holderName.trim() else "", ShareStatus.HELD, ref))
+    val id = core.createObject(g, expense, share(null))
+    if (file != null) {
+        try {
+            core.editObject(g, id, share(core.uploadFile(g, id, SLOT_FILE, file)))
+        } catch (e: CoreException) {
+            core.deleteObject(g, id)
+            throw e
+        }
+    }
+}
+
+/** Puts the ticket's file on a share, or another in its place. */
+suspend fun AppModel.attachTicketFile(share: Uuid, file: ByteArray) = write { g ->
+    val current = core.readObject(g, share)?.body as? ObjectBody.TicketShare ?: return@write
+    core.editObject(g, share, ObjectBody.TicketShare(current.v1.copy(file = core.uploadFile(g, share, SLOT_FILE, file))))
+}
+
+/** Where a ticket stands: held, offered to someone else, used at the gate. */
+suspend fun AppModel.setShareStatus(share: Uuid, status: ShareStatus) = write { g ->
+    val current = core.readObject(g, share)?.body as? ObjectBody.TicketShare ?: return@write
+    core.editObject(g, share, ObjectBody.TicketShare(current.v1.copy(status = status)))
+}
+
+/**
+ * Hands a ticket to another member: the holder changes, and with it the
+ * expense's participants (06-object-types.md, `ticket_share`): the new
+ * holder is one, and the old one no longer is unless they hold another
+ * ticket of the same expense.
+ */
+suspend fun AppModel.transferShare(share: Uuid, to: Uuid) = write { g ->
+    val held = core.readObject(g, share) ?: return@write
+    val current = (held.body as? ObjectBody.TicketShare)?.v1 ?: return@write
+    val from = current.holderUserId
+    if (from == to) return@write
+    core.editObject(g, share, ObjectBody.TicketShare(current.copy(holderUserId = to, holderName = "", status = ShareStatus.HELD)))
+    val expenseId = held.parentId ?: return@write
+    val expense = (core.readObject(g, expenseId)?.body as? ObjectBody.Expense)?.v1 ?: return@write
+    val stillHolding = core.listObjects(g).any { it.parentId == expenseId && it.id != share && (it.body as? ObjectBody.TicketShare)?.v1?.holderUserId == from }
+    var participants = expense.participants
+    if (from != null && !stillHolding) participants = participants.filter { it.userId != from }
+    if (participants.none { it.userId == to }) participants = participants + Participant(to, 0)
+    if (participants != expense.participants) core.editObject(g, expenseId, ObjectBody.Expense(expense.copy(participants = participants)))
+}
+
+/** Fetches a ticket's file for the person to look at; the screen hands it to a viewer and calls [closeFile]. */
+suspend fun AppModel.openTicketFile(share: Uuid) = act {
+    val g = mutable.value.group?.id ?: return@act
+    val file = (core.readObject(g, share)?.body as? ObjectBody.TicketShare)?.v1?.file ?: return@act
+    val bytes = core.downloadFile(g, share, file)
+    inGroup { it.copy(openFile = OpenFile(share, bytes)) }
+}
+
+fun AppModel.closeFile() = inGroup { it.copy(openFile = null) }

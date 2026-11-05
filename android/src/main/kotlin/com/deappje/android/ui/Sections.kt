@@ -23,13 +23,5 @@ private fun Titles(rows: List<Triple<String, String, String?>>, empty: String) {
 }
 
 @Composable
-fun PollsSection(state: UiState, group: GroupState, run: Run) =
-    Titles(group.polls.map { Triple(it.id, it.question, null) }, "No polls yet.")
-
-@Composable
-fun MoneySection(state: UiState, group: GroupState, run: Run) =
-    Titles(group.pools.map { Triple(it.id, it.title, if (it.archived) "Archived" else null) }, "No pools yet.")
-
-@Composable
 fun PlacesSection(state: UiState, group: GroupState, run: Run) =
     Titles(group.places.flatMap { place -> place.venues.map { Triple(it.id, it.name, place.category.title()) } }, "No places yet.")

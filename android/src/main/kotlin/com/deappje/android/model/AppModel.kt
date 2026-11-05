@@ -106,6 +106,8 @@ class AppModel(
     internal val preferences: Preferences = MemoryPreferences(),
     /** The time, for what a form starts from and when an invite ends. */
     internal val now: () -> Long = System::currentTimeMillis,
+    /** A fresh id for what gets one inside an object (a poll's option). */
+    internal val newId: () -> Uuid = { java.util.UUID.randomUUID().toString() },
     internal val log: (String) -> Unit = {},
 ) : WakeUpTarget {
     internal val mutable = MutableStateFlow(
@@ -330,7 +332,8 @@ class AppModel(
 
     fun dismissNotice() = mutable.update { it.copy(notice = null) }
 
-    internal fun notice(text: String) = mutable.update { it.copy(notice = text) }
+    /** Says something to the person once, as the notice every screen shows. */
+    fun notice(text: String) = mutable.update { it.copy(notice = text) }
 
     /** One operation a tap asked for: in order, busy while it runs, its failure a notice. */
     internal suspend fun act(block: suspend () -> Unit) = gate.withLock {

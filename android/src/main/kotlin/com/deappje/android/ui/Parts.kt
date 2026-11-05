@@ -99,6 +99,20 @@ fun <T> Choice(label: String, options: List<Pair<T, String>>, selected: T, onSel
     }
 }
 
+/** Something to do with one of a few, picked from a menu. */
+@Composable
+fun <T> Pick(label: String, options: List<Pair<T, String>>, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = options.isNotEmpty()) { Text(label) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (value, title) ->
+                DropdownMenuItem(text = { Text(title) }, onClick = { onPick(value); open = false })
+            }
+        }
+    }
+}
+
 /** A day, or none: the platform's date picker behind a button. The day is midnight in this phone's zone. */
 @Composable
 fun DateField(label: String, ms: Long?, allowNone: Boolean = true, onChange: (Long?) -> Unit) {
