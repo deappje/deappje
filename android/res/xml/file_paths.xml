@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the FileProvider lends to another app, and nothing else: the file
+     the camera writes a photo into (media/Pickers.kt), and a file handed
+     to a viewer or the share sheet. Both under the cache, never the store. -->
+<paths>
+    <cache-path name="shots" path="shots/" />
+    <cache-path name="shared" path="shared/" />
+</paths>
