@@ -1,0 +1,129 @@
+import { type Client, describeError, type GroupView, isClientClosed, type Membership, type ObjectView } from "../../core";
+import { type Fields, isType, type Typed, type TypeName } from "../../core/objects";
+import type { SyncState } from "../../sync";
+import { type Read, useRead, useWrite, type Write } from "../use";
+
+/**
+ * A group as its screens draw it: what the core holds of it, read once
+ * for every section. Finding an object's children, an object by id or a
+ * member's name is a lookup in what the core answered, never a reading of
+ * a value; what the core derives (a balance, a tally) is not here.
+ */
+export class GroupData {
+  private readonly byId = new Map<string, ObjectView>();
+  private readonly byParent = new Map<string, ObjectView[]>();
+
+  constructor(
+    /** The group as the server last described it; absent when it could not be asked, or the user is not in it. */
+    readonly group: GroupView | undefined,
+    /** The group's members as the server last listed them; absent when it could not be asked. */
+    readonly members: Membership[] | undefined,
+    /** Why the server could not be asked, if it could not. */
+    readonly unreachable: string | undefined,
+    /** Every live object the device holds, oldest first. */
+    readonly objects: ObjectView[],
+    /** The ids of the group's two singletons, as the core derives them: its profile and its general expense pool. */
+    private readonly profileId: string,
+    readonly generalPoolId: string,
+  ) {
+    for (const o of objects) {
+      this.byId.set(o.id, o);
+      if (o.parent_id) {
+        const siblings = this.byParent.get(o.parent_id);
+        if (siblings) siblings.push(o);
+        else this.byParent.set(o.parent_id, [o]);
+      }
+    }
+  }
+
+  get(id: string | undefined): ObjectView | undefined {
+    return id === undefined ? undefined : this.byId.get(id);
+  }
+
+  /** One object, if it is held and of the type. */
+  one<T extends TypeName>(id: string | undefined, type: T): Typed<T> | undefined {
+    const o = this.get(id);
+    return o && isType(o, type) ? o : undefined;
+  }
+
+  /** The objects of a type, oldest first. */
+  all<T extends TypeName>(type: T): Typed<T>[] {
+    return this.objects.filter((o): o is ObjectView & Typed<T> => isType(o, type));
+  }
+
+  /** An object's children of a type, oldest first. */
+  children<T extends TypeName>(parentId: string, type: T): Typed<T>[] {
+    return (this.byParent.get(parentId) ?? []).filter((o): o is ObjectView & Typed<T> => isType(o, type));
+  }
+
+  /** The group's profile, the first object in every group. */
+  get profile(): Fields["GroupProfile"] | undefined {
+    return this.one(this.profileId, "GroupProfile")?.body.fields;
+  }
+
+  /** A member's profile: the one member profile that user wrote. */
+  memberProfile(userId: string): Typed<"MemberProfile"> | undefined {
+    return this.all("MemberProfile").find((p) => p.author === userId);
+  }
+
+  /** What to call a member: the name of their profile, or the start of their id until they made one. */
+  nameOf(userId: string): string {
+    return this.memberProfile(userId)?.body.fields.display_name ?? userId.slice(0, 8);
+  }
+
+  /**
+   * Whom something can be given to: the members the server listed, or, when
+   * it could not be asked, those whose profile the device holds; by name.
+   */
+  get people(): { id: string; name: string }[] {
+    const ids = this.members?.map((m) => m.user_id) ?? this.all("MemberProfile").map((p) => p.author);
+    return ids.map((id) => ({ id, name: this.nameOf(id) })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+}
+
+function oldestFirst(a: ObjectView, b: ObjectView): number {
+  return a.authored_at_ms - b.authored_at_ms || (a.id < b.id ? -1 : 1);
+}
+
+/**
+ * Reads a group for its screens: the objects from the device's store,
+ * which answers offline too, and the group's entry from the server, which
+ * may not. When the server cannot be asked the objects still show.
+ */
+export function useGroup(client: Client, groupId: string, sync: SyncState): { read: Read<GroupData>; write: Write } {
+  const read = useRead(
+    sync,
+    async () => {
+      const objects = (await client.core.listObjects(groupId)).sort(oldestFirst);
+      let group: GroupView | undefined;
+      let members: Membership[] | undefined;
+      let unreachable: string | undefined;
+      try {
+        group = (await client.core.listGroups()).find((g) => g.id === groupId);
+        if (group) members = await client.core.listMembers(groupId);
+      } catch (e) {
+        if (isClientClosed(e)) throw e;
+        unreachable = describeError(e);
+      }
+      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId));
+    },
+    [client, groupId],
+  );
+  const write = useWrite(sync, read.reload);
+  return { read, write };
+}
+
+/** What every screen of a group is given. */
+export interface SectionProps {
+  client: Client;
+  groupId: string;
+  /** The signed-in user. */
+  userId: string;
+  data: GroupData;
+  write: Write;
+  sync: SyncState;
+  /** The group's own path, `/g/<id>`. */
+  base: string;
+  /** What follows the section in the path: an album, a list, a note, a pool. */
+  rest: string[];
+}

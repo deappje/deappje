@@ -1281,9 +1281,11 @@ impl Core {
 
     /// Ends an editing session with the whole text: one `note_update`
     /// child when something changed. Returns whether one was written.
+    /// Refused for a viewer, like every write.
     pub async fn save_note(&self, group_id: Uuid, note_id: Uuid, text: String) -> Result<bool, CoreError> {
         let mut inner = self.inner.lock().await;
         let user = inner.user()?;
+        inner.may_write(group_id)?;
         let now = inner.now();
         let mut doc = inner.syncer().open_note(group_id, note_id)?;
         doc.set_text(&text);
@@ -1441,6 +1443,7 @@ mod tests {
         assert_eq!(block_on(b.list_groups()).unwrap()[0].role, "viewer");
         assert!(matches!(block_on(b.create_object(g, None, ObjectBody::Post(Post { text: "no".into() }))), Err(CoreError::Forbidden { .. })));
         assert!(matches!(block_on(b.delete_object(g, post)), Err(CoreError::Forbidden { .. })));
+        assert!(matches!(block_on(b.save_note(g, post, "no".into())), Err(CoreError::Forbidden { .. })), "a note's session is a write");
         let held = block_on(b.list_objects(g));
         assert!(held.iter().all(|o| !o.pending), "nothing entered the outbox: {held:?}");
         block_on(a.set_member_role(g, ub, "member".into())).unwrap();

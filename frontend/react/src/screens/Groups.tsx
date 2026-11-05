@@ -1,7 +1,8 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { type Client, describeError, type GroupView } from "../core";
+import { type FormEvent, useState } from "react";
+import type { Client, GroupView } from "../core";
 import { useLinkClick } from "../router";
 import type { SyncState } from "../sync";
+import { useRead, useWrite } from "./use";
 
 interface GroupRow extends GroupView {
   /** The profile's name, when the device can read it. */
@@ -15,61 +16,48 @@ export async function groupName(client: Client, group: GroupView): Promise<strin
   return profile?.body.type === "GroupProfile" ? profile.body.fields.name : undefined;
 }
 
+/** The groups as the list shows them: each subgroup under the group it belongs to, as deep as they go. */
+export function nested<T extends GroupView>(groups: T[]): { group: T; depth: number }[] {
+  const ids = new Set(groups.map((g) => g.id));
+  // A subgroup whose parent the user is not in stands on its own.
+  const parentOf = (g: T) => (g.parent_group_id && ids.has(g.parent_group_id) ? g.parent_group_id : undefined);
+  const under = (parent: string | undefined, depth: number): { group: T; depth: number }[] => groups.filter((g) => parentOf(g) === parent).flatMap((g) => [{ group: g, depth }, ...under(g.id, depth + 1)]);
+  return under(undefined, 0);
+}
+
 export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
-  const [groups, setGroups] = useState<GroupRow[] | undefined>();
-  const [error, setError] = useState<string | undefined>();
+  const read = useRead(
+    sync,
+    async (): Promise<GroupRow[]> => {
+      const views = await client.core.listGroups();
+      return Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g) })));
+    },
+    [client],
+  );
+  const write = useWrite(sync, read.reload);
   const [name, setName] = useState("");
   const [link, setLink] = useState("");
-  const [busy, setBusy] = useState(false);
   const onLink = useLinkClick();
+  const groups = read.data;
+  const error = write.error ?? read.error;
+  const busy = write.busy;
 
-  const load = useCallback(async () => {
-    try {
-      const views = await client.core.listGroups();
-      setGroups(await Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g) }))));
-      setError(undefined);
-    } catch (e) {
-      setError(describeError(e));
-    }
-  }, [client]);
-
-  useEffect(() => {
-    void load();
-  }, [load, sync.tick]);
-
-  const act = async (work: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await work();
-      setError(undefined);
-      await sync.syncNow();
-      await load();
-    } catch (e) {
-      setError(describeError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const create = (e: FormEvent) => {
+  const create = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    void act(async () => {
+    const created = await write.run(async () => {
       const id = await client.core.createGroup();
       await client.core.createObject(id, undefined, { type: "GroupProfile", fields: { name: trimmed, description: "", avatar: [], kind: "Group" } });
-      setName("");
     });
+    if (created) setName("");
   };
 
-  const join = (e: FormEvent) => {
+  const join = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = link.trim();
     if (!trimmed) return;
-    void act(async () => {
-      await client.core.join(trimmed);
-      setLink("");
-    });
+    if (await write.run(() => client.core.join(trimmed))) setLink("");
   };
 
   return (
@@ -82,12 +70,12 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
         <p className="notice">No groups yet. Create one, or paste an invite link.</p>
       ) : (
         <ul className="list">
-          {groups.map((g) => (
-            <li key={g.id}>
+          {nested(groups).map(({ group: g, depth }) => (
+            <li key={g.id} style={depth > 0 ? { paddingLeft: `${depth * 1.5}rem` } : undefined}>
               <a href={`/g/${g.id}`} onClick={onLink}>
                 {g.name ?? <span className="notice">{g.holds_keys ? "Unnamed group" : "Waiting for a member to approve this browser"}</span>}
               </a>
-              <span className="meta">{g.phase === "holder" ? "" : g.phase === "catching_up" ? "catching up" : g.holds_keys ? "new" : "no key yet"}</span>
+              <span className="meta">{[depth > 0 ? "subgroup" : "", g.phase === "holder" ? "" : g.phase === "catching_up" ? "catching up" : g.holds_keys ? "new" : "no key yet"].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
         </ul>

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
-import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam } from "../wasm/deappje_core.js";
+import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam, TransportSeam } from "../wasm/deappje_core.js";
 import { type Client, clientOver } from "./client";
 import { type CoreModule, loadCore } from "./load";
 import { softwareDeviceKey } from "./seams/deviceKey";
@@ -80,6 +80,7 @@ export class World {
   readonly clock = testClock(1_700_000_000_000);
   private n = 0;
   private u = 0;
+  private readonly clients: Client[] = [];
 
   constructor(
     readonly module: CoreModule,
@@ -97,13 +98,15 @@ export class World {
    * given it (`setSessionToken`), `restoreSession` yields the identity and
    * the device registers as `web`. Over `kept`, it is a browser reopened:
    * the same storage, secrets and key, the session read back from the
-   * secrets.
+   * secrets. `transport` stands between the core and the server when a
+   * scenario needs the network to fail in one place.
    */
-  async browser(userId: string, kept?: Kept): Promise<Browser> {
+  async browser(userId: string, kept?: Kept, transport: TransportSeam = this.server): Promise<Browser> {
     const n = ++this.n;
     const { storage, secrets, deviceSecret } = kept ?? { storage: memoryStorage(), secrets: memorySecrets(), deviceSecret: new Uint8Array(32).fill(n) };
     const clock = this.clock;
-    const client = clientOver(this.module, { transport: this.server, storage, secrets, deviceKey: softwareDeviceKey(this.module, deviceSecret), random: webRandom, clock, origin: ORIGIN });
+    const client = clientOver(this.module, { transport, storage, secrets, deviceKey: softwareDeviceKey(this.module, deviceSecret), random: webRandom, clock, origin: ORIGIN });
+    this.clients.push(client);
     const core = client.core;
     if (!kept) {
       const token = `tok-${n}`;
@@ -122,6 +125,7 @@ export class World {
     const kept: Kept = { storage: memoryStorage(), secrets: memorySecrets(), deviceSecret: new Uint8Array(32).fill(n) };
     const clock = this.clock;
     const client = clientOver(this.module, { transport: this.server, ...kept, deviceKey: softwareDeviceKey(this.module, kept.deviceSecret), random: webRandom, clock, origin: ORIGIN });
+    this.clients.push(client);
     return { client, core: client.core, userId: "", clock, ...kept, dispose: () => client.dispose() };
   }
 
@@ -137,7 +141,14 @@ export class World {
     this.server.sweep();
   }
 
-  free(): void {
+  /**
+   * Closes every browser of the world and frees the server once their
+   * calls in flight have settled: a core answers over the server until
+   * its last call is done (`Client.dispose`).
+   */
+  async free(): Promise<void> {
+    for (const client of this.clients) client.dispose();
+    await Promise.all(this.clients.map((client) => client.freed()));
     this.server.free();
   }
 }

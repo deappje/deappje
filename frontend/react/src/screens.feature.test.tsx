@@ -1,15 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Shell } from "./App";
-import type { Client } from "./core";
+import type { ObjectBody } from "./core";
+import { body } from "./core/objects";
 import { addMember, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { SignIn } from "./screens/SignIn";
-import { Timeline } from "./screens/Timeline";
-import { type SyncState, useSync } from "./sync";
+import { focus, go, indicator, leave, open, PNG, Screen } from "./screens/testing";
 
 // Feature suite, "Screens" (docs/01-deappje/03-testing.md): the React
 // screens under jsdom, each over a real client on the wasm ModelServer,
@@ -20,26 +19,7 @@ beforeAll(async () => {
   world = await World.open(16);
 });
 afterAll(() => world?.free());
-afterEach(cleanup);
-
-/** A screen as the app frames it: the Shell, the sync hook, the screen drawn from its state. */
-function Screen({ client, children }: { client: Client; children: (sync: SyncState) => ReactNode }) {
-  const sync = useSync(client, true, 60_000);
-  return (
-    <Shell signedIn onLink={() => {}} syncing={sync.syncing} syncError={sync.error} offline={sync.offline}>
-      {children(sync)}
-    </Shell>
-  );
-}
-
-/** The browser came to the front: the shell's wake-up. */
-function focus() {
-  act(() => {
-    window.dispatchEvent(new Event("focus"));
-  });
-}
-
-const indicator = () => document.querySelector("span.sync")!;
+afterEach(leave);
 
 describe("screens", () => {
   it("F60 sign-in shows the one button and, signed in, the groups list", async () => {
@@ -147,9 +127,10 @@ describe("screens", () => {
     await post(b, g, "second, by B");
     await syncAll(b, a);
 
-    render(<Screen client={a.client}>{(sync) => <Timeline client={a.client} groupId={g} userId={A} sync={sync} />}</Screen>);
+    open(a, `/g/${g}`);
     await screen.findByRole("heading", { name: "Us" });
-    const texts = () => screen.getAllByRole("listitem").map((li) => li.querySelector("p.text")?.textContent);
+    expect(screen.getByRole("heading", { name: "Timeline" })).toBeDefined();
+    const texts = () => [...document.querySelectorAll("ul.posts > li")].map((li) => li.querySelector("p.text")?.textContent);
     await waitFor(() => expect(texts()).toEqual(["second, by B", "first, by A"]));
     const item = (text: string) => screen.getByText(text).closest("li")!;
     expect(within(item("first, by A")).getByRole("button", { name: "Edit" })).toBeDefined();
@@ -208,6 +189,229 @@ describe("screens", () => {
     focus();
     await waitFor(() => expect(indicator().textContent).toBe(""));
     expect(indicator().getAttribute("title")).toBeNull();
+    a.dispose();
+  });
+
+  it("F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls, Money, Places in that order; each opens its list", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    const g = await newGroup(a, "Everything");
+    const make = (body: ObjectBody, parent?: string) => a.core.createObject(g, parent, body);
+    await post(a, g, "a post");
+    await make(body("Message", { text: "a message" }));
+    await make(body("Album", { title: "An album" }));
+    await make(body("TodoList", { title: "A list" }));
+    await make(body("Note", { title: "A note" }));
+    await make(body("Event", { title: "An event", starts: 1_800_000_000_000, ends: 1_800_003_600_000, all_day: false, location: "", yearly: false }));
+    await make(body("Poll", { question: "A poll?", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "Yes", pos: 1 }], multi: false }));
+    await make(body("ExpensePool", { title: "A pool", archived: false }));
+    await make(body("Venue", { name: "A place", category: "Pub", address: "", url: "", notes: "" }));
+    await a.core.sync();
+
+    open(a, `/g/${g}`);
+    await screen.findByRole("heading", { name: "Everything" });
+    const sections = within(screen.getByRole("navigation", { name: "Sections" }));
+    const titles = ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"];
+    expect(sections.getAllByRole("link").map((l) => l.textContent)).toEqual(titles);
+    const paths = ["", "/chat", "/photos", "/lists", "/notes", "/calendar", "/polls", "/money", "/places"];
+    expect(sections.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(paths.map((p) => `/g/${g}${p}`));
+    // A group opens on its timeline.
+    expect(sections.getByRole("link", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText("a post")).toBeDefined();
+
+    // Each opens its list, at a path of its own.
+    const shows = ["a post", "a message", "An album", "A list", "A note", "An event", "A poll?", "A pool", "A place"];
+    for (const [i, title] of titles.entries()) {
+      fireEvent.click(sections.getByRole("link", { name: title }));
+      expect(window.location.pathname).toBe(`/g/${g}${paths[i]}`);
+      expect(screen.getByRole("heading", { name: title, level: 2 })).toBeDefined();
+      expect(sections.getByRole("link", { name: title }).getAttribute("aria-current")).toBe("page");
+      expect(sections.getAllByRole("link").filter((l) => l.getAttribute("aria-current") === "page")).toHaveLength(1);
+      expect(within(document.querySelector("section.section") as HTMLElement).getByText(shows[i])).toBeDefined();
+      // The other sections' content is not on the page.
+      for (const other of shows.filter((_, j) => j !== i)) expect(screen.queryByText(other)).toBeNull();
+    }
+
+    // The path is the state: the page loaded again at a section's path opens that section,
+    // and the back button returns to the one before.
+    cleanup();
+    open(a, `/g/${g}/lists`);
+    await screen.findByRole("heading", { name: "Lists", level: 2 });
+    expect(screen.getByText("A list")).toBeDefined();
+    go(`/g/${g}/notes`);
+    expect(screen.getByRole("heading", { name: "Notes", level: 2 })).toBeDefined();
+    act(() => window.history.back());
+    await screen.findByRole("heading", { name: "Lists", level: 2 });
+    // A path the group does not have says so and keeps the sections.
+    go(`/g/${g}/nowhere`);
+    expect(screen.getByText("This group has no such page.")).toBeDefined();
+    expect(within(screen.getByRole("navigation", { name: "Sections" })).getAllByRole("link")).toHaveLength(9);
+    a.dispose();
+  });
+
+  it("F66 timeline, rich: a post with a photo shows the thumbnail; a comment and a reaction show under it; another member's post offers no edit or delete", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Rich");
+    await addMember(a, b, g);
+    await a.core.createObject(g, undefined, body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    await b.core.createObject(g, undefined, body("MemberProfile", { display_name: "Bob", avatar: [] }));
+    const mine = await post(a, g, "the beach");
+    const picture = { width: 4, height: 3, caption: "low tide", thumbnail: [...PNG] };
+    const photo = await a.core.createObject(g, mine, body("Photo", picture));
+    const bytes = Uint8Array.from({ length: 2000 }, (_, i) => (i * 31) % 256);
+    await a.core.editObject(g, photo, body("Photo", { ...picture, full: await a.core.uploadFile(g, photo, "full", bytes) }));
+    await syncAll(a, b);
+    await post(b, g, "from Bob");
+    const theirComment = await b.core.createObject(g, mine, body("Comment", { text: "lovely" }));
+    await b.core.createObject(g, mine, body("Reaction", { emoji: "❤️" }));
+    await syncAll(b, a);
+
+    open(a, `/g/${g}`);
+    await screen.findByText("the beach");
+    const entry = (text: string) => screen.getByText(text).closest("ul.posts > li") as HTMLElement;
+    const beach = within(entry("the beach"));
+
+    // The photo's thumbnail, straight from the object's value, under the post it belongs to.
+    const image = beach.getByRole("img", { name: "low tide" });
+    expect(image.getAttribute("src")).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...PNG))}`);
+    expect(beach.getByText("low tide", { selector: "figcaption" })).toBeDefined();
+    expect(within(entry("from Bob")).queryByRole("img")).toBeNull();
+
+    // Bob's comment and reaction under it, with whose they are.
+    const comment = within(beach.getByRole("list", { name: "Comments" })).getByText("lovely").closest("li")!;
+    expect(within(comment).getByText(/^Bob · /)).toBeDefined();
+    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["❤️ Bob"]);
+    expect(within(entry("from Bob")).queryByRole("list", { name: "Comments" })).toBeNull();
+    expect(within(entry("from Bob")).queryByRole("list", { name: "Reactions" })).toBeNull();
+
+    // Edit and delete on one's own only: the post, and the comment under it.
+    expect(within(entry("from Bob")).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(entry("from Bob")).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(comment).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(comment).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(beach.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+    expect(beach.getAllByRole("button", { name: "Delete" })).toHaveLength(1);
+
+    // Anna comments; her own comment is hers to edit.
+    fireEvent.change(beach.getByRole("textbox", { name: "Write a comment" }), { target: { value: "thanks" } });
+    fireEvent.click(beach.getByRole("button", { name: "Comment" }));
+    const own = (await beach.findByText("thanks")).closest("li")!;
+    expect(within(own).getByText(/^Anna · /)).toBeDefined();
+    expect(within(own).getByRole("button", { name: "Edit" })).toBeDefined();
+    expect(beach.getByRole("textbox", { name: "Write a comment" })).toHaveProperty("value", "");
+    fireEvent.click(within(own).getByRole("button", { name: "Edit" }));
+    fireEvent.change(beach.getByRole("textbox", { name: "Edit the comment" }), { target: { value: "thank you" } });
+    fireEvent.click(beach.getByRole("button", { name: "Save" }));
+    await beach.findByText("thank you");
+    expect((await ofType(a, g, "Comment")).map((c) => (c.body.fields as { text: string }).text).sort()).toEqual(["lovely", "thank you"]);
+
+    // Anna reacts: one reaction per person, so another choice changes it and the same takes it back.
+    const reacted = () => within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent);
+    fireEvent.click(beach.getByRole("button", { name: "React with 👍" }));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "👍 Anna"]));
+    expect(beach.getByRole("button", { name: "React with 👍" }).getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
+    fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "🎉 Anna"]));
+    expect((await ofType(a, g, "Reaction")).filter((r) => r.author === A)).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByText(/sending/)).toBeNull());
+    await b.core.sync();
+    expect((await ofType(b, g, "Reaction")).map((r) => [r.author, (r.body.fields as { emoji: string }).emoji]).sort()).toEqual([[A, "🎉"], [B, "❤️"]].sort());
+    expect((await ofType(b, g, "Comment")).map((c) => (c.body.fields as { text: string }).text).sort()).toEqual(["lovely", "thank you"]);
+    await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
+    fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob"]));
+    expect(beach.getByRole("button", { name: "React with 🎉" }).getAttribute("aria-pressed")).toBe("false");
+
+    // The full size comes through the core when the photo is opened.
+    const shown: Blob[] = [];
+    const revoked: string[] = [];
+    URL.createObjectURL = (blob: Blob) => `blob:test/${shown.push(blob)}`;
+    URL.revokeObjectURL = (url: string) => void revoked.push(url);
+    fireEvent.click(beach.getByRole("button", { name: "Show low tide full size" }));
+    await waitFor(() => expect(beach.getByRole("img", { name: "low tide" }).getAttribute("src")).toBe("blob:test/1"));
+    expect(new Uint8Array(await shown[0].arrayBuffer())).toEqual(bytes);
+    fireEvent.click(beach.getByRole("button", { name: "Show low tide small" }));
+    await waitFor(() => expect(beach.getByRole("img", { name: "low tide" }).getAttribute("src")).toMatch(/^data:image\/png/));
+    expect(revoked).toEqual(["blob:test/1"]);
+
+    // Deleting the post takes what is under it along.
+    await waitFor(() => expect(beach.getAllByRole("button", { name: "Delete" })[0]).toHaveProperty("disabled", false));
+    fireEvent.click(beach.getAllByRole("button", { name: "Delete" })[0]);
+    await waitFor(() => expect(screen.queryByText("the beach")).toBeNull());
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await b.core.sync();
+    expect(await b.core.readObject(g, photo)).toBeUndefined();
+    expect(await b.core.readObject(g, theirComment)).toBeUndefined();
+    expect(await ofType(b, g, "Reaction")).toEqual([]);
+    expect((await ofType(b, g, "Post")).map((o) => (o.body.fields as { text: string }).text)).toEqual(["from Bob"]);
+    a.dispose();
+    b.dispose();
+  });
+});
+
+// Not a scenario of 03-testing.md: what the app does when the core is
+// closed under a screen that is still there ("Remember this browser"
+// reopens the core; a test disposes its browser before the unmount). A
+// call into a freed wasm core is an uncaught "null pointer passed to rust"
+// that never answers, which is how this suite used to fail now and then.
+describe("a screen whose client was closed", () => {
+  it("asks the closed core for nothing: no sync on focus, no read after one, what it showed stays", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    await newGroup(a, "Family");
+    render(<Screen client={a.client}>{(sync) => <Groups client={a.client} sync={sync} />}</Screen>);
+    await screen.findByRole("link", { name: "Family" });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+
+    a.dispose();
+    focus();
+    fireEvent.change(screen.getByPlaceholderText("A new group's name"), { target: { value: "Never made" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await a.client.freed();
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.getByRole("link", { name: "Family" })).toBeDefined();
+    expect(screen.queryByText(/closed/)).toBeNull();
+    expect(indicator().textContent).toBe("");
+    expect(screen.getByRole("button", { name: "Create" })).toHaveProperty("disabled", false);
+  });
+
+  it("a sync in flight when the client closes finishes, and the screen is not told", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    await newGroup(a, "Friends");
+    render(<Screen client={a.client}>{(sync) => <Groups client={a.client} sync={sync} />}</Screen>);
+    await screen.findByRole("link", { name: "Friends" });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+
+    focus();
+    expect(indicator().textContent).toBe("syncing…");
+    a.dispose();
+    await a.client.freed();
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(screen.getByRole("link", { name: "Friends" })).toBeDefined();
+    expect(screen.queryByText(/closed/)).toBeNull();
+  });
+
+  it("a write made while a sync is in flight is sent by the sync that follows it", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    render(<Screen client={a.client}>{(sync) => <Groups client={a.client} sync={sync} />}</Screen>);
+    await screen.findByText("No groups yet. Create one, or paste an invite link.");
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+
+    // The sync of this focus is under way when the group is created.
+    focus();
+    expect(indicator().textContent).toBe("syncing…");
+    fireEvent.change(screen.getByPlaceholderText("A new group's name"), { target: { value: "Late" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("link", { name: "Late" });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await waitFor(() => expect(screen.queryByText("new")).toBeNull());
+    const g = (await a.core.listGroups())[0].id;
+    expect(await a.core.readObject(g, a.core.groupProfileId(g))).toMatchObject({ pending: false });
     a.dispose();
   });
 });
