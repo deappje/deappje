@@ -12,6 +12,7 @@ use crate::harness::{ModelServer, block_on};
 use crate::money::{Balance, ExpenseShare, Transfer};
 use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, SoftwareDeviceKey};
 use crate::timeline::{TimelineEntry, TimelineKind};
+use crate::unread::{GroupUnread, Section};
 
 const ORIGIN: &str = "https://app.example";
 
@@ -364,4 +365,95 @@ fn f73_poll_tallies_for_a_choice_and_for_dates() {
     assert!(block_on(a.core.poll_tally(g, food)).unwrap().closed);
     assert!(!block_on(b.core.poll_tally(g, food)).unwrap().closed);
     assert_eq!(block_on(a.core.poll_tally(g, Uuid::from_u128(99))), None);
+}
+
+// ---- F74: unread counts ----
+
+fn unread_in(u: &GroupUnread) -> Vec<(Section, u32)> {
+    assert_eq!(u.total, u.sections.iter().map(|s| s.count).sum::<u32>());
+    u.sections.iter().filter(|s| s.count > 0).map(|s| (s.section, s.count)).collect()
+}
+
+#[test]
+fn f74_unread_counts_follow_this_devices_own_markers() {
+    let (server, a, b, g) = two_in_a_group();
+    let unread = |d: &Device| unread_in(&block_on(d.core.unread(g)));
+    // What a device caught up on when it joined is history, not news.
+    assert_eq!((unread(&a), unread(&b)), (vec![], vec![]));
+
+    let post = a.create(g, None, ObjectBody::Post(Post { text: "hello".into() }));
+    a.create(g, None, ObjectBody::Message(Message { text: "one".into(), reply_to: None }));
+    a.create(g, None, ObjectBody::Message(Message { text: "two".into(), reply_to: None }));
+    assert_eq!(unread(&a), vec![], "one's own pending writes are not news");
+    a.sync();
+    b.sync();
+    assert_eq!(unread(&a), vec![], "nor once the server has them");
+    assert_eq!(unread(&b), vec![(Section::Timeline, 1), (Section::Chat, 2)]);
+    assert_eq!(block_on(b.core.unread_counts()), vec![block_on(b.core.unread(g))]);
+
+    // A marker is per section, and kept: the same after a restart.
+    block_on(b.core.mark_seen(g, Some(Section::Chat)));
+    assert_eq!(unread(&b), vec![(Section::Timeline, 1)]);
+    assert_eq!(unread_in(&block_on(b.reopened(&server).unread(g))), vec![(Section::Timeline, 1)]);
+    block_on(b.core.mark_seen(g, None));
+    assert_eq!(unread(&b), vec![]);
+
+    // A comment under the post is Timeline; a reaction is not news.
+    a.create(g, Some(post), ObjectBody::Comment(Comment { text: "and more".into() }));
+    a.create(g, Some(post), ObjectBody::Reaction(Reaction { emoji: "+1".into() }));
+    a.sync();
+    b.sync();
+    assert_eq!(unread(&b), vec![(Section::Timeline, 1)]);
+    block_on(b.core.mark_seen(g, Some(Section::Timeline)));
+
+    // Bob makes a list with an item; Anna ticks it. To Anna the list and the
+    // item are news until she looks, and her own tick is not; to Bob his item
+    // changed by someone else is.
+    let list = b.create(g, None, ObjectBody::TodoList(TodoList { title: "Shop".into() }));
+    let item = b.create(g, Some(list), ObjectBody::TodoItem(TodoItem { text: "milk".into(), ..Default::default() }));
+    b.sync();
+    a.sync();
+    assert_eq!(unread(&a), vec![(Section::Lists, 2)]);
+    block_on(a.core.mark_seen(g, Some(Section::Lists)));
+    a.clock.advance(60_000);
+    a.edit(g, item, ObjectBody::TodoItem(TodoItem { text: "milk".into(), done: true, ..Default::default() }));
+    a.sync();
+    assert_eq!(unread(&a), vec![], "her own tick, accepted by the server");
+    b.sync();
+    assert_eq!(unread(&b), vec![(Section::Lists, 1)]);
+    // Bob unticks it on his phone: his own write again, and on Anna's it is
+    // someone's edit of an item that is not hers.
+    b.clock.advance(120_000);
+    b.edit(g, item, ObjectBody::TodoItem(TodoItem { text: "milk".into(), done: false, ..Default::default() }));
+    b.sync();
+    assert_eq!(unread(&b), vec![]);
+    a.sync();
+    assert_eq!(unread(&a), vec![(Section::Lists, 1)]);
+
+    // Anna's second phone: its markers are its own. What it catches up on is
+    // seen; what comes after is not, whatever her first phone has looked at.
+    let a2 = Device::new(&server, 3, ANNA, NOON + HOUR_MS);
+    a2.sync();
+    for request in block_on(a.core.pending_key_requests()).unwrap() {
+        block_on(a.core.approve_key_request(request.request_id)).unwrap();
+    }
+    a2.sync();
+    assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![]);
+    b.create(g, None, ObjectBody::Venue(Venue { name: "Bar".into(), ..Default::default() }));
+    b.sync();
+    a.sync();
+    a2.sync();
+    assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![(Section::Places, 1)]);
+    assert_eq!(unread(&a), vec![(Section::Lists, 1), (Section::Places, 1)]);
+    block_on(a.core.mark_seen(g, None));
+    assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![(Section::Places, 1)], "seen on one device is not seen on another");
+
+    // A group the device does not hold has nothing unread, and marking it is nothing.
+    let elsewhere = Uuid::from_u128(77);
+    block_on(a.core.mark_seen(elsewhere, None));
+    assert_eq!(block_on(a.core.unread(elsewhere)), GroupUnread::none(elsewhere));
+    // Leaving forgets the markers with the group.
+    block_on(b.core.leave_group(g)).unwrap();
+    assert!(block_on(b.core.unread_counts()).is_empty());
+    assert!(b.storage.keys("u/".to_owned()).is_empty());
 }

@@ -384,6 +384,9 @@ struct Inner {
     /// A subgroup's parent, as the server last said, kept in the storage:
     /// what puts a subgroup's activity in its parent's timeline offline.
     parents: std::collections::BTreeMap<Uuid, Uuid>,
+    /// What this device has seen of each group it holds, kept in the
+    /// storage and never synced: the unread counts' memory.
+    seen: std::collections::BTreeMap<Uuid, crate::unread::Seen>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -499,6 +502,7 @@ impl Inner {
         if self.parents.remove(&group_id).is_some() {
             self.storage.delete(parent_path(group_id));
         }
+        self.forget_seen(group_id);
     }
 
     /// The group and the subgroups under it that the device holds, the
@@ -587,7 +591,14 @@ impl Core {
         let mut pins = crate::trust::Pins::new();
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
         let parents = Inner::load_parents(&*storage);
-        Arc::new(Core { inner: Mutex::new(Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents }) })
+        let seen = Inner::load_seen(&*storage);
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen };
+        // A group held before this device kept markers starts with all of
+        // it seen.
+        for group_id in inner.store.groups() {
+            inner.settle_seen(group_id);
+        }
+        Arc::new(Core { inner: Mutex::new(inner) })
     }
 
     /// This device's id.
@@ -877,7 +888,11 @@ impl Core {
                     let mut changed = false;
                     for e in events {
                         match e {
-                            SyncEvent::Applied { .. } | SyncEvent::Accepted { .. } | SyncEvent::BecameHolder => changed = true,
+                            SyncEvent::Applied { .. } | SyncEvent::BecameHolder => changed = true,
+                            SyncEvent::Accepted { id, seq } => {
+                                inner.own_write(g.id, id, seq);
+                                changed = true;
+                            }
                             SyncEvent::EditDropped { id } => {
                                 report.edits_dropped.push(DroppedEdit { group_id: g.id, object_id: id });
                                 changed = true;
@@ -890,6 +905,7 @@ impl Core {
                             _ => {}
                         }
                     }
+                    inner.settle_seen(g.id);
                     if changed {
                         report.changed.push(g.id);
                     }

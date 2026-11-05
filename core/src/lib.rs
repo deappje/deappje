@@ -22,7 +22,8 @@
 //! drive). Beside them the derivations, pure functions over what the
 //! device holds that every shell shows and none computes: [`civil`]
 //! (dates), [`timeline`], [`calendar`], [`money`] (shares, balances,
-//! settle up), [`polls`] (tallies).
+//! settle up), [`polls`] (tallies), [`unread`] (counts against this
+//! device's markers).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -55,6 +56,7 @@ pub mod timeline;
 pub mod transport;
 pub mod trust;
 pub mod types;
+pub mod unread;
 pub mod wasm;
 pub mod wire;
 

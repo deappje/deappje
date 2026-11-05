@@ -7,15 +7,116 @@
 
 use uuid::Uuid;
 
-use super::{Core, CoreError};
+use super::{Core, CoreError, Inner, ObjectView};
 use crate::calendar::CalendarEntry;
 use crate::civil::{DAY_MS, Date};
 use crate::money::{ExpenseShare, PoolBalances};
 use crate::polls::PollTally;
+use crate::shell::Storage;
+use crate::store::Phase;
 use crate::timeline::{TimelineEntry, TimelineKind};
+use crate::unread::{GroupUnread, Section, Seen};
 
 fn invalid(reason: &str) -> CoreError {
     CoreError::Invalid { reason: reason.to_owned() }
+}
+
+fn seen_path(group_id: Uuid) -> String {
+    format!("u/{group_id}")
+}
+
+/// The unread counts' memory: one record per group in the device's
+/// storage (`u/<group>`), beside the store and never synced.
+impl Inner {
+    pub(super) fn load_seen(storage: &dyn Storage) -> std::collections::BTreeMap<Uuid, Seen> {
+        let mut seen = std::collections::BTreeMap::new();
+        for key in storage.keys("u/".to_owned()) {
+            let Some(group_id) = key.strip_prefix("u/").and_then(|s| s.parse::<Uuid>().ok()) else { continue };
+            if let Some(record) = storage.get(key.clone()).and_then(|b| Seen::decode(&b)) {
+                seen.insert(group_id, record);
+            }
+        }
+        seen
+    }
+
+    fn save_seen(&self, group_id: Uuid) {
+        if let Some(seen) = self.seen.get(&group_id) {
+            self.storage.put(seen_path(group_id), seen.encode());
+        }
+    }
+
+    pub(super) fn forget_seen(&mut self, group_id: Uuid) {
+        if self.seen.remove(&group_id).is_some() {
+            self.storage.delete(seen_path(group_id));
+        }
+    }
+
+    /// The last seq of the group's log this device has: what "seen" marks.
+    fn head_of(&self, group_id: Uuid) -> i64 {
+        self.store.group(group_id).map_or(0, |g| g.rows.values().map(|r| r.seq).max().unwrap_or(0).max(g.acked_seq))
+    }
+
+    /// After a sync, and at open: a group the device holds gets its
+    /// markers, all of it seen, the first time it is a holder; the own
+    /// writes remembered for it are brought in step with its rows.
+    pub(super) fn settle_seen(&mut self, group_id: Uuid) {
+        let Some(group) = self.store.group(group_id) else { return };
+        match self.seen.get(&group_id) {
+            None if group.phase == Phase::Holder => {
+                let head = self.head_of(group_id);
+                self.seen.insert(group_id, Seen::all_at(head));
+            }
+            None => return,
+            Some(before) => {
+                let mut after = before.clone();
+                after.prune(|id| group.rows.get(&id).filter(|r| !r.deleted).map(|r| r.seq));
+                if after == *before {
+                    return;
+                }
+                self.seen.insert(group_id, after);
+            }
+        }
+        self.save_seen(group_id);
+    }
+
+    /// The server accepted this device's write of `id` at `seq`: not news
+    /// to the one who wrote it. Only an edit, or a write to another's
+    /// object, needs remembering: one's own new object never counts.
+    pub(super) fn own_write(&mut self, group_id: Uuid, id: Uuid, seq: i64) {
+        let Some(view) = self.view(group_id, id) else { return };
+        if Some(view.author) == self.user_id && view.edited_at_ms <= view.authored_at_ms {
+            return;
+        }
+        if let Some(seen) = self.seen.get_mut(&group_id) {
+            seen.wrote(id, seq);
+            self.save_seen(group_id);
+        }
+    }
+
+    /// The objects that can count as unread, with the parents that say
+    /// which section they are in: the rows above the lowest marker, opened,
+    /// and their ancestors.
+    fn views_above(&self, group_id: Uuid, seq: i64) -> Vec<ObjectView> {
+        let Some(group) = self.store.group(group_id) else { return Vec::new() };
+        let mut ids: std::collections::BTreeSet<Uuid> = group.rows.iter().filter(|(_, r)| !r.deleted && r.seq > seq).map(|(id, _)| *id).collect();
+        let mut todo: Vec<Uuid> = ids.iter().copied().collect();
+        while let Some(id) = todo.pop() {
+            if let Some(parent) = group.rows.get(&id).and_then(|r| r.parent_id)
+                && group.rows.contains_key(&parent)
+                && ids.insert(parent)
+            {
+                todo.push(parent);
+            }
+        }
+        ids.into_iter().filter_map(|id| self.view(group_id, id)).collect()
+    }
+
+    fn unread_of(&self, group_id: Uuid) -> GroupUnread {
+        match self.seen.get(&group_id) {
+            Some(seen) => crate::unread::count(group_id, &self.views_above(group_id, seen.lowest()), self.user_id, Some(seen)),
+            None => GroupUnread::none(group_id),
+        }
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
@@ -99,5 +200,36 @@ impl Core {
     pub async fn poll_tally(&self, group_id: Uuid, poll_id: Uuid) -> Option<PollTally> {
         let inner = self.inner.lock().await;
         crate::polls::tally(&inner.views(group_id), poll_id, inner.user_id, inner.now())
+    }
+
+    // ---- Unread ----
+
+    /// What changed in a group since this device last looked, per section
+    /// of the group's screen ([`crate::unread`]): the objects others made
+    /// or changed above each section's marker. The markers are this
+    /// device's own; a group it does not hold yet has nothing unread.
+    pub async fn unread(&self, group_id: Uuid) -> GroupUnread {
+        self.inner.lock().await.unread_of(group_id)
+    }
+
+    /// The unread counts of every group this device holds rows of, by
+    /// group id: what the groups list shows beside each.
+    pub async fn unread_counts(&self) -> Vec<GroupUnread> {
+        let inner = self.inner.lock().await;
+        inner.store.groups().into_iter().map(|g| inner.unread_of(g)).collect()
+    }
+
+    /// Marks a section of a group seen, or with no section the whole
+    /// group: everything the device holds of it now is no longer unread.
+    /// Kept in the device's storage; another device of the same user has
+    /// its own markers.
+    pub async fn mark_seen(&self, group_id: Uuid, section: Option<Section>) {
+        let mut inner = self.inner.lock().await;
+        inner.settle_seen(group_id);
+        let head = inner.head_of(group_id);
+        if let Some(seen) = inner.seen.get_mut(&group_id) {
+            seen.mark(section, head);
+            inner.save_seen(group_id);
+        }
     }
 }

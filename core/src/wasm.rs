@@ -399,6 +399,23 @@ export interface PollTally {
     leading: string[];
 }
 
+/** The sections of a group's screen, in the order the shells show them. */
+export type Section = "timeline" | "chat" | "photos" | "lists" | "notes" | "calendar" | "polls" | "money" | "places";
+
+export interface SectionUnread {
+    section: Section;
+    count: number;
+}
+
+/** A group's unread counts: what others made or changed since this device last looked. */
+export interface GroupUnread {
+    group_id: string;
+    /** The sum over its sections. */
+    total: number;
+    /** Every section in order, zeros included. */
+    sections: SectionUnread[];
+}
+
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
     kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
@@ -1036,6 +1053,28 @@ impl WasmCore {
             Some(found) => serialize(&found),
             None => Ok(JsValue::UNDEFINED),
         }
+    }
+
+    /// What changed in a group since this device last looked, per section
+    /// of the group's screen. The markers are this device's own.
+    #[wasm_bindgen(unchecked_return_type = "GroupUnread")]
+    pub async fn unread(&self, group_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.unread(id(&group_id, "groupId")?).await)
+    }
+
+    /// The unread counts of every group this device holds rows of: what
+    /// the groups list shows beside each.
+    #[wasm_bindgen(js_name = unreadCounts, unchecked_return_type = "GroupUnread[]")]
+    pub async fn unread_counts(&self) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.unread_counts().await)
+    }
+
+    /// Marks a section of a group seen, or with no section the whole group.
+    #[wasm_bindgen(js_name = markSeen, unchecked_return_type = "undefined")]
+    pub async fn mark_seen(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "Section | undefined")] section: JsValue) -> Result<JsValue, JsValue> {
+        let section = if section.is_undefined() || section.is_null() { None } else { Some(deserialize(section, "section")?) };
+        self.inner.mark_seen(id(&group_id, "groupId")?, section).await;
+        Ok(done())
     }
 
     // ---- Notes ----
