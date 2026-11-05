@@ -20,7 +20,12 @@ pub const ALPHABET: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
 /// The fingerprint of a device public key: the first 60 bits of its
 /// SHA-256 as twelve symbols in three groups, `xxxx-xxxx-xxxx`.
 pub fn fingerprint(public_key: &[u8; 32]) -> String {
-    let digest = sha256(public_key);
+    fingerprint_of_digest(&sha256(public_key))
+}
+
+/// The fingerprint from the SHA-256 of a public key, for what carries the
+/// hash and not the key (a pairing code).
+pub fn fingerprint_of_digest(digest: &[u8; 32]) -> String {
     let mut bits: u128 = 0;
     for b in &digest[..8] {
         bits = (bits << 8) | u128::from(*b);

@@ -409,10 +409,10 @@ export interface PollTally {
 }
 
 /** The sections of a group's screen, in the order the shells show them. */
-export type Section = "timeline" | "chat" | "photos" | "lists" | "notes" | "calendar" | "polls" | "money" | "places";
+export type GroupSection = "timeline" | "chat" | "photos" | "lists" | "notes" | "calendar" | "polls" | "money" | "places";
 
 export interface SectionUnread {
-    section: Section;
+    section: GroupSection;
     count: number;
 }
 
@@ -437,6 +437,21 @@ export interface ExportBundle {
     bytes: Uint8Array;
     groups: number;
     objects: number;
+}
+
+/**
+ * How `approvePairing` refuses a scan (its `name` is `PairingError`; a failure to approve a good code is a
+ * `CoreError` like any other).
+ */
+export interface PairingError extends Error {
+    /** The text is no pairing code; the device has no request this one may approve; the server offers another key than the device showed. */
+    kind: "not_a_code" | "no_request" | "mismatch";
+    /** The device scanned, but for `not_a_code`. */
+    device_id?: string;
+    /** `mismatch` only: the fingerprint of the key the QR was made from. */
+    shown?: string;
+    /** `mismatch` only: the fingerprint of the key the request carries. */
+    offered?: string;
 }
 
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
@@ -716,23 +731,44 @@ fn list<T>(items: &[T], one: impl Fn(&T) -> JsValue) -> JsValue {
 /// A failure as the shell catches it: an `Error` with the message, a
 /// `kind` naming the variant and, for the server's refusals, its `code`.
 fn js_error(e: CoreError) -> JsValue {
-    let (kind, code) = match &e {
-        CoreError::Api { code, .. } => ("api", Some(code.clone())),
-        CoreError::NotSignedIn => ("not_signed_in", None),
-        CoreError::NoKey { .. } => ("no_key", None),
-        CoreError::Invalid { .. } => ("invalid", None),
-        CoreError::Forbidden { .. } => ("forbidden", None),
-        CoreError::Unknown { .. } => ("unknown", None),
-        CoreError::Login { .. } => ("login", None),
-        CoreError::Link => ("link", None),
-        CoreError::Crypto { .. } => ("crypto", None),
-        CoreError::Pin { .. } => ("pin", None),
+    let code = match &e {
+        CoreError::Api { code, .. } => Some(code.clone()),
+        _ => None,
     };
-    let error = js_sys::Error::new(&e.to_string());
+    core_error(e.kind(), code, &e.to_string())
+}
+
+fn core_error(kind: &str, code: Option<String>, message: &str) -> JsValue {
+    let error = js_sys::Error::new(message);
     error.set_name("CoreError");
     Reflect::set(&error, &JsValue::from_str("kind"), &JsValue::from_str(kind)).expect("an Error takes a property");
     if let Some(code) = code {
         Reflect::set(&error, &JsValue::from_str("code"), &JsValue::from_str(&code)).expect("an Error takes a property");
+    }
+    error.into()
+}
+
+/// A refused scan as the shell catches it: an `Error` named
+/// `PairingError` with its `kind`; a failed approval is a `CoreError`.
+fn pairing_error(e: crate::pairing::PairingError) -> JsValue {
+    use crate::pairing::PairingError;
+    let message = e.to_string();
+    let (kind, device_id, fingerprints) = match e {
+        PairingError::NotACode => ("not_a_code", None, None),
+        PairingError::NoRequest { device_id } => ("no_request", Some(device_id), None),
+        PairingError::Mismatch { device_id, shown, offered } => ("mismatch", Some(device_id), Some((shown, offered))),
+        PairingError::Failed { kind, code, detail } => return core_error(&kind, code, &detail),
+    };
+    let error = js_sys::Error::new(&message);
+    error.set_name("PairingError");
+    let set = |name: &str, value: &str| Reflect::set(&error, &JsValue::from_str(name), &JsValue::from_str(value)).expect("an Error takes a property");
+    set("kind", kind);
+    if let Some(device_id) = device_id {
+        set("device_id", &device_id.to_string());
+    }
+    if let Some((shown, offered)) = fingerprints {
+        set("shown", &shown);
+        set("offered", &offered);
     }
     error.into()
 }
@@ -1100,7 +1136,7 @@ impl WasmCore {
 
     /// Marks a section of a group seen, or with no section the whole group.
     #[wasm_bindgen(js_name = markSeen, unchecked_return_type = "undefined")]
-    pub async fn mark_seen(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "Section | undefined")] section: JsValue) -> Result<JsValue, JsValue> {
+    pub async fn mark_seen(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "GroupSection | undefined")] section: JsValue) -> Result<JsValue, JsValue> {
         let section = if section.is_undefined() || section.is_null() { None } else { Some(deserialize(section, "section")?) };
         self.inner.mark_seen(id(&group_id, "groupId")?, section).await;
         Ok(done())
@@ -1117,6 +1153,26 @@ impl WasmCore {
     #[wasm_bindgen(js_name = exportAll, unchecked_return_type = "ExportBundle")]
     pub async fn export_all(&self) -> Result<JsValue, JsValue> {
         Ok(export_to_js(&self.inner.export_all().await))
+    }
+
+    // ---- Pairing ----
+
+    /// What this device's pairing QR says: `deappje://pair/<device
+    /// id>/<hash of its public key>`, for the shell to draw.
+    #[wasm_bindgen(js_name = pairingCode, unchecked_return_type = "string")]
+    pub async fn pairing_code(&self) -> JsValue {
+        JsValue::from_str(&self.inner.pairing_code().await)
+    }
+
+    /// The holder's side of a scan: approves the open key requests of the
+    /// device the scanned text names, when the key each carries hashes to
+    /// what the text says. Rejects with a `PairingError` when the text is
+    /// no code, the device has no request, or the server offers another
+    /// key (nothing is approved then); with a `CoreError` when approving
+    /// itself failed.
+    #[wasm_bindgen(js_name = approvePairing, unchecked_return_type = "PendingRequestView[]")]
+    pub async fn approve_pairing(&self, scanned: String) -> Result<JsValue, JsValue> {
+        Ok(list(&self.inner.approve_pairing(scanned).await.map_err(pairing_error)?, pending_to_js))
     }
 
     // ---- Notes ----

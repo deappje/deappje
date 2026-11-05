@@ -10,9 +10,10 @@ use crate::calendar::CalendarKind;
 use crate::civil::{DAY_MS, Date, HOUR_MS};
 use crate::harness::{ModelServer, block_on};
 use crate::money::{Balance, ExpenseShare, Transfer};
+use crate::pairing::PairingError;
 use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, SoftwareDeviceKey};
 use crate::timeline::{TimelineEntry, TimelineKind};
-use crate::unread::{GroupUnread, Section};
+use crate::unread::{GroupUnread, GroupSection};
 
 const ORIGIN: &str = "https://app.example";
 
@@ -369,7 +370,7 @@ fn f73_poll_tallies_for_a_choice_and_for_dates() {
 
 // ---- F74: unread counts ----
 
-fn unread_in(u: &GroupUnread) -> Vec<(Section, u32)> {
+fn unread_in(u: &GroupUnread) -> Vec<(GroupSection, u32)> {
     assert_eq!(u.total, u.sections.iter().map(|s| s.count).sum::<u32>());
     u.sections.iter().filter(|s| s.count > 0).map(|s| (s.section, s.count)).collect()
 }
@@ -388,13 +389,13 @@ fn f74_unread_counts_follow_this_devices_own_markers() {
     a.sync();
     b.sync();
     assert_eq!(unread(&a), vec![], "nor once the server has them");
-    assert_eq!(unread(&b), vec![(Section::Timeline, 1), (Section::Chat, 2)]);
+    assert_eq!(unread(&b), vec![(GroupSection::Timeline, 1), (GroupSection::Chat, 2)]);
     assert_eq!(block_on(b.core.unread_counts()), vec![block_on(b.core.unread(g))]);
 
     // A marker is per section, and kept: the same after a restart.
-    block_on(b.core.mark_seen(g, Some(Section::Chat)));
-    assert_eq!(unread(&b), vec![(Section::Timeline, 1)]);
-    assert_eq!(unread_in(&block_on(b.reopened(&server).unread(g))), vec![(Section::Timeline, 1)]);
+    block_on(b.core.mark_seen(g, Some(GroupSection::Chat)));
+    assert_eq!(unread(&b), vec![(GroupSection::Timeline, 1)]);
+    assert_eq!(unread_in(&block_on(b.reopened(&server).unread(g))), vec![(GroupSection::Timeline, 1)]);
     block_on(b.core.mark_seen(g, None));
     assert_eq!(unread(&b), vec![]);
 
@@ -403,8 +404,8 @@ fn f74_unread_counts_follow_this_devices_own_markers() {
     a.create(g, Some(post), ObjectBody::Reaction(Reaction { emoji: "+1".into() }));
     a.sync();
     b.sync();
-    assert_eq!(unread(&b), vec![(Section::Timeline, 1)]);
-    block_on(b.core.mark_seen(g, Some(Section::Timeline)));
+    assert_eq!(unread(&b), vec![(GroupSection::Timeline, 1)]);
+    block_on(b.core.mark_seen(g, Some(GroupSection::Timeline)));
 
     // Bob makes a list with an item; Anna ticks it. To Anna the list and the
     // item are news until she looks, and her own tick is not; to Bob his item
@@ -413,14 +414,14 @@ fn f74_unread_counts_follow_this_devices_own_markers() {
     let item = b.create(g, Some(list), ObjectBody::TodoItem(TodoItem { text: "milk".into(), ..Default::default() }));
     b.sync();
     a.sync();
-    assert_eq!(unread(&a), vec![(Section::Lists, 2)]);
-    block_on(a.core.mark_seen(g, Some(Section::Lists)));
+    assert_eq!(unread(&a), vec![(GroupSection::Lists, 2)]);
+    block_on(a.core.mark_seen(g, Some(GroupSection::Lists)));
     a.clock.advance(60_000);
     a.edit(g, item, ObjectBody::TodoItem(TodoItem { text: "milk".into(), done: true, ..Default::default() }));
     a.sync();
     assert_eq!(unread(&a), vec![], "her own tick, accepted by the server");
     b.sync();
-    assert_eq!(unread(&b), vec![(Section::Lists, 1)]);
+    assert_eq!(unread(&b), vec![(GroupSection::Lists, 1)]);
     // Bob unticks it on his phone: his own write again, and on Anna's it is
     // someone's edit of an item that is not hers.
     b.clock.advance(120_000);
@@ -428,7 +429,7 @@ fn f74_unread_counts_follow_this_devices_own_markers() {
     b.sync();
     assert_eq!(unread(&b), vec![]);
     a.sync();
-    assert_eq!(unread(&a), vec![(Section::Lists, 1)]);
+    assert_eq!(unread(&a), vec![(GroupSection::Lists, 1)]);
 
     // Anna's second phone: its markers are its own. What it catches up on is
     // seen; what comes after is not, whatever her first phone has looked at.
@@ -443,10 +444,10 @@ fn f74_unread_counts_follow_this_devices_own_markers() {
     b.sync();
     a.sync();
     a2.sync();
-    assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![(Section::Places, 1)]);
-    assert_eq!(unread(&a), vec![(Section::Lists, 1), (Section::Places, 1)]);
+    assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![(GroupSection::Places, 1)]);
+    assert_eq!(unread(&a), vec![(GroupSection::Lists, 1), (GroupSection::Places, 1)]);
     block_on(a.core.mark_seen(g, None));
-    assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![(Section::Places, 1)], "seen on one device is not seen on another");
+    assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![(GroupSection::Places, 1)], "seen on one device is not seen on another");
 
     // A group the device does not hold has nothing unread, and marking it is nothing.
     let elsewhere = Uuid::from_u128(77);
@@ -637,4 +638,70 @@ fn f76_the_export_is_an_archive_a_person_reads_without_the_app() {
     assert!(String::from_utf8_lossy(&files["index.html"]).contains("Side chat</a> <small>in Us</small>"));
     assert_eq!(block_on(b.core.export_all()).groups, 1, "Bob is not in the subgroup");
     assert!(matches!(block_on(b.core.export_group(sub)), Err(CoreError::NoKey { .. })));
+}
+
+// ---- F77: pairing by scan ----
+
+#[test]
+fn f77_a_scan_approves_the_requests_whose_key_hashes_to_the_code() {
+    let server = Arc::new(ModelServer::new(ORIGIN, [9; 32]));
+    let a = Device::new(&server, 1, ANNA, NOON);
+    let g = block_on(a.core.create_group(None)).unwrap();
+    let g2 = block_on(a.core.create_group(None)).unwrap();
+    let post = a.create(g, None, ObjectBody::Post(Post { text: "hello".into() }));
+    a.sync();
+
+    // Anna's new phone: signed in, registered, and at its first sync it asks
+    // for the keys of both her groups. Its QR says who it is.
+    let a2 = Device::new(&server, 2, ANNA, NOON);
+    let code = block_on(a2.core.pairing_code());
+    let device = block_on(a2.core.device_id());
+    assert!(code.starts_with(&format!("deappje://pair/{device}/")), "{code}");
+    assert_eq!(block_on(a2.core.pairing_code()), code, "the same at every call");
+    assert_eq!(block_on(a.core.approve_pairing(code.clone())), Err(PairingError::NoRequest { device_id: device }), "it has not asked yet");
+    a2.sync();
+
+    // One scan approves both, and names them.
+    let approved = block_on(a.core.approve_pairing(format!(" {code}\n"))).unwrap();
+    let mut groups: Vec<Uuid> = approved.iter().map(|r| r.group_id).collect();
+    groups.sort();
+    let mut expected = vec![g, g2];
+    expected.sort();
+    assert_eq!(groups, expected);
+    assert!(approved.iter().all(|r| r.device_id == device && r.user_id == ANNA && r.fingerprint == block_on(a2.core.fingerprint()) && r.invite_verified.is_none()));
+    assert!(block_on(a.core.pending_key_requests()).unwrap().is_empty());
+    let report = a2.sync();
+    assert_eq!(report.keys_received.len(), 2, "{report:?}");
+    a.sync();
+    a2.sync();
+    assert!(block_on(a2.core.read_object(g, post)).is_some());
+    assert_eq!(block_on(a.core.approve_pairing(code.clone())), Err(PairingError::NoRequest { device_id: device }), "nothing is left to approve");
+
+    // What is no code approves nothing.
+    for text in ["", "hello", "https://app.example/join/abc#def", &code[..code.len() - 2]] {
+        assert_eq!(block_on(a.core.approve_pairing(text.to_owned())), Err(PairingError::NotACode), "{text}");
+    }
+
+    // A hostile server offers another key under a third phone's id: the scan
+    // sees that it is not the key the phone showed, and nothing is wrapped.
+    let a3 = Device::new(&server, 3, ANNA, NOON);
+    a3.sync();
+    let code3 = block_on(a3.core.pairing_code());
+    let device3 = block_on(a3.core.device_id());
+    let theirs = [0x42; 32];
+    server.devices.swap_public_key(device3, theirs);
+    assert_eq!(
+        block_on(a.core.approve_pairing(code3.clone())),
+        Err(PairingError::Mismatch { device_id: device3, shown: block_on(a3.core.fingerprint()), offered: crate::trust::fingerprint(&theirs) })
+    );
+    assert_eq!(block_on(a.core.pending_key_requests()).unwrap().len(), 2, "still pending");
+    assert!(a3.sync().keys_received.is_empty());
+
+    // A good code and no network: the approval failed, as an `api` failure.
+    server.devices.swap_public_key(device3, a3.key.public_key_bytes().try_into().unwrap());
+    server.set_outage(true);
+    assert!(matches!(block_on(a.core.approve_pairing(code3.clone())), Err(PairingError::Failed { ref kind, code: Some(ref code), .. }) if kind == "api" && code == "unavailable"));
+    server.set_outage(false);
+    assert_eq!(block_on(a.core.approve_pairing(code3)).unwrap().len(), 2);
+    assert_eq!(a3.sync().keys_received.len(), 2);
 }

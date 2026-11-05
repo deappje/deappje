@@ -114,6 +114,24 @@ impl fmt::Display for CoreError {
 
 impl std::error::Error for CoreError {}
 
+impl CoreError {
+    /// The variant's name as the browser's bindings carry it (`kind`).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            CoreError::Api { .. } => "api",
+            CoreError::NotSignedIn => "not_signed_in",
+            CoreError::NoKey { .. } => "no_key",
+            CoreError::Invalid { .. } => "invalid",
+            CoreError::Forbidden { .. } => "forbidden",
+            CoreError::Unknown { .. } => "unknown",
+            CoreError::Login { .. } => "login",
+            CoreError::Link => "link",
+            CoreError::Crypto { .. } => "crypto",
+            CoreError::Pin { .. } => "pin",
+        }
+    }
+}
+
 fn code_name(code: Code) -> &'static str {
     match code {
         Code::InvalidArgument => "invalid_argument",

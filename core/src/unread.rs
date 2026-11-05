@@ -37,7 +37,7 @@ use crate::schema::{Message as _, ObjectType};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
 #[serde(rename_all = "snake_case")]
-pub enum Section {
+pub enum GroupSection {
     /// Posts and what hangs under them.
     Timeline,
     /// Messages and what hangs under them.
@@ -58,31 +58,31 @@ pub enum Section {
     Places,
 }
 
-impl Section {
+impl GroupSection {
     /// Every section, in order.
-    pub const ALL: [Section; 9] = [Section::Timeline, Section::Chat, Section::Photos, Section::Lists, Section::Notes, Section::Calendar, Section::Polls, Section::Money, Section::Places];
+    pub const ALL: [GroupSection; 9] = [GroupSection::Timeline, GroupSection::Chat, GroupSection::Photos, GroupSection::Lists, GroupSection::Notes, GroupSection::Calendar, GroupSection::Polls, GroupSection::Money, GroupSection::Places];
 
     fn number(self) -> u32 {
         self as u32
     }
 
-    fn from_number(n: u32) -> Option<Section> {
-        Section::ALL.get(n as usize).copied()
+    fn from_number(n: u32) -> Option<GroupSection> {
+        GroupSection::ALL.get(n as usize).copied()
     }
 
     /// The section a root object of the type opens, or a child of the type
     /// belongs to when its root is not held.
-    fn of_type(object_type: ObjectType) -> Option<Section> {
+    fn of_type(object_type: ObjectType) -> Option<GroupSection> {
         match object_type {
-            ObjectType::Post => Some(Section::Timeline),
-            ObjectType::Message => Some(Section::Chat),
-            ObjectType::Album | ObjectType::Photo => Some(Section::Photos),
-            ObjectType::TodoList | ObjectType::TodoItem => Some(Section::Lists),
-            ObjectType::Note | ObjectType::NoteUpdate => Some(Section::Notes),
-            ObjectType::Event => Some(Section::Calendar),
-            ObjectType::Poll | ObjectType::Vote => Some(Section::Polls),
-            ObjectType::ExpensePool | ObjectType::Expense | ObjectType::Settlement | ObjectType::TicketShare => Some(Section::Money),
-            ObjectType::Venue => Some(Section::Places),
+            ObjectType::Post => Some(GroupSection::Timeline),
+            ObjectType::Message => Some(GroupSection::Chat),
+            ObjectType::Album | ObjectType::Photo => Some(GroupSection::Photos),
+            ObjectType::TodoList | ObjectType::TodoItem => Some(GroupSection::Lists),
+            ObjectType::Note | ObjectType::NoteUpdate => Some(GroupSection::Notes),
+            ObjectType::Event => Some(GroupSection::Calendar),
+            ObjectType::Poll | ObjectType::Vote => Some(GroupSection::Polls),
+            ObjectType::ExpensePool | ObjectType::Expense | ObjectType::Settlement | ObjectType::TicketShare => Some(GroupSection::Money),
+            ObjectType::Venue => Some(GroupSection::Places),
             ObjectType::GroupProfile | ObjectType::MemberProfile | ObjectType::InviteSecret | ObjectType::Comment | ObjectType::Reaction => None,
         }
     }
@@ -93,7 +93,7 @@ impl Section {
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct SectionUnread {
     /// The section.
-    pub section: Section,
+    pub section: GroupSection,
     /// How many.
     pub count: u32,
 }
@@ -113,7 +113,7 @@ pub struct GroupUnread {
 impl GroupUnread {
     /// Nothing unread.
     pub fn none(group_id: Uuid) -> GroupUnread {
-        GroupUnread { group_id, total: 0, sections: Section::ALL.iter().map(|s| SectionUnread { section: *s, count: 0 }).collect() }
+        GroupUnread { group_id, total: 0, sections: GroupSection::ALL.iter().map(|s| SectionUnread { section: *s, count: 0 }).collect() }
     }
 }
 
@@ -142,30 +142,30 @@ message! {
 /// seqs of its own accepted writes above them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Seen {
-    markers: BTreeMap<Section, i64>,
+    markers: BTreeMap<GroupSection, i64>,
     own: BTreeMap<Uuid, i64>,
 }
 
 impl Seen {
     /// Everything through `seq` seen in every section.
     pub fn all_at(seq: i64) -> Seen {
-        Seen { markers: Section::ALL.iter().map(|s| (*s, seq)).collect(), own: BTreeMap::new() }
+        Seen { markers: GroupSection::ALL.iter().map(|s| (*s, seq)).collect(), own: BTreeMap::new() }
     }
 
     /// The marker of a section; 0 before it was ever marked.
-    pub fn marker(&self, section: Section) -> i64 {
+    pub fn marker(&self, section: GroupSection) -> i64 {
         self.markers.get(&section).copied().unwrap_or(0)
     }
 
     /// The lowest marker of all: nothing at or below it can be unread.
     pub fn lowest(&self) -> i64 {
-        Section::ALL.iter().map(|s| self.marker(*s)).min().unwrap_or(0)
+        GroupSection::ALL.iter().map(|s| self.marker(*s)).min().unwrap_or(0)
     }
 
     /// Marks a section, or every section, seen through `seq`. A marker
     /// never goes back. Own writes every marker has passed are forgotten.
-    pub fn mark(&mut self, section: Option<Section>, seq: i64) {
-        for s in Section::ALL.iter().filter(|s| section.is_none_or(|only| only == **s)) {
+    pub fn mark(&mut self, section: Option<GroupSection>, seq: i64) {
+        for s in GroupSection::ALL.iter().filter(|s| section.is_none_or(|only| only == **s)) {
             let marker = self.markers.entry(*s).or_insert(0);
             *marker = (*marker).max(seq);
         }
@@ -197,13 +197,13 @@ impl Seen {
     /// then starts with everything seen).
     pub fn decode(bytes: &[u8]) -> Option<Seen> {
         let record = SeenRecord::decode(bytes).ok()?;
-        Some(Seen { markers: record.markers.iter().filter_map(|m| Some((Section::from_number(m.section)?, m.seq))).collect(), own: record.own.iter().map(|o| (o.id, o.seq)).collect() })
+        Some(Seen { markers: record.markers.iter().filter_map(|m| Some((GroupSection::from_number(m.section)?, m.seq))).collect(), own: record.own.iter().map(|o| (o.id, o.seq)).collect() })
     }
 }
 
 /// The section an object belongs to: its root's, or its own type's when
 /// the root is not held.
-pub fn section_of(o: &ObjectView, by_id: &BTreeMap<Uuid, &ObjectView>) -> Option<Section> {
+pub fn section_of(o: &ObjectView, by_id: &BTreeMap<Uuid, &ObjectView>) -> Option<GroupSection> {
     let mut at = o;
     // A parent chain is short; the bound only stops a cycle a hostile
     // writer could make.
@@ -213,7 +213,7 @@ pub fn section_of(o: &ObjectView, by_id: &BTreeMap<Uuid, &ObjectView>) -> Option
             None => break,
         }
     }
-    if at.parent_id.is_none() { Section::of_type(at.body.object_type()) } else { Section::of_type(o.body.object_type()) }
+    if at.parent_id.is_none() { GroupSection::of_type(at.body.object_type()) } else { GroupSection::of_type(o.body.object_type()) }
 }
 
 /// The unread counts of a group's objects for the signed-in user `me`,
@@ -254,7 +254,7 @@ mod tests {
         ObjectView { id: Uuid::from_u128(id), parent_id: parent.map(Uuid::from_u128), author, authored_at_ms: 10, edited_at_ms: 10, seq, pending: false, body }
     }
 
-    fn counts(u: &GroupUnread) -> Vec<(Section, u32)> {
+    fn counts(u: &GroupUnread) -> Vec<(GroupSection, u32)> {
         u.sections.iter().filter(|s| s.count > 0).map(|s| (s.section, s.count)).collect()
     }
 
@@ -298,7 +298,7 @@ mod tests {
         let unread = count(G, &objects, Some(ME), Some(&Seen::default()));
         assert_eq!(
             counts(&unread),
-            vec![(Section::Timeline, 3), (Section::Chat, 3), (Section::Photos, 3), (Section::Lists, 3), (Section::Notes, 2), (Section::Calendar, 1), (Section::Polls, 2), (Section::Money, 4), (Section::Places, 2)]
+            vec![(GroupSection::Timeline, 3), (GroupSection::Chat, 3), (GroupSection::Photos, 3), (GroupSection::Lists, 3), (GroupSection::Notes, 2), (GroupSection::Calendar, 1), (GroupSection::Polls, 2), (GroupSection::Money, 4), (GroupSection::Places, 2)]
         );
         assert_eq!(unread.total, 23);
         assert_eq!(unread.sections.len(), 9, "every section, zeros included");
@@ -313,11 +313,11 @@ mod tests {
             obj(3, None, BOB, 9, ObjectBody::Message(Message { text: "m".into(), reply_to: None })),
         ];
         let mut seen = Seen::all_at(4);
-        assert_eq!(counts(&count(G, &objects, Some(ME), Some(&seen))), vec![(Section::Timeline, 1), (Section::Chat, 2)]);
-        seen.mark(Some(Section::Chat), 6);
-        assert_eq!(counts(&count(G, &objects, Some(ME), Some(&seen))), vec![(Section::Timeline, 1), (Section::Chat, 1)]);
-        seen.mark(Some(Section::Chat), 2);
-        assert_eq!(seen.marker(Section::Chat), 6);
+        assert_eq!(counts(&count(G, &objects, Some(ME), Some(&seen))), vec![(GroupSection::Timeline, 1), (GroupSection::Chat, 2)]);
+        seen.mark(Some(GroupSection::Chat), 6);
+        assert_eq!(counts(&count(G, &objects, Some(ME), Some(&seen))), vec![(GroupSection::Timeline, 1), (GroupSection::Chat, 1)]);
+        seen.mark(Some(GroupSection::Chat), 2);
+        assert_eq!(seen.marker(GroupSection::Chat), 6);
         seen.mark(None, 9);
         assert_eq!(count(G, &objects, Some(ME), Some(&seen)).total, 0);
         assert_eq!(Seen::decode(&seen.encode()), Some(seen));
@@ -338,7 +338,7 @@ mod tests {
         let mut seen = Seen::all_at(0);
         // My message and my post (only I edit a post) are mine; my item was
         // edited by someone; Bob's item is Bob's; the pending edit is mine.
-        assert_eq!(counts(&count(G, &objects, Some(ME), Some(&seen))), vec![(Section::Lists, 2)]);
+        assert_eq!(counts(&count(G, &objects, Some(ME), Some(&seen))), vec![(GroupSection::Lists, 2)]);
         // This device ticked both: the server accepted its writes at 6 and 8.
         seen.wrote(Uuid::from_u128(2), 6);
         seen.wrote(Uuid::from_u128(4), 8);
@@ -348,7 +348,7 @@ mod tests {
         // remembered write is dropped.
         let mut later = objects.clone();
         later[3].seq = 12;
-        assert_eq!(counts(&count(G, &later, Some(ME), Some(&seen))), vec![(Section::Lists, 1)]);
+        assert_eq!(counts(&count(G, &later, Some(ME), Some(&seen))), vec![(GroupSection::Lists, 1)]);
         seen.prune(|id| later.iter().find(|o| o.id == id).map(|o| o.seq));
         assert_eq!(seen.own.keys().copied().collect::<Vec<_>>(), vec![Uuid::from_u128(2)]);
         // Marking past a remembered write forgets it.

@@ -7,16 +7,18 @@
 
 use uuid::Uuid;
 
-use super::{Core, CoreError, Inner, ObjectView};
+use super::{Core, CoreError, Inner, ObjectView, PendingRequestView};
 use crate::calendar::CalendarEntry;
 use crate::civil::{DAY_MS, Date};
 use crate::export::{ExportBundle, GroupData, Origin};
+use crate::keys::KeyExchange;
 use crate::money::{ExpenseShare, PoolBalances};
+use crate::pairing::{PairingCode, PairingError};
 use crate::polls::PollTally;
-use crate::shell::Storage;
+use crate::shell::{DeviceKeyExt as _, Storage};
 use crate::store::Phase;
 use crate::timeline::{TimelineEntry, TimelineKind};
-use crate::unread::{GroupUnread, Section, Seen};
+use crate::unread::{GroupUnread, GroupSection, Seen};
 
 fn invalid(reason: &str) -> CoreError {
     CoreError::Invalid { reason: reason.to_owned() }
@@ -126,7 +128,7 @@ impl Inner {
     }
 
     fn export_origin(&self) -> Origin {
-        Origin { exported_at_ms: self.now(), user_id: self.user_id, device_id: self.device_id, fingerprint: crate::trust::fingerprint(&crate::shell::DeviceKeyExt::public_key(&*self.device_key)) }
+        Origin { exported_at_ms: self.now(), user_id: self.user_id, device_id: self.device_id, fingerprint: crate::trust::fingerprint(&self.device_key.public_key()) }
     }
 
     fn unread_of(&self, group_id: Uuid) -> GroupUnread {
@@ -241,7 +243,7 @@ impl Core {
     /// group: everything the device holds of it now is no longer unread.
     /// Kept in the device's storage; another device of the same user has
     /// its own markers.
-    pub async fn mark_seen(&self, group_id: Uuid, section: Option<Section>) {
+    pub async fn mark_seen(&self, group_id: Uuid, section: Option<GroupSection>) {
         let mut inner = self.inner.lock().await;
         inner.settle_seen(group_id);
         let head = inner.head_of(group_id);
@@ -275,5 +277,55 @@ impl Core {
         let ids: Vec<Uuid> = inner.store.groups().into_iter().filter(|g| inner.keyring.holds(*g)).collect();
         let groups: Vec<GroupData> = ids.into_iter().map(|g| inner.export_data(g)).collect();
         crate::export::bundle(&groups, &inner.export_origin(), true)
+    }
+
+    // ---- Pairing ----
+
+    /// What this device's pairing QR says ([`crate::pairing`]): its id and
+    /// the hash of its public key, as text for the shell to draw. A holder
+    /// scans it once the device has asked for keys (it asks at its first
+    /// sync) and hands the text to [`Core::approve_pairing`].
+    pub async fn pairing_code(&self) -> String {
+        let inner = self.inner.lock().await;
+        PairingCode::of(inner.device_id, &inner.device_key.public_key()).text()
+    }
+
+    /// The holder's side of a scan (`02-device.md`, "By QR scan"): finds
+    /// the open key requests of the device the scanned text names, checks
+    /// that the public key each carries hashes to what the text says, and
+    /// approves them all (one per group that device asked for and this
+    /// one holds). Answers the requests approved. Nothing is approved on
+    /// [`PairingError::Mismatch`]: the server offers another key than the
+    /// device showed.
+    pub async fn approve_pairing(&self, scanned: String) -> Result<Vec<PendingRequestView>, PairingError> {
+        let code = PairingCode::parse(&scanned).ok_or(PairingError::NotACode)?;
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        let secrets = inner.invite_secrets();
+        let pending = crate::keys::pending_requests_for(inner.device_id, &inner.connect, |invite_id| secrets.iter().find(|(id, _)| *id == invite_id).map(|(_, s)| s.clone())).await.map_err(CoreError::from)?;
+        let theirs: Vec<crate::keys::PendingRequest> = pending.into_iter().filter(|p| p.request.device.id == code.device_id).collect();
+        if theirs.is_empty() {
+            return Err(PairingError::NoRequest { device_id: code.device_id });
+        }
+        if let Some(other) = theirs.iter().find(|p| !code.matches(&p.request.device.public_key)) {
+            return Err(PairingError::Mismatch { device_id: code.device_id, shown: code.fingerprint(), offered: other.fingerprint.clone() });
+        }
+        let mut approved = Vec::new();
+        for p in theirs {
+            let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
+            kx.approve(&inner.connect, &p.request).await.map_err(CoreError::from)?;
+            inner.persist_trust(Some(p.request.group_id));
+            approved.push(PendingRequestView {
+                request_id: p.request.id,
+                group_id: p.request.group_id,
+                device_id: p.request.device.id,
+                user_id: p.request.device.user_id,
+                platform: p.request.device.platform,
+                fingerprint: p.fingerprint,
+                invite_verified: p.invite_verified,
+                created_at_ms: p.request.created_at_ms,
+            });
+        }
+        Ok(approved)
     }
 }
