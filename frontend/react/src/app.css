@@ -45,6 +45,8 @@ input, textarea { padding: 0.5rem; border-radius: 6px; border: 1px solid var(--b
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 .sync { color: var(--muted); margin-left: 1rem; font-size: 0.9rem; }
+/* The page is dark: so are the browser's own parts of it, the scrollbars and the pickers. */
+:root { color-scheme: dark; }
 /* What sits under a post, a message, a photo or a place. */
 .photos { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; }
 .photo { margin: 0; }
@@ -52,8 +54,11 @@ input, textarea { padding: 0.5rem; border-radius: 6px; border: 1px solid var(--b
 .photo-thumb { display: block; max-width: 100%; width: auto; height: 8rem; object-fit: cover; border-radius: 6px; }
 .photo-full { display: block; max-width: 100%; height: auto; border-radius: 6px; }
 .photo-none { display: grid; place-items: center; width: 8rem; height: 8rem; border: 1px dashed var(--border); border-radius: 6px; color: var(--muted); font-weight: 400; }
-.pick { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--muted); flex-wrap: wrap; }
-.pick input { padding: 0.3rem; max-width: 100%; }
+input, textarea, select { box-sizing: border-box; max-width: 100%; }
+.actions { min-width: 0; max-width: 100%; }
+.actions > * { max-width: 100%; }
+.pick { display: flex; align-items: center; gap: 0.5rem; color: var(--muted); flex-wrap: wrap; min-width: 0; }
+.pick input { padding: 0.3rem; flex: 0 1 16rem; min-width: 0; }
 .reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin: 0.5rem 0; }
 .reacted { list-style: none; display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0; padding: 0; }
 .react { display: flex; gap: 0.25rem; }
@@ -83,7 +88,6 @@ button.emoji[aria-pressed="true"] { background: rgba(56, 189, 248, 0.25); border
 .tick { display: flex; gap: 0.5rem; align-items: center; overflow-wrap: anywhere; }
 .tick.done { color: var(--muted); text-decoration: line-through; }
 select { padding: 0.4rem; border-radius: 6px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.3); color: var(--text); font: inherit; max-width: 100%; }
-input[type="date"], input[type="datetime-local"], input[type="number"] { color-scheme: dark; }
 /* Notes. */
 textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; resize: vertical; }
 .notice-conflict { border: 1px solid #fca5a5; border-radius: 6px; padding: 0 0.75rem; margin: 0.75rem 0; }
@@ -106,7 +110,7 @@ textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; lin
 .entries > li { flex-wrap: wrap; }
 .amount { color: var(--accent); margin-left: 0.5rem; white-space: nowrap; }
 .section h4 { margin: 1.25rem 0 0; color: var(--muted); }
-.tickets { flex-basis: 100%; padding-left: 1rem; border-left: 2px solid var(--border); }
+.tickets { flex-basis: 100%; box-sizing: border-box; min-width: 0; padding-left: 1rem; border-left: 2px solid var(--border); }
 .tickets ul { list-style: none; margin: 0; padding: 0; }
 .tickets li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.35rem 0; border: none; }
 .tickets .row { flex-wrap: wrap; align-items: center; margin: 0.5rem 0 0; }
@@ -123,7 +127,7 @@ textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; lin
 .panel:has(.group) { max-width: 64rem; }
 .group { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 0 2rem; }
 .group-head { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
-.sections { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; }
+.sections { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; scrollbar-width: thin; }
 .sections a { margin: 0; padding: 0.4rem 0.6rem; border-radius: 6px; white-space: nowrap; }
 .sections a[aria-current="page"] { color: var(--text); background: rgba(255, 255, 255, 0.08); }
 .section h2 { margin-top: 0; }

@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { type ComponentType, useEffect, useRef } from "react";
 import type { Client } from "../../core";
 import { useLinkClick } from "../../router";
 import type { SyncState } from "../../sync";
@@ -58,6 +58,13 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
   const base = `/g/${groupId}`;
   const data = read.data;
   const error = write.error ?? read.error;
+  // At a phone's width the sections are a bar that scrolls: the open one is brought into it.
+  const sections = useRef<HTMLElement>(null);
+  const open = path[0] ?? "";
+  const shown = data !== undefined;
+  useEffect(() => {
+    sections.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [open, shown]);
 
   if (!data) {
     return (
@@ -106,7 +113,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
           ))}
         </nav>
       </header>
-      <nav className="sections" aria-label="Sections">
+      <nav className="sections" aria-label="Sections" ref={sections}>
         {SECTIONS.map((s) => (
           <a key={s.path} href={href(s)} onClick={onLink} aria-current={s === page ? "page" : undefined}>
             {s.title}
