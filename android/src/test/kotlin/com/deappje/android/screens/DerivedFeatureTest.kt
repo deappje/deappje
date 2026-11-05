@@ -19,6 +19,7 @@ import com.deappje.android.model.MemoryPreferences
 import com.deappje.android.model.PollForm
 import com.deappje.android.model.addItem
 import com.deappje.android.model.addSettlement
+import com.deappje.android.model.approvePairing
 import com.deappje.android.model.archivePool
 import com.deappje.android.model.comment
 import com.deappje.android.model.createAlbum
@@ -34,6 +35,7 @@ import com.deappje.android.model.handedOver
 import com.deappje.android.model.openPool
 import com.deappje.android.model.post
 import com.deappje.android.model.react
+import com.deappje.android.model.readQr
 import com.deappje.android.model.saveExpense
 import com.deappje.android.model.saveProfile
 import com.deappje.android.model.sendMessage
@@ -516,6 +518,70 @@ class DerivedFeatureTest : HostCoreTest() {
         assertEquals(s.a.core.exportAll().fileName, all.fileName)
         s.appA.handedOver()
         assertFalse(s.appA.state.value.busy)
+    }
+
+    @Test
+    fun `F77 pairing - scanning a device's QR approves its requests, each refusal in words`() = runBlocking {
+        val (userA) = world.users()
+        val network = FlakyNetwork(world.server)
+        val a = world.phone(userA, transport = network)
+        val g1 = newGroup(a, "Family")
+        val g2 = newGroup(a, "Friends")
+        val appA = app(a)
+        appA.open(Screen.Approvals)
+
+        // A second phone of the same person signs in. Its device page draws the core's pairing code.
+        val a2 = world.phone(userA)
+        val appA2 = AppModel(a2.core, ORIGIN, "test", "software X25519")
+        appA2.start()
+        val code = appA2.state.value.pairingCode
+        assertEquals(a2.core.pairingCode(), code)
+        // What the camera sees of that QR, read back to the text it says: the scan.
+        val qr = appA2.state.value.pairingQr!!
+        val scanned = readQr(picture(qr), side(qr), side(qr))
+        assertEquals(code, scanned)
+        assertNull(readQr(ByteArray(200 * 200) { 127 }, 200, 200))
+
+        // The start() above synced, so the second phone has asked. A phone that has not asked yet has nothing waiting.
+        val a3 = world.phone(userA)
+        appA.approvePairing(a3.core.pairingCode())
+        assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("That device has nothing waiting here"))
+        // Text that is no code.
+        appA.approvePairing("https://example.com/join/abc#def")
+        assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("That is not a device's code."))
+        // The server out of reach: nothing approved, and said so.
+        appA.refresh()
+        assertEquals(2, appA.state.value.pending.size)
+        network.down = true
+        appA.approvePairing(scanned!!)
+        assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("The server cannot be reached"))
+        network.down = false
+        appA.refresh()
+        assertEquals(2, appA.state.value.pending.size)
+
+        // One scan approves the device's requests in both groups, and says which device by the code its screen shows.
+        appA.approvePairing(scanned)
+        assertTrue(appA.state.value.pending.isEmpty())
+        val said = appA.state.value.notice!!
+        assertTrue(said, said.contains(a2.core.fingerprint()) && said.contains("2 groups"))
+        assertEquals(setOf(g1, g2), a2.core.sync().keysReceived.toSet())
+        // A second scan finds nothing waiting.
+        appA.approvePairing(scanned)
+        assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("That device has nothing waiting here"))
+        // (The mismatch, a server offering another key than the screen shows, is the core's F77; the in-memory
+        // server's way to stage it, `swap_public_key`, is not in the bindings.)
+    }
+
+    /** A QR's side in pixels as [picture] draws it. */
+    private fun side(code: com.deappje.android.model.QrCode) = (code.size + 8) * 6
+
+    /** A QR code as a camera would see it at its best: six pixels a module, the quiet zone around it, dark on light. */
+    private fun picture(code: com.deappje.android.model.QrCode): ByteArray {
+        val side = side(code)
+        return ByteArray(side * side) { i ->
+            val (x, y) = (i % side) / 6 - 4 to (i / side) / 6 - 4
+            if (x in 0 until code.size && y in 0 until code.size && code.dark(x, y)) 20 else (235 - 256).toByte()
+        }
     }
 
     /** The names of a ZIP archive's entries, read from its central directory. */

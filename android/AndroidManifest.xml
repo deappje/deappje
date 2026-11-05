@@ -22,6 +22,11 @@
          app's own on this phone, when the person turns it on and allows it. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- Pairing by scan: the approvals screen looks for another device's QR
+         through the camera, when the person asks it to and allows it. A phone
+         without a camera pastes the code instead. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- androidx.core's own, for a receiver registered as not exported before
          Android 13; declared by its library manifest, used here for the same reason. -->
     <uses-permission android:name="com.deappje.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
