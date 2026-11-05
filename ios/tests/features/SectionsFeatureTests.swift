@@ -43,7 +43,7 @@ final class SectionsFeatureTests: XCTestCase {
         let model = await appModel(a)
         let screen = GroupScreenModel(context: model.context(for: g))
         // The sections, in the one order of the screen map; the timeline first.
-        XCTAssertEqual(screen.sections.map(\.title), ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"])
+        XCTAssertEqual(screen.sections.map(\.title), ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Map"])
         XCTAssertEqual(screen.sections, GroupSection.allCases)
         XCTAssertEqual(screen.section, .timeline)
         XCTAssertTrue(screen.context.isAdmin)

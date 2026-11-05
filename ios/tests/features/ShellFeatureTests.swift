@@ -349,5 +349,31 @@ final class ShellFeatureTests: XCTestCase {
         XCTAssertEqual(model.revision, revision + 1)
         await timeline.load()
         XCTAssertEqual(timeline.posts[0].pending, false)
+
+        // The same when it is the phone that has no network: the request
+        // never leaves, the core answers `api` / `unavailable`, and the
+        // screen says offline, not an error.
+        let (userB, _, _) = world.users()
+        let network = PhoneNetwork(to: world.server)
+        let b = try await world.phone(userB, via: network)
+        let h = try await newGroup(b, "No bars")
+        let modelB = await appModel(b)
+        network.down = true
+        let refused = await failure { try await b.core.sync() }
+        XCTAssertEqual(refused?.kind, "api")
+        XCTAssertEqual(refused?.code, "unavailable")
+        await modelB.sync()
+        XCTAssertTrue(modelB.offline)
+        XCTAssertNil(modelB.lastError)
+        XCTAssertEqual(modelB.groupRows.map(\.name), ["No bars"])
+        let offline = TimelineModel(context: modelB.context(for: h))
+        let q = try await offline.post("no network")
+        XCTAssertEqual(offline.posts.map(\.id), [q])
+        XCTAssertEqual(offline.posts[0].pending, true)
+        network.down = false
+        await modelB.sync()
+        XCTAssertFalse(modelB.offline)
+        await offline.load()
+        XCTAssertEqual(offline.posts[0].pending, false)
     }
 }

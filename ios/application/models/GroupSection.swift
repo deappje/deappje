@@ -2,15 +2,42 @@ import DeappjeCore
 import Foundation
 import Observation
 
-/// The sections of a group, in the one order every shell shows them
+/// The sections of a group are the core's `GroupSection`, the nine it
+/// counts what is unread in, in the one order every shell shows them
 /// (docs/01-deappje/07-shells.md, "Screen map"): on a phone a scrolling bar
-/// under the group's title.
-public enum GroupSection: String, CaseIterable, Identifiable, Sendable {
-    case timeline, chat, photos, lists, notes, calendar, polls, money, places
+/// under the group's title. Here: what each is called and drawn with.
+extension GroupSection: @retroactive CaseIterable, @retroactive Identifiable {
+    /// The sections in the order of the screen map.
+    public static var allCases: [GroupSection] {
+        [.timeline, .chat, .photos, .lists, .notes, .calendar, .polls, .money, .places]
+    }
 
-    public var id: String { rawValue }
+    public var id: String { name }
 
-    /// The screen's name.
+    /// The word the section goes by where it is written down (a launch
+    /// argument): the core's own name for it.
+    public var name: String {
+        switch self {
+        case .timeline: "timeline"
+        case .chat: "chat"
+        case .photos: "photos"
+        case .lists: "lists"
+        case .notes: "notes"
+        case .calendar: "calendar"
+        case .polls: "polls"
+        case .money: "money"
+        case .places: "places"
+        }
+    }
+
+    /// The section a word names, if it names one.
+    public init?(name: String) {
+        guard let section = GroupSection.allCases.first(where: { $0.name == name }) else { return nil }
+        self = section
+    }
+
+    /// The screen's name. The ninth is Map (round 26); the core still
+    /// calls what it counts there `places`.
     public var title: String {
         switch self {
         case .timeline: "Timeline"
@@ -21,7 +48,7 @@ public enum GroupSection: String, CaseIterable, Identifiable, Sendable {
         case .calendar: "Calendar"
         case .polls: "Polls"
         case .money: "Money"
-        case .places: "Places"
+        case .places: "Map"
         }
     }
 
@@ -36,7 +63,7 @@ public enum GroupSection: String, CaseIterable, Identifiable, Sendable {
         case .calendar: "calendar"
         case .polls: "chart.bar"
         case .money: "eurosign.circle"
-        case .places: "mappin.and.ellipse"
+        case .places: "map"
         }
     }
 }

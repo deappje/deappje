@@ -77,20 +77,20 @@ public final class World: @unchecked Sendable {
         }
     }
 
-    private func core(storage: MemoryStorage, secrets: MemorySecrets, deviceKey: SoftwareDeviceKey, seed: UInt64) -> Core {
-        Core(transport: server, storage: storage, secrets: secrets, deviceKey: deviceKey, random: SeededRandom(seed: seed), clock: clock, baseUrl: World.origin)
+    private func core(storage: MemoryStorage, secrets: MemorySecrets, deviceKey: SoftwareDeviceKey, seed: UInt64, via transport: Transport? = nil) -> Core {
+        Core(transport: transport ?? server, storage: storage, secrets: secrets, deviceKey: deviceKey, random: SeededRandom(seed: seed), clock: clock, baseUrl: World.origin)
     }
 
     /// A phone signed in as `userId`: the server knows a token, the core is
     /// given it (`setSessionToken`), `restoreSession` yields the identity and
     /// the device registers as `ios`. Over `kept` it is a phone reopened: the
     /// same storage, secrets and key, the session read back from the secrets.
-    public func phone(_ userId: Uuid, kept: Phone? = nil) async throws -> Phone {
+    public func phone(_ userId: Uuid, kept: Phone? = nil, via transport: Transport? = nil) async throws -> Phone {
         let n = nextPhone()
         let storage = kept?.storage ?? MemoryStorage()
         let secrets = kept?.secrets ?? MemorySecrets()
         let deviceKey = kept?.deviceKey ?? SoftwareDeviceKey()
-        let core = core(storage: storage, secrets: secrets, deviceKey: deviceKey, seed: 1000 + n)
+        let core = core(storage: storage, secrets: secrets, deviceKey: deviceKey, seed: 1000 + n, via: transport)
         if kept == nil {
             let token = "tok-\(n)"
             server.signIn(token: token, userId: userId)
@@ -125,6 +125,32 @@ public final class World: @unchecked Sendable {
     public func windowPasses() {
         server.advance(ms: windowMs + hourMs)
         server.sweep()
+    }
+}
+
+/// The phone's own network, between a core and the server: up, or down
+/// the way a phone without a connection is, where the request never
+/// leaves (the transport throws, which is not the server's outage).
+public final class PhoneNetwork: Transport, @unchecked Sendable {
+    private let server: Transport
+    private let lock = NSLock()
+    private var isDown = false
+
+    public init(to server: Transport) {
+        self.server = server
+    }
+
+    /// Whether the phone has no connection.
+    public var down: Bool {
+        get { lock.withLock { isDown } }
+        set { lock.withLock { isDown = newValue } }
+    }
+
+    public func send(request: Request) async throws -> Response {
+        if down {
+            throw TransportError.Network("The Internet connection appears to be offline.")
+        }
+        return try await server.send(request: request)
     }
 }
 

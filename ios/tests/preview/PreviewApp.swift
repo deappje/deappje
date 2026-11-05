@@ -36,7 +36,7 @@ struct PreviewRoot: View {
     @State private var failure: String?
 
     private var section: GroupSection? {
-        UserDefaults.standard.string(forKey: "section").flatMap(GroupSection.init(rawValue:))
+        UserDefaults.standard.string(forKey: "section").flatMap(GroupSection.init(name:))
     }
 
     private var screen: PreviewScreen? {
