@@ -2,13 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { Shell } from "./App";
-import type { Client } from "./core";
-import { addMember, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { Screens, Shell } from "./App";
+import type { Client, ObjectBody } from "./core";
+import { body } from "./core/objects";
+import { addMember, type Browser, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { navigate } from "./router";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { SignIn } from "./screens/SignIn";
-import { Timeline } from "./screens/Timeline";
 import { type SyncState, useSync } from "./sync";
 
 // Feature suite, "Screens" (docs/01-deappje/03-testing.md): the React
@@ -20,7 +21,10 @@ beforeAll(async () => {
   world = await World.open(16);
 });
 afterAll(() => world?.free());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.history.replaceState(null, "", "/");
+});
 
 /** A screen as the app frames it: the Shell, the sync hook, the screen drawn from its state. */
 function Screen({ client, children }: { client: Client; children: (sync: SyncState) => ReactNode }) {
@@ -30,6 +34,17 @@ function Screen({ client, children }: { client: Client; children: (sync: SyncSta
       {children(sync)}
     </Shell>
   );
+}
+
+/** The signed-in app of a browser, opened at a path: the screen the app's own routes give it. */
+function open(b: Browser, path: string) {
+  window.history.replaceState(null, "", path);
+  return render(<Screen client={b.client}>{(sync) => <Screens client={b.client} identity={{ id: b.userId }} sync={sync} remember={false} onRemember={() => {}} />}</Screen>);
+}
+
+/** A link of the app followed: the path changes, the page does not reload. */
+function go(path: string) {
+  act(() => navigate(path));
 }
 
 /** The browser came to the front: the shell's wake-up. */
@@ -147,9 +162,10 @@ describe("screens", () => {
     await post(b, g, "second, by B");
     await syncAll(b, a);
 
-    render(<Screen client={a.client}>{(sync) => <Timeline client={a.client} groupId={g} userId={A} sync={sync} />}</Screen>);
+    open(a, `/g/${g}`);
     await screen.findByRole("heading", { name: "Us" });
-    const texts = () => screen.getAllByRole("listitem").map((li) => li.querySelector("p.text")?.textContent);
+    expect(screen.getByRole("heading", { name: "Timeline" })).toBeDefined();
+    const texts = () => [...document.querySelectorAll("ul.posts > li")].map((li) => li.querySelector("p.text")?.textContent);
     await waitFor(() => expect(texts()).toEqual(["second, by B", "first, by A"]));
     const item = (text: string) => screen.getByText(text).closest("li")!;
     expect(within(item("first, by A")).getByRole("button", { name: "Edit" })).toBeDefined();
@@ -208,6 +224,63 @@ describe("screens", () => {
     focus();
     await waitFor(() => expect(indicator().textContent).toBe(""));
     expect(indicator().getAttribute("title")).toBeNull();
+    a.dispose();
+  });
+
+  it("F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls, Money, Places in that order; each opens its list", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    const g = await newGroup(a, "Everything");
+    const make = (body: ObjectBody, parent?: string) => a.core.createObject(g, parent, body);
+    await post(a, g, "a post");
+    await make(body("Message", { text: "a message" }));
+    await make(body("Album", { title: "An album" }));
+    await make(body("TodoList", { title: "A list" }));
+    await make(body("Note", { title: "A note" }));
+    await make(body("Event", { title: "An event", starts: 1_800_000_000_000, ends: 1_800_003_600_000, all_day: false, location: "", yearly: false }));
+    await make(body("Poll", { question: "A poll?", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "Yes", pos: 1 }], multi: false }));
+    await make(body("ExpensePool", { title: "A pool", archived: false }));
+    await make(body("Venue", { name: "A place", category: "Pub", address: "", url: "", notes: "" }));
+    await a.core.sync();
+
+    open(a, `/g/${g}`);
+    await screen.findByRole("heading", { name: "Everything" });
+    const sections = within(screen.getByRole("navigation", { name: "Sections" }));
+    const titles = ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"];
+    expect(sections.getAllByRole("link").map((l) => l.textContent)).toEqual(titles);
+    const paths = ["", "/chat", "/photos", "/lists", "/notes", "/calendar", "/polls", "/money", "/places"];
+    expect(sections.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(paths.map((p) => `/g/${g}${p}`));
+    // A group opens on its timeline.
+    expect(sections.getByRole("link", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText("a post")).toBeDefined();
+
+    // Each opens its list, at a path of its own.
+    const shows = ["a post", "a message", "An album", "A list", "A note", "An event", "A poll?", "A pool", "A place"];
+    for (const [i, title] of titles.entries()) {
+      fireEvent.click(sections.getByRole("link", { name: title }));
+      expect(window.location.pathname).toBe(`/g/${g}${paths[i]}`);
+      expect(screen.getByRole("heading", { name: title, level: 2 })).toBeDefined();
+      expect(sections.getByRole("link", { name: title }).getAttribute("aria-current")).toBe("page");
+      expect(sections.getAllByRole("link").filter((l) => l.getAttribute("aria-current") === "page")).toHaveLength(1);
+      expect(within(document.querySelector("section.section") as HTMLElement).getByText(shows[i])).toBeDefined();
+      // The other sections' content is not on the page.
+      for (const other of shows.filter((_, j) => j !== i)) expect(screen.queryByText(other)).toBeNull();
+    }
+
+    // The path is the state: the page loaded again at a section's path opens that section,
+    // and the back button returns to the one before.
+    cleanup();
+    open(a, `/g/${g}/lists`);
+    await screen.findByRole("heading", { name: "Lists", level: 2 });
+    expect(screen.getByText("A list")).toBeDefined();
+    go(`/g/${g}/notes`);
+    expect(screen.getByRole("heading", { name: "Notes", level: 2 })).toBeDefined();
+    act(() => window.history.back());
+    await screen.findByRole("heading", { name: "Lists", level: 2 });
+    // A path the group does not have says so and keeps the sections.
+    go(`/g/${g}/nowhere`);
+    expect(screen.getByText("This group has no such page.")).toBeDefined();
+    expect(within(screen.getByRole("navigation", { name: "Sections" })).getAllByRole("link")).toHaveLength(9);
     a.dispose();
   });
 });

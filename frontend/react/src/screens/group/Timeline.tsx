@@ -1,8 +1,6 @@
 import { type FormEvent, useState } from "react";
-import type { Client, ObjectView } from "../core";
-import type { SyncState } from "../sync";
-import { groupName } from "./Groups";
-import { useRead, useWrite } from "./use";
+import type { ObjectView } from "../../core";
+import type { SectionProps } from "./data";
 
 type Post = ObjectView & { body: { type: "Post"; fields: { text: string } } };
 
@@ -15,23 +13,11 @@ function when(ms: number): string {
 }
 
 /** A group's timeline: its posts, newest first; compose, edit and delete one's own. */
-export function Timeline({ client, groupId, userId, sync }: { client: Client; groupId: string; userId: string; sync: SyncState }) {
-  const read = useRead(
-    sync,
-    async () => {
-      const group = (await client.core.listGroups()).find((g) => g.id === groupId);
-      const name = group ? await groupName(client, group) : undefined;
-      const objects = await client.core.listObjects(groupId);
-      return { group, name, posts: objects.filter(isPost).sort((a, b) => b.authored_at_ms - a.authored_at_ms) };
-    },
-    [client, groupId],
-  );
-  const write = useWrite(sync, read.reload);
+export function Timeline({ client, groupId, userId, data, write }: SectionProps) {
+  const posts = data.objects.filter(isPost).sort((a, b) => b.authored_at_ms - a.authored_at_ms);
   const [text, setText] = useState("");
   const [editing, setEditing] = useState<{ id: string; text: string } | undefined>();
   const [invite, setInvite] = useState<string | undefined>();
-  const { group, name, posts = [] } = read.data ?? {};
-  const error = write.error ?? read.error;
   const busy = write.busy;
 
   const compose = async (e: FormEvent) => {
@@ -56,20 +42,8 @@ export function Timeline({ client, groupId, userId, sync }: { client: Client; gr
       setInvite(window.location.origin + link);
     });
 
-  if (group && !group.holds_keys) {
-    return (
-      <>
-        <h1>Waiting for approval</h1>
-        <p>This browser holds no key of this group yet. A member who does sees its request on their Approvals page; the invite link vouches for it, or they compare this browser's fingerprint.</p>
-        {error && <p className="notice-error">{error}</p>}
-      </>
-    );
-  }
-
   return (
     <>
-      <h1>{name ?? "Timeline"}</h1>
-      {error && <p className="notice-error">{error}</p>}
       <p className="actions">
         <button type="button" onClick={makeInvite} disabled={busy}>
           Invite someone

@@ -6,9 +6,9 @@ import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { Join } from "./screens/Join";
 import { SignIn } from "./screens/SignIn";
+import { Group } from "./screens/group/Group";
 import { ThisBrowser } from "./screens/ThisBrowser";
-import { Timeline } from "./screens/Timeline";
-import { useSync } from "./sync";
+import { type SyncState, useSync } from "./sync";
 
 /** The core, opened, and who it is signed in as (nobody: the sign-in screen). */
 export interface Session {
@@ -109,20 +109,29 @@ export function App({ module }: { module: CoreModule }) {
     );
   }
 
-  const { client, identity } = session;
-  const groupMatch = /^\/g\/([0-9a-f-]{36})$/.exec(location.pathname);
-  let screen;
-  if (groupMatch) screen = <Timeline client={client} groupId={groupMatch[1]} userId={identity.id} sync={sync} />;
-  else if (location.pathname === "/approvals") screen = <Approvals client={client} sync={sync} />;
-  else if (location.pathname === "/browser") screen = <ThisBrowser client={client} identity={identity} remember={remember} onRemember={chooseRemember} sync={sync} />;
-  else if (location.pathname.startsWith("/join/")) screen = <Join client={client} link={location.pathname + location.hash} sync={sync} />;
-  else screen = <Groups client={client} sync={sync} />;
-
   return (
     <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline}>
-      {screen}
+      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} />
     </Shell>
   );
+}
+
+const GROUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The signed-in app: the screen the path names. `/g/<id>/…` is a group
+ * and whatever of it follows, `/join/<code>#<secret>` an invite link
+ * opened here; anything else is the list of groups.
+ */
+export function Screens({ client, identity, sync, remember, onRemember }: { client: Client; identity: Identity; sync: SyncState; remember: boolean; onRemember: (remember: boolean) => void }) {
+  const location = useLocation();
+  const path = location.pathname.split("/").filter(Boolean);
+  // Keyed by the group: another group is another screen, with nothing of the last one left on it.
+  if (path[0] === "g" && GROUP_ID.test(path[1] ?? "")) return <Group key={path[1]} client={client} groupId={path[1]} userId={identity.id} sync={sync} path={path.slice(2)} />;
+  if (location.pathname === "/approvals") return <Approvals client={client} sync={sync} />;
+  if (location.pathname === "/browser") return <ThisBrowser client={client} identity={identity} remember={remember} onRemember={onRemember} sync={sync} />;
+  if (path[0] === "join") return <Join client={client} link={location.pathname + location.hash} sync={sync} />;
+  return <Groups client={client} sync={sync} />;
 }
 
 /** The frame of every screen: the brand, the navigation and, signed in, the sync indicator. */

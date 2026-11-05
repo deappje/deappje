@@ -1,0 +1,116 @@
+import type { ComponentType } from "react";
+import type { Client } from "../../core";
+import { useLinkClick } from "../../router";
+import type { SyncState } from "../../sync";
+import { Calendar } from "./Calendar";
+import { Chat } from "./Chat";
+import { type SectionProps, useGroup } from "./data";
+import { Lists } from "./Lists";
+import { Money } from "./Money";
+import { Notes } from "./Notes";
+import { Photos } from "./Photos";
+import { Places } from "./Places";
+import { Polls } from "./Polls";
+import { Timeline } from "./Timeline";
+
+interface Page {
+  /** The path under the group: empty for the timeline, where a group opens. */
+  path: string;
+  title: string;
+  screen: ComponentType<SectionProps>;
+}
+
+/**
+ * A group's sections, in the order every shell shows them
+ * (docs/01-deappje/07-shells.md, "Screen map"): a side list in the
+ * browser, a scrolling bar under the title at a phone's width.
+ */
+export const SECTIONS: Page[] = [
+  { path: "", title: "Timeline", screen: Timeline },
+  { path: "chat", title: "Chat", screen: Chat },
+  { path: "photos", title: "Photos", screen: Photos },
+  { path: "lists", title: "Lists", screen: Lists },
+  { path: "notes", title: "Notes", screen: Notes },
+  { path: "calendar", title: "Calendar", screen: Calendar },
+  { path: "polls", title: "Polls", screen: Polls },
+  { path: "money", title: "Money", screen: Money },
+  { path: "places", title: "Places", screen: Places },
+];
+
+/**
+ * A group: its title, its sections and the one the path names. The path
+ * is the state, `/g/<id>/<section>/…`, so a reload or a shared link opens
+ * the same place.
+ */
+export function Group({ client, groupId, userId, sync, path }: { client: Client; groupId: string; userId: string; sync: SyncState; path: string[] }) {
+  const { read, write } = useGroup(client, groupId, sync);
+  const onLink = useLinkClick();
+  const base = `/g/${groupId}`;
+  const data = read.data;
+  const error = write.error ?? read.error;
+
+  if (!data) {
+    return (
+      <>
+        <h1>Group</h1>
+        {error ? <p className="notice-error">{error}</p> : <p className="notice">Loading…</p>}
+      </>
+    );
+  }
+  if (data.group && !data.group.holds_keys) {
+    return (
+      <>
+        <h1>Waiting for approval</h1>
+        <p>This browser holds no key of this group yet. A member who does sees its request on their Approvals page; the invite link vouches for it, or they compare this browser's fingerprint.</p>
+        {error && <p className="notice-error">{error}</p>}
+      </>
+    );
+  }
+  if (!data.group && !data.unreachable && data.objects.length === 0) {
+    return (
+      <>
+        <h1>Group</h1>
+        <p className="notice">
+          You are not in this group.{" "}
+          <a href="/" onClick={onLink}>
+            Back to your groups
+          </a>
+        </p>
+      </>
+    );
+  }
+
+  const page = SECTIONS.find((s) => s.path === (path[0] ?? ""));
+  const Section = page?.screen;
+  const href = (p: Page) => (p.path ? `${base}/${p.path}` : base);
+
+  return (
+    <div className="group">
+      <header className="group-head">
+        <h1>{data.profile?.name ?? "Unnamed group"}</h1>
+      </header>
+      <nav className="sections" aria-label="Sections">
+        {SECTIONS.map((s) => (
+          <a key={s.path} href={href(s)} onClick={onLink} aria-current={s === page ? "page" : undefined}>
+            {s.title}
+          </a>
+        ))}
+      </nav>
+      <section className="section" aria-labelledby="section-title">
+        {error && <p className="notice-error">{error}</p>}
+        {data.unreachable && !error && <p className="notice">The server could not be asked ({data.unreachable}); this is what the browser holds.</p>}
+        {page && Section ? (
+          <>
+            <h2 id="section-title">{page.title}</h2>
+            <Section client={client} groupId={groupId} userId={userId} data={data} write={write} base={base} rest={path.slice(1)} />
+          </>
+        ) : (
+          <>
+            <h2 id="section-title">Not found</h2>
+            <p className="notice">This group has no such page.</p>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
