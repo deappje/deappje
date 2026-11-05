@@ -19,12 +19,15 @@
 //! [`notes`] (the note CRDT), [`proto`] (the API's messages), [`transport`]
 //! (HTTP as the shell does it), [`connect`] (the server over Connect),
 //! [`kratos`] (signing in), [`harness`] (the in-memory models the tests
-//! drive).
+//! drive). Beside them the derivations, pure functions over what the
+//! device holds that every shell shows and none computes: [`civil`]
+//! (dates), [`timeline`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod api;
+pub mod civil;
 pub mod connect;
 pub mod crypto;
 pub mod envelope;
@@ -44,6 +47,7 @@ pub mod schema;
 pub mod shell;
 pub mod store;
 pub mod sync;
+pub mod timeline;
 pub mod transport;
 pub mod trust;
 pub mod types;

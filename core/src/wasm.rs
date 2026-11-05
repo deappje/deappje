@@ -223,6 +223,50 @@ export interface ObjectView {
     body: ObjectBody;
 }
 
+/** What an entry of the timeline is. */
+export type TimelineKind =
+    | "post" | "photo_added" | "album_created" | "commented" | "reacted" | "list_created" | "todo_added" | "todo_ticked"
+    | "note_created" | "note_edited" | "pool_created" | "expense_added" | "settled" | "event_created" | "poll_started"
+    | "voted" | "message_sent" | "thread_reply" | "venue_added";
+
+/** How many reacted with one emoji. */
+export interface ReactionCount {
+    emoji: string;
+    count: number;
+    /** Whether the signed-in user is one of them. */
+    mine: boolean;
+}
+
+/** One entry of the timeline: a post, or activity folded into one line ("Anna added 12 photos to Summer"). */
+export interface TimelineEntry {
+    /** Where it happened: the group asked for, or a subgroup of it. */
+    group_id: string;
+    kind: TimelineKind;
+    /** Who did it; absent where the value cannot say (`todo_ticked`). */
+    actor?: string;
+    /** The newest event folded in: entries sort by it, newest first. */
+    at_ms: number;
+    first_at_ms: number;
+    /** How many events were folded in. */
+    count: number;
+    /** The objects of those events, newest first; a post's own id. */
+    object_ids: string[];
+    /** The parent the events share: the album, the list, the note, the pool, the poll, the thread, what was commented on. */
+    subject_id?: string;
+    /** The subject's type, empty without one or when the device does not hold it. */
+    subject_type: ObjectTypeName | "";
+    /** The subject's title, question or first line. */
+    subject_title: string;
+    /** A post only: edited after it was made. */
+    edited: boolean;
+    /** A post only: its photos, oldest first. */
+    photo_ids: string[];
+    /** A post only: its comments, oldest first. */
+    comment_ids: string[];
+    /** A post only: its reactions per emoji, the most used first. */
+    reactions: ReactionCount[];
+}
+
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
     kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
@@ -800,6 +844,19 @@ impl WasmCore {
     #[wasm_bindgen(js_name = generalPoolId)]
     pub fn general_pool_id(&self, group_id: String) -> Result<String, JsValue> {
         Ok(self.inner.general_pool_id(id(&group_id, "groupId")?).to_string())
+    }
+
+    // ---- The derivations ----
+
+    /// A group's timeline, newest first: posts with their photos, comments
+    /// and reactions, interleaved with everything else folded per author,
+    /// kind and parent within an hour; a subgroup's entries come with its
+    /// parent's. `kinds` keeps only those kinds (none is every kind);
+    /// `offset` and `limit` page (a `limit` of 0 or none is all).
+    #[wasm_bindgen(unchecked_return_type = "TimelineEntry[]")]
+    pub async fn timeline(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "TimelineKind[] | undefined")] kinds: JsValue, offset: Option<u32>, limit: Option<u32>) -> Result<JsValue, JsValue> {
+        let kinds = if kinds.is_undefined() || kinds.is_null() { Vec::new() } else { deserialize(kinds, "kinds")? };
+        serialize(&self.inner.timeline(id(&group_id, "groupId")?, kinds, offset.unwrap_or(0), limit.unwrap_or(0)).await)
     }
 
     // ---- Notes ----

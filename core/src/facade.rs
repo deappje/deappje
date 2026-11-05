@@ -381,6 +381,9 @@ struct Inner {
     /// The caller's role per group, as the server last said (`list_groups`,
     /// `create_group`, `join`): what refuses a viewer's write locally.
     roles: std::collections::BTreeMap<Uuid, String>,
+    /// A subgroup's parent, as the server last said, kept in the storage:
+    /// what puts a subgroup's activity in its parent's timeline offline.
+    parents: std::collections::BTreeMap<Uuid, Uuid>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -389,6 +392,10 @@ fn key_path(group_id: Uuid, key_id: u32) -> String {
 
 fn pin_path(device_id: Uuid) -> String {
     format!("p/{device_id}")
+}
+
+fn parent_path(group_id: Uuid) -> String {
+    format!("t/{group_id}")
 }
 
 impl Inner {
@@ -456,13 +463,62 @@ impl Inner {
         out
     }
 
-    /// Keeps what the server said about the caller's role in each group.
+    /// Keeps what the server said about the caller's role in each group,
+    /// and which group is whose subgroup.
     fn remember_roles(&mut self, groups: &[crate::connect::Group]) {
         for g in groups {
             if !g.role.is_empty() {
                 self.roles.insert(g.id, g.role.clone());
             }
+            if let Some(parent) = g.parent_group_id {
+                self.remember_parent(g.id, parent);
+            }
         }
+    }
+
+    fn remember_parent(&mut self, group_id: Uuid, parent: Uuid) {
+        if self.parents.insert(group_id, parent) != Some(parent) {
+            self.storage.put(parent_path(group_id), parent.as_bytes().to_vec());
+        }
+    }
+
+    fn load_parents(storage: &dyn Storage) -> std::collections::BTreeMap<Uuid, Uuid> {
+        let mut parents = std::collections::BTreeMap::new();
+        for key in storage.keys("t/".to_owned()) {
+            let Some(group_id) = key.strip_prefix("t/").and_then(|s| s.parse::<Uuid>().ok()) else { continue };
+            if let Some(parent) = storage.get(key.clone()).and_then(|b| Uuid::from_slice(&b).ok()) {
+                parents.insert(group_id, parent);
+            }
+        }
+        parents
+    }
+
+    /// Everything the device keeps of a group beside its rows and keys.
+    fn forget_local(&mut self, group_id: Uuid) {
+        self.roles.remove(&group_id);
+        if self.parents.remove(&group_id).is_some() {
+            self.storage.delete(parent_path(group_id));
+        }
+    }
+
+    /// The group and the subgroups under it that the device holds, the
+    /// group first.
+    fn with_subgroups(&self, group_id: Uuid) -> Vec<Uuid> {
+        let mut out = vec![group_id];
+        let mut at = 0;
+        while at < out.len() {
+            let parent = out[at];
+            let children: Vec<Uuid> = self.parents.iter().filter(|(child, p)| **p == parent && !out.contains(child) && self.store.group(**child).is_some()).map(|(child, _)| *child).collect();
+            out.extend(children);
+            at += 1;
+        }
+        out
+    }
+
+    /// Every live object of a group this device can read.
+    fn views(&self, group_id: Uuid) -> Vec<ObjectView> {
+        let Some(group) = self.store.group(group_id) else { return Vec::new() };
+        group.rows.keys().filter_map(|id| self.view(group_id, *id)).collect()
     }
 
     /// A viewer reads only: its write is refused here, before the outbox,
@@ -530,7 +586,8 @@ impl Core {
         let mut keyring = Keyring::new();
         let mut pins = crate::trust::Pins::new();
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
-        Arc::new(Core { inner: Mutex::new(Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new() }) })
+        let parents = Inner::load_parents(&*storage);
+        Arc::new(Core { inner: Mutex::new(Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents }) })
     }
 
     /// This device's id.
@@ -664,6 +721,9 @@ impl Core {
         inner.persist_trust(Some(group.id));
         inner.store.ensure(group.id);
         inner.roles.insert(group.id, "admin".to_owned());
+        if let Some(parent) = group.parent_group_id {
+            inner.remember_parent(group.id, parent);
+        }
         Ok(group.id)
     }
 
@@ -693,6 +753,7 @@ impl Core {
         for key in inner.storage.keys(format!("k/{group_id}/")) {
             inner.storage.delete(key);
         }
+        inner.forget_local(group_id);
         Ok(())
     }
 
@@ -848,9 +909,7 @@ impl Core {
 
     /// Every live object of a group this device can read.
     pub async fn list_objects(&self, group_id: Uuid) -> Vec<ObjectView> {
-        let inner = self.inner.lock().await;
-        let Some(group) = inner.store.group(group_id) else { return Vec::new() };
-        group.rows.keys().filter_map(|id| inner.view(group_id, *id)).collect()
+        self.inner.lock().await.views(group_id)
     }
 
     /// One object, if held and readable.
@@ -1042,10 +1101,13 @@ impl Core {
 /// Types only their author edits: posts, comments and messages (other
 /// members add children), a member's own profile, and every per-user
 /// singleton (`06-object-types.md`, "Merge strategy per type").
-fn author_owned(object_type: ObjectType) -> bool {
+pub(crate) fn author_owned(object_type: ObjectType) -> bool {
     matches!(object_type, ObjectType::Post | ObjectType::Comment | ObjectType::Message | ObjectType::MemberProfile) || matches!(object_type.strategy(), crate::schema::Strategy::PerUserSingleton)
 }
 
+mod derived;
+#[cfg(test)]
+mod derived_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,173 @@
+//! The derivations through the whole facade: devices over the in-memory
+//! server, nothing mocked (`docs/01-deappje/03-testing.md`, F70-F79).
+
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::*;
+use crate::civil::{DAY_MS, HOUR_MS};
+use crate::harness::{ModelServer, block_on};
+use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, SoftwareDeviceKey};
+use crate::timeline::{TimelineEntry, TimelineKind};
+
+const ORIGIN: &str = "https://app.example";
+
+/// A device of the suite: a core over the model server with a clock the
+/// test moves and the storage and secrets it would keep.
+struct Device {
+    core: Arc<Core>,
+    clock: Arc<FixedClock>,
+    storage: Arc<MemoryStorage>,
+    secrets: Arc<MemorySecrets>,
+    key: Arc<SoftwareDeviceKey>,
+    user: Uuid,
+    seed: u8,
+}
+
+impl Device {
+    /// Signs in as `user` through a kept session token and registers.
+    fn new(server: &Arc<ModelServer>, seed: u8, user: Uuid, now_ms: i64) -> Device {
+        let token = format!("tok-{seed}");
+        server.session(&token, user);
+        let secrets = Arc::new(MemorySecrets::new());
+        secrets.set_secret(SECRET_SESSION_TOKEN.to_owned(), token);
+        let key = Arc::new(SoftwareDeviceKey::generate(&mut CoreRng::from_seed([seed; 32])));
+        let (storage, clock) = (Arc::new(MemoryStorage::new()), Arc::new(FixedClock::at(now_ms)));
+        let core = Device::open(server, seed, &storage, &secrets, &key, &clock);
+        let device = Device { core, clock, storage, secrets, key, user, seed };
+        assert!(block_on(device.core.restore_session()).unwrap().is_some());
+        block_on(device.core.register_device("ios".to_owned())).unwrap();
+        device
+    }
+
+    fn open(server: &Arc<ModelServer>, seed: u8, storage: &Arc<MemoryStorage>, secrets: &Arc<MemorySecrets>, key: &Arc<SoftwareDeviceKey>, clock: &Arc<FixedClock>) -> Arc<Core> {
+        let transport: Arc<dyn Transport> = server.clone();
+        Core::new(transport, storage.clone(), secrets.clone(), key.clone(), Arc::new(SeededRandom::new([seed; 32])), clock.clone(), ORIGIN.to_owned())
+    }
+
+    /// The same device after a restart: a new core over what it kept.
+    fn reopened(&self, server: &Arc<ModelServer>) -> Arc<Core> {
+        let core = Device::open(server, self.seed, &self.storage, &self.secrets, &self.key, &self.clock);
+        assert!(block_on(core.restore_session()).unwrap().is_some());
+        core
+    }
+
+    fn sync(&self) -> SyncReport {
+        let report = block_on(self.core.sync()).unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        report
+    }
+
+    fn create(&self, group: Uuid, parent: Option<Uuid>, body: ObjectBody) -> Uuid {
+        block_on(self.core.create_object(group, parent, body)).unwrap()
+    }
+
+    fn edit(&self, group: Uuid, id: Uuid, body: ObjectBody) {
+        block_on(self.core.edit_object(group, id, body)).unwrap()
+    }
+}
+
+const ANNA: Uuid = Uuid::from_u128(0xA11A);
+const BOB: Uuid = Uuid::from_u128(0xB0B);
+/// 2026-11-05 12:00 UTC.
+const NOON: i64 = 20_762 * DAY_MS + 12 * HOUR_MS;
+
+/// Anna's and Bob's phones in one group, both holding it.
+fn two_in_a_group() -> (Arc<ModelServer>, Device, Device, Uuid) {
+    let server = Arc::new(ModelServer::new(ORIGIN, [7; 32]));
+    let a = Device::new(&server, 1, ANNA, NOON);
+    let b = Device::new(&server, 2, BOB, NOON);
+    let g = block_on(a.core.create_group(None)).unwrap();
+    a.create(g, None, ObjectBody::GroupProfile(GroupProfile { name: "Us".into(), ..Default::default() }));
+    a.sync();
+    join(&a, &b, g);
+    (server, a, b, g)
+}
+
+/// `joiner` joins `holder`'s group through an invite and holds it.
+fn join(holder: &Device, joiner: &Device, g: Uuid) {
+    let link = block_on(holder.core.create_invite(g, "member".into(), 0, 0)).unwrap();
+    holder.sync();
+    block_on(joiner.core.join(link)).unwrap();
+    for request in block_on(holder.core.pending_key_requests()).unwrap() {
+        block_on(holder.core.approve_key_request(request.request_id)).unwrap();
+    }
+    joiner.sync();
+    holder.sync();
+    joiner.sync();
+    assert_eq!(block_on(joiner.core.list_groups()).unwrap().iter().find(|v| v.id == g).map(|v| v.phase.clone()), Some("holder".to_owned()));
+}
+
+fn photo() -> ObjectBody {
+    ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() })
+}
+
+// ---- F70: the timeline ----
+
+#[test]
+fn f70_the_timeline_is_the_same_on_every_device_and_folds_activity() {
+    let (server, a, b, g) = two_in_a_group();
+    let post = a.create(g, None, ObjectBody::Post(Post { text: "We are here".into() }));
+    let album = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    a.sync();
+    b.sync();
+    // Bob: a photo, a comment and a reaction under the post; twelve photos
+    // into the album within the hour, a thirteenth more than an hour after
+    // the first.
+    b.clock.advance(60_000);
+    let on_post = b.create(g, Some(post), photo());
+    let comment = b.create(g, Some(post), ObjectBody::Comment(Comment { text: "nice".into() }));
+    b.create(g, Some(post), ObjectBody::Reaction(Reaction { emoji: "+1".into() }));
+    let mut photos = Vec::new();
+    for _ in 0..12 {
+        b.clock.advance(4 * 60_000);
+        photos.push(b.create(g, Some(album), photo()));
+    }
+    b.clock.advance(20 * 60_000);
+    let late = b.create(g, Some(album), photo());
+    b.sync();
+    a.sync();
+
+    let on_a = block_on(a.core.timeline(g, Vec::new(), 0, 0));
+    let on_b = block_on(b.core.timeline(g, Vec::new(), 0, 0));
+    let shape = |entries: &[TimelineEntry]| entries.iter().map(|e| (e.kind, e.actor, e.count, e.at_ms, e.object_ids.clone(), e.subject_id)).collect::<Vec<_>>();
+    assert_eq!(shape(&on_a), shape(&on_b), "one projection for every device");
+    assert_eq!(on_a.iter().map(|e| (e.kind, e.count)).collect::<Vec<_>>(), vec![(TimelineKind::PhotoAdded, 1), (TimelineKind::PhotoAdded, 12), (TimelineKind::Post, 1), (TimelineKind::AlbumCreated, 1)]);
+    assert_eq!(on_a[0].object_ids, vec![late]);
+    assert_eq!(on_a[1].object_ids, photos.iter().rev().copied().collect::<Vec<_>>());
+    assert_eq!((on_a[1].actor, on_a[1].subject_id, on_a[1].subject_type.as_str(), on_a[1].subject_title.as_str()), (Some(BOB), Some(album), "Album", "Summer"));
+    let entry = &on_a[2];
+    assert_eq!((entry.object_ids.clone(), entry.photo_ids.clone(), entry.comment_ids.clone(), entry.edited), (vec![post], vec![on_post], vec![comment], false));
+    // The reaction is Bob's: his on his device, not Anna's on hers.
+    assert_eq!(entry.reactions, vec![crate::timeline::ReactionCount { emoji: "+1".into(), count: 1, mine: false }]);
+    assert!(on_b[2].reactions[0].mine);
+
+    // The filter and the paging are the caller's.
+    assert_eq!(block_on(a.core.timeline(g, vec![TimelineKind::Post], 0, 0)).len(), 1);
+    assert_eq!(shape(&block_on(a.core.timeline(g, Vec::new(), 1, 2))), shape(&on_a[1..3]));
+
+    // A subgroup's entries come with the parent's for a device that holds
+    // it, and stay away from one that does not; the tree outlives a restart
+    // without the server.
+    let sub = block_on(a.core.create_group(Some(g))).unwrap();
+    a.clock.advance(3 * HOUR_MS);
+    let inside = a.create(sub, None, ObjectBody::Post(Post { text: "a present for Bob".into() }));
+    a.sync();
+    b.sync();
+    let with_sub = block_on(a.core.timeline(g, Vec::new(), 0, 0));
+    assert_eq!((with_sub[0].group_id, with_sub[0].object_ids.clone()), (sub, vec![inside]));
+    assert_eq!(with_sub.len(), on_a.len() + 1);
+    assert_eq!(shape(&block_on(b.core.timeline(g, Vec::new(), 0, 0))), shape(&on_a), "Bob is not in the subgroup");
+    assert_eq!(block_on(a.core.timeline(sub, Vec::new(), 0, 0)).len(), 1);
+    server.set_outage(true);
+    let offline = a.reopened(&server);
+    assert_eq!(shape(&block_on(offline.timeline(g, Vec::new(), 0, 0))), shape(&with_sub));
+    server.set_outage(false);
+
+    // A delete leaves no entry: a tombstone has nothing to describe.
+    block_on(a.core.delete_object(g, album)).unwrap();
+    a.sync();
+    b.sync();
+    assert_eq!(block_on(b.core.timeline(g, Vec::new(), 0, 0)).iter().map(|e| e.kind).collect::<Vec<_>>(), vec![TimelineKind::Post]);
+}
