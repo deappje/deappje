@@ -7,10 +7,13 @@
 //!
 //! - **An all-day entry** (a birthday, an event with `all_day`) is a run of
 //!   calendar days and belongs to those days wherever the reader is. An
-//!   all-day event's `starts` and `ends` are midnight UTC of its first and
-//!   of its last day (both inclusive, like `expense.date`); the entry names
-//!   the days as `first_day` and `last_day`. It is matched against the
-//!   days the caller shows, `first_day ..= last_day`.
+//!   all-day event's `starts` is midnight UTC of its first day and its
+//!   `ends` midnight UTC of the day after its last, as a calendar file and
+//!   the phones' own calendars count (an `ends` on the first day is one
+//!   day all the same); the entry names the days as `first_day` and
+//!   `last_day`, both inclusive, and its `ends_ms` is the last day's
+//!   midnight. It is matched against the days the caller shows,
+//!   `first_day ..= last_day`.
 //! - **A timed entry** is a stretch between two instants and is matched
 //!   against the instants the caller shows, `from_ms .. to_ms`. Which local
 //!   day it falls on is the shell's to say: only the platform knows the
@@ -131,8 +134,15 @@ fn event_entries(o: &ObjectView, event: &crate::types::Event, range: &Range, out
     };
     let ends = event.ends.max(event.starts);
     let first = Date::of_ms(event.starts);
-    // An all-day event is its days, whatever time its instants carry.
-    let (starts, length) = if event.all_day { (first.to_ms(), (Date::of_ms(ends).to_days() - first.to_days()) * DAY_MS) } else { (event.starts, ends - event.starts) };
+    // An all-day event is its days, whatever time its instants carry: from
+    // the day of its start to the day that holds the instant before its end
+    // (the end is the midnight after the last day), and never fewer than one.
+    let (starts, length) = if event.all_day {
+        let last = Date::of_ms(ends - 1).to_days().max(first.to_days());
+        (first.to_ms(), (last - first.to_days()) * DAY_MS)
+    } else {
+        (event.starts, ends - event.starts)
+    };
     let holds = |starts: i64| if event.all_day { range.holds_days(starts.div_euclid(DAY_MS), (starts + length).div_euclid(DAY_MS)) } else { range.holds_instants(starts, starts + length) };
     if !event.yearly {
         if holds(starts) {
@@ -258,7 +268,7 @@ mod tests {
 
     #[test]
     fn an_all_day_event_is_its_days_whatever_the_instants_of_the_range() {
-        let trip = event(1, Event { title: "Trip".into(), starts: at(2026, 12, 24, 0), ends: at(2026, 12, 26, 0), all_day: true, ..Default::default() });
+        let trip = event(1, Event { title: "Trip".into(), starts: at(2026, 12, 24, 0), ends: at(2026, 12, 27, 0), all_day: true, ..Default::default() });
         let objects = vec![trip];
         // A reader eight hours west of UTC showing 23 December: its instants
         // run into the 24th in UTC, its days do not.
@@ -269,10 +279,13 @@ mod tests {
         assert_eq!((found[0].first_day.as_str(), found[0].last_day.as_str(), found[0].all_day), ("2026-12-24", "2026-12-26", true));
         assert_eq!((found[0].starts_ms, found[0].ends_ms), (at(2026, 12, 24, 0), at(2026, 12, 26, 0)));
         assert!(calendar(&objects, &range(day(2026, 12, 27), day(2026, 12, 31))).is_empty());
-        // One day: the end is the start.
-        let one = vec![event(2, Event { title: "Day".into(), starts: at(2026, 12, 24, 0), ends: at(2026, 12, 24, 0), all_day: true, ..Default::default() })];
-        let found = calendar(&one, &range(day(2026, 12, 1), day(2026, 12, 31)));
-        assert_eq!((found[0].first_day.as_str(), found[0].last_day.as_str()), ("2026-12-24", "2026-12-24"));
+        // One day: the end is the next midnight. An end on the day itself
+        // (a value written before the rule was settled) is one day too.
+        for ends in [at(2026, 12, 25, 0), at(2026, 12, 24, 0)] {
+            let one = vec![event(2, Event { title: "Day".into(), starts: at(2026, 12, 24, 0), ends, all_day: true, ..Default::default() })];
+            let found = calendar(&one, &range(day(2026, 12, 1), day(2026, 12, 31)));
+            assert_eq!((found[0].first_day.as_str(), found[0].last_day.as_str()), ("2026-12-24", "2026-12-24"));
+        }
     }
 
     #[test]
@@ -290,7 +303,7 @@ mod tests {
         let night = Range { first_day: day(2026, 3, 1), last_day: day(2026, 3, 1), from_ms: at(2026, 3, 1, 0), to_ms: at(2026, 3, 2, 0) };
         assert_eq!(keys(&calendar(&objects, &night)), vec![format!("{id}@2026").as_str()]);
 
-        let anniversary = vec![event(2, Event { title: "Oma".into(), starts: at(1950, 12, 31, 0), ends: at(1951, 1, 1, 0), all_day: true, yearly: true, ..Default::default() })];
+        let anniversary = vec![event(2, Event { title: "Oma".into(), starts: at(1950, 12, 31, 0), ends: at(1951, 1, 2, 0), all_day: true, yearly: true, ..Default::default() })];
         let found = calendar(&anniversary, &range(day(2027, 1, 1), day(2027, 1, 31)));
         assert_eq!(found.len(), 1, "the occurrence of 2026 runs into 1 January 2027");
         assert_eq!((found[0].first_day.as_str(), found[0].last_day.as_str(), found[0].years), ("2026-12-31", "2027-01-01", Some(76)));
@@ -318,7 +331,7 @@ mod tests {
     fn entries_sort_by_start_with_the_all_day_ones_first() {
         let objects = vec![
             event(1, Event { title: "Zed".into(), starts: at(2026, 11, 5, 0), ends: at(2026, 11, 5, 1), ..Default::default() }),
-            event(2, Event { title: "Day".into(), starts: at(2026, 11, 5, 0), ends: at(2026, 11, 5, 0), all_day: true, ..Default::default() }),
+            event(2, Event { title: "Day".into(), starts: at(2026, 11, 5, 0), ends: at(2026, 11, 6, 0), all_day: true, ..Default::default() }),
             profile(3, ANNA, "Anna", Some(Birthday { month: 11, day: 5, year: None })),
             event(4, Event { title: "Early".into(), starts: at(2026, 11, 4, 9), ends: at(2026, 11, 4, 10), ..Default::default() }),
         ];

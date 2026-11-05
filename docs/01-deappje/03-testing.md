@@ -291,7 +291,7 @@ it once it shows it and asserts what the call answers, never a number of its own
   that does not, and still does after a restart without the server. A deleted album leaves no
   entry.
 - F71 calendar: a timed event, an all-day event over four days (an all-day event's `starts`
-  and `ends` are midnight UTC of its first and of its last day, both inclusive), a yearly
+  and `ends` are midnight UTC of its first day and of the day after its last), a yearly
   all-day event from 1950 and two member profiles with birthdays (one with a year, one on 29
   February without);
   `calendar(group, firstDay, lastDay, fromMs, toMs)` for November answers the same on A and

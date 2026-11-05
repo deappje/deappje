@@ -186,8 +186,8 @@ fn at(year: i64, month: u32, day: u32, hour: i64) -> i64 {
 fn f71_the_calendar_is_events_and_birthdays_with_yearly_expanded() {
     let (_server, a, b, g) = two_in_a_group();
     let dinner = a.create(g, None, ObjectBody::Event(Event { title: "Dinner".into(), starts: at(2026, 11, 20, 18), ends: at(2026, 11, 20, 22), location: "Home".into(), geo: Some(Geo { lat: 52.37, lng: 4.9 }), ..Default::default() }));
-    let trip = a.create(g, None, ObjectBody::Event(Event { title: "Trip".into(), starts: at(2026, 11, 28, 0), ends: at(2026, 12, 1, 0), all_day: true, ..Default::default() }));
-    let oma = a.create(g, None, ObjectBody::Event(Event { title: "Oma".into(), starts: at(1950, 11, 30, 0), ends: at(1950, 11, 30, 0), all_day: true, yearly: true, ..Default::default() }));
+    let trip = a.create(g, None, ObjectBody::Event(Event { title: "Trip".into(), starts: at(2026, 11, 28, 0), ends: at(2026, 12, 2, 0), all_day: true, ..Default::default() }));
+    let oma = a.create(g, None, ObjectBody::Event(Event { title: "Oma".into(), starts: at(1950, 11, 30, 0), ends: at(1950, 12, 1, 0), all_day: true, yearly: true, ..Default::default() }));
     let anna = a.create(g, None, ObjectBody::MemberProfile(MemberProfile { display_name: "Anna".into(), birthday: Some(Birthday { month: 11, day: 5, year: Some(1990) }), ..Default::default() }));
     let bob = b.create(g, None, ObjectBody::MemberProfile(MemberProfile { display_name: "Bob".into(), birthday: Some(Birthday { month: 2, day: 29, year: None }), ..Default::default() }));
     b.sync();
