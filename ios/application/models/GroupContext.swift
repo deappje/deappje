@@ -80,6 +80,9 @@ public final class GroupContext {
     /// The files this device keeps a copy of whatever the bucket does:
     /// the tickets its person holds.
     public let pinned: Storage
+    /// The group this one is a subgroup of, as the last `listGroups` had
+    /// it; nil for a group of its own.
+    public var parentGroupId: Uuid?
     private let syncNow: @MainActor () async -> Void
 
     /// `sync` is the app's own (it keeps the offline indicator); without

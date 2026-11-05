@@ -7,6 +7,7 @@ import SwiftUI
 public struct ThisDeviceView: View {
     @Bindable var model: AppModel
     @State private var signingOut = false
+    @State private var deletingAccount = false
 
     public init(model: AppModel) {
         self.model = model
@@ -66,9 +67,19 @@ public struct ThisDeviceView: View {
             } footer: {
                 Text("What this phone holds stays on it; signing in again brings it back.")
             }
+            Section {
+                Button("Delete my account", role: .destructive) { deletingAccount = true }
+            } footer: {
+                Text("You leave every group, groups you are alone in are deleted, and this phone is emptied.")
+            }
         }
         .navigationTitle("This device")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Delete your account? You leave every group; a group you are the only member of is deleted with everything in it; this phone is emptied and you are signed out. What you wrote stays in the groups you leave. This cannot be undone.", isPresented: $deletingAccount, titleVisibility: .visible) {
+            Button("Delete my account", role: .destructive) {
+                Task { _ = await model.deleteAccount() }
+            }
+        }
         .confirmationDialog("Sign out of deappje on this phone?", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) {
                 Task { await model.signOut() }

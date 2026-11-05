@@ -100,11 +100,16 @@ public struct GroupScreen: View {
             case .invite:
                 InviteView(app: model, groupId: groupId)
             case .settings:
-                GroupSettingsView(app: model, groupId: groupId)
+                GroupSettingsView(app: model, groupId: groupId) {
+                    // Deleted: the group is gone from the list, and so is its screen.
+                    self.destination = nil
+                    dismiss()
+                }
             }
         }
         .task(id: model.revision) {
             screen.context.role = group?.role ?? ""
+            screen.context.parentGroupId = group?.parentGroupId
             screen.seen = { [model] in await model.refreshUnread() }
             if holdsKeys {
                 await screen.load()

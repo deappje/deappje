@@ -46,13 +46,60 @@ public final class MembersModel: SectionModel {
         }
     }
 
-    /// Reads the profiles out of the core and asks the server who is in.
+    /// The devices that hold the group's keys, as the server lists them.
+    public private(set) var devices: [DeviceView] = []
+    /// The members of the parent group who are not in this subgroup yet,
+    /// each with the name they have in the parent: who an admin can add.
+    public private(set) var candidates: [(userId: Uuid, name: String?)] = []
+
+    /// Reads the profiles out of the core and asks the server who is in,
+    /// with which devices, and for a subgroup who of the parent is not.
     public override func load() async {
         await super.load()
         await loadMembers()
         if let mine = members.first(where: { $0.userId == userId }) {
             context.role = mine.role
         }
+        if let listed = try? await core.listDevices(groupId: groupId) {
+            devices = listed
+        }
+        var open: [(Uuid, String?)] = []
+        if let parent = context.parentGroupId, let inParent = try? await core.listMembers(groupId: parent) {
+            let names = GroupSnapshot(objects: await core.listObjects(groupId: parent))
+            let here = Set(members.map(\.userId))
+            open = inParent.filter { !here.contains($0.userId) }.map { ($0.userId, names.displayName(of: $0.userId)) }
+        }
+        candidates = open
+    }
+
+    /// Whether the screen offers to remove a device: one's own, other than
+    /// the one in hand. The server refuses another member's.
+    public func canRemove(_ device: DeviceView) -> Bool {
+        device.userId == userId && !device.thisDevice
+    }
+
+    /// Removes one of the member's own devices (a phone that is lost):
+    /// the server forgets it, and every group it could read gets a new
+    /// key, so what is written from here on it cannot read.
+    public func removeDevice(_ deviceId: Uuid) async throws {
+        try await write {
+            let toRotate = try await core.removeDevice(deviceId: deviceId)
+            for group in toRotate {
+                try await core.rotateKeys(groupId: group)
+            }
+        }
+    }
+
+    /// An admin adds a member of the parent group to this subgroup. Their
+    /// devices ask for its keys at their next sync, and a holder approves.
+    public func add(_ userId: Uuid, as role: String = "member") async throws {
+        try await write { _ = try await core.addMember(groupId: groupId, userId: userId, role: role) }
+    }
+
+    /// Whether the screen offers to add members of the parent: to an
+    /// admin of a subgroup.
+    public var canAdd: Bool {
+        context.isAdmin && context.parentGroupId != nil
     }
 
     /// A member's profile in this group, if they made one.

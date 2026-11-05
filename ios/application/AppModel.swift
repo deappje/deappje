@@ -453,10 +453,12 @@ public final class AppModel: WakeUpTarget {
     public func context(for groupId: Uuid) -> GroupContext {
         var userId = ""
         if case let .signedIn(id) = state { userId = id }
-        let role = groups.first { $0.id == groupId }?.role ?? ""
-        return GroupContext(core: core, groupId: groupId, userId: userId, role: role, preferences: preferences, pinned: pinned) { [weak self] in
+        let group = groups.first { $0.id == groupId }
+        let context = GroupContext(core: core, groupId: groupId, userId: userId, role: group?.role ?? "", preferences: preferences, pinned: pinned) { [weak self] in
             await self?.sync()
         }
+        context.parentGroupId = group?.parentGroupId
+        return context
     }
 
     /// A new group with its profile, pushed at once.
@@ -483,6 +485,44 @@ public final class AppModel: WakeUpTarget {
             report(error)
             return nil
         }
+    }
+
+    /// An admin deletes a group for everyone: gone from the server with
+    /// its subgroups, and from this phone. The other members' phones keep
+    /// what they hold until their person forgets it.
+    public func deleteGroup(_ groupId: Uuid) async -> Bool {
+        do {
+            try await core.deleteGroup(groupId: groupId)
+            lastError = nil
+            await loadGroups()
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// The person deletes their account: out of every group, the groups
+    /// they were alone in gone, this phone emptied, signed out.
+    public func deleteAccount() async -> Bool {
+        deactivated()
+        do {
+            _ = try await core.deleteAccount()
+        } catch {
+            report(error)
+            return false
+        }
+        preferences.goneGroups = []
+        state = .signedOut
+        groups = []
+        groupNames = [:]
+        unread = [:]
+        gone = []
+        notices = []
+        pending = []
+        offline = false
+        lastError = nil
+        return true
     }
 
     /// An invite link the system opened the app with (`deappje://join/...`

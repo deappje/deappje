@@ -353,4 +353,140 @@ final class PeopleFeatureTests: XCTestCase {
             "Nothing was approved: the server offers another key for that device (dddd-eeee-ffff) than the one its screen shows (aaaa-bbbb-cccc). Do not approve it by hand either."
         )
     }
+
+    func testF78Devices() async throws {
+        let (userA, userB, _) = world.users()
+        let a = try await world.phone(userA)
+        let a2 = try await world.phone(userA)
+        let b = try await world.phone(userB)
+        let g = try await newGroup(a, "Devices")
+        try await addMember(a, b, g)
+        try await addOwnDevice(a, a2, g)
+        let modelA = await appModel(a)
+        let membersA = MembersModel(context: modelA.context(for: g))
+        await membersA.load()
+
+        // The devices that hold the group's keys, as the server lists
+        // them: whose, on what, with which code, and which is this one.
+        let fromCore = try await a.core.listDevices(groupId: g)
+        XCTAssertEqual(membersA.devices, fromCore)
+        XCTAssertEqual(membersA.devices.count, 3)
+        XCTAssertEqual(Set(membersA.devices.map(\.platform)), ["ios"])
+        let (idA, idA2, idB) = (await a.core.deviceId(), await a2.core.deviceId(), await b.core.deviceId())
+        let fingerprintA2 = await a2.core.fingerprint()
+        XCTAssertEqual(Set(membersA.devices.map(\.deviceId)), [idA, idA2, idB])
+        XCTAssertEqual(membersA.devices.filter(\.thisDevice).map(\.deviceId), [idA])
+        XCTAssertEqual(membersA.devices.first { $0.deviceId == idA2 }?.fingerprint, fingerprintA2)
+        XCTAssertEqual(membersA.devices.first { $0.deviceId == idB }?.userId, userB)
+
+        // Removing is offered on one's own other devices only; another
+        // member's is refused by the server.
+        XCTAssertEqual(membersA.devices.filter(membersA.canRemove).map(\.deviceId), [idA2])
+        do {
+            try await membersA.removeDevice(idB)
+            XCTFail("another member's device was removed")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.code, "permission_denied")
+        }
+        XCTAssertNotNil(membersA.lastError)
+        XCTAssertEqual(membersA.devices.count, 3)
+
+        // A removes the second device: the group it could read gets a new
+        // key, B reads what is written after, and the removed device does not.
+        XCTAssertEqual(a.storage.keys(prefix: "k/\(g)/"), ["k/\(g)/1"])
+        try await membersA.removeDevice(idA2)
+        XCTAssertNil(membersA.lastError)
+        XCTAssertEqual(a.storage.keys(prefix: "k/\(g)/"), ["k/\(g)/1", "k/\(g)/2"])
+        XCTAssertEqual(Set(membersA.devices.map(\.deviceId)), [idA, idB])
+        let after = try await post(a, g, "after the phone was lost")
+        _ = try await a.core.sync()
+        _ = try await b.core.sync()
+        let read = await b.core.readObject(groupId: g, id: after)
+        XCTAssertEqual(read?.body, .post(Post(text: "after the phone was lost")))
+        _ = try? await a2.core.sync()
+        let unread = await a2.core.readObject(groupId: g, id: after)
+        XCTAssertNil(unread)
+        XCTAssertEqual(a2.storage.keys(prefix: "k/\(g)/"), ["k/\(g)/1"])
+    }
+
+    func testF79DeletingAndAdding() async throws {
+        let (userA, userB, _) = world.users()
+        let a = try await world.phone(userA)
+        let b = try await world.phone(userB)
+        let g = try await newGroup(a, "Above")
+        try await addMember(a, b, g)
+        _ = try await b.core.createObject(groupId: g, parentId: nil, body: .memberProfile(MemberProfile(displayName: "Bob", avatar: Data(), birthday: nil)))
+        try await syncAll(b, a)
+        let modelA = await appModel(a)
+        let modelB = await appModel(b)
+
+        // A member of the group above is added to a subgroup: offered to
+        // the subgroup's admin, by the name they have above.
+        let made = await modelA.createGroup(name: "The surprise", parentGroupId: g)
+        let sub = try XCTUnwrap(made)
+        let membersSub = MembersModel(context: modelA.context(for: sub))
+        await membersSub.load()
+        XCTAssertTrue(membersSub.canAdd)
+        XCTAssertEqual(membersSub.candidates.map(\.userId), [userB])
+        XCTAssertEqual(membersSub.candidates.map(\.name), ["Bob"])
+        try await membersSub.add(userB)
+        XCTAssertEqual(membersSub.rows.map(\.userId), [userA, userB])
+        XCTAssertEqual(membersSub.rows.map(\.role), ["admin", "member"])
+        XCTAssertTrue(membersSub.candidates.isEmpty)
+        // Their phone asks for the subgroup's keys at its sync, a holder
+        // approves, and they hold it.
+        await modelB.sync()
+        XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.waiting, true)
+        XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.isSubgroup, true)
+        await modelA.refreshPending()
+        XCTAssertEqual(modelA.pending.map(\.groupId), [sub])
+        await modelA.approve(modelA.pending[0])
+        await modelB.sync()
+        XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.waiting, false)
+        XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.name, "The surprise")
+        // A group of its own has nobody above to add from, and the core
+        // refuses it; nor is anyone added as an admin.
+        let membersTop = MembersModel(context: modelA.context(for: g))
+        await membersTop.load()
+        XCTAssertFalse(membersTop.canAdd)
+        XCTAssertTrue(membersTop.candidates.isEmpty)
+        let topLevel = await failure { try await a.core.addMember(groupId: g, userId: TestDevice.user(99), role: "member") }
+        XCTAssertEqual(topLevel?.code, "failed_precondition")
+        XCTAssertFalse(MembersModel(context: modelB.context(for: sub)).canAdd, "a member adds nobody")
+
+        // Deleting a group is the admin's: a member is not offered it, and
+        // is refused if they try.
+        XCTAssertFalse(GroupSettingsModel(context: modelB.context(for: g)).context.isAdmin)
+        let refused = await modelB.deleteGroup(g)
+        XCTAssertFalse(refused)
+        XCTAssertNotNil(modelB.lastError)
+        XCTAssertEqual(modelB.groupRows.count, 2)
+        // The admin's delete takes the group and its subgroup off the
+        // list and off this phone.
+        let deleted = await modelA.deleteGroup(g)
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(modelA.groupRows, [])
+        XCTAssertEqual(a.storage.keys(prefix: "k/\(g)/"), [])
+        XCTAssertEqual(a.storage.keys(prefix: "k/\(sub)/"), [])
+        let nothing = await a.core.listObjects(groupId: g)
+        XCTAssertEqual(nothing, [])
+        // The other member's phone is told at its sync, and still holds both.
+        await modelB.sync()
+        XCTAssertEqual(Set(modelB.gone.map(\.id)), [g, sub])
+        XCTAssertTrue(modelB.gone.allSatisfy(\.deleted))
+
+        // Deleting one's account: out of everything, the phone emptied,
+        // back at the sign-in.
+        let alone = await modelA.createGroup(name: "Only me")
+        XCTAssertNotNil(alone)
+        XCTAssertEqual(modelA.groupRows.count, 1)
+        let gone = await modelA.deleteAccount()
+        XCTAssertTrue(gone)
+        XCTAssertEqual(modelA.screen, .signIn)
+        XCTAssertEqual(modelA.groupRows, [])
+        XCTAssertEqual(a.storage.keys(prefix: "g/"), [])
+        XCTAssertEqual(a.storage.keys(prefix: "k/"), [])
+        let restored = try await a.core.restoreSession()
+        XCTAssertNil(restored)
+    }
 }
