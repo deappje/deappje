@@ -9,7 +9,7 @@ import os
 /// (docs/01-deappje/01-architecture.md, "The shells").
 @MainActor
 @Observable
-public final class AppModel {
+public final class AppModel: WakeUpTarget {
     /// Where the session stands.
     public enum State: Equatable, Sendable {
         /// Asking the kept session.
@@ -18,6 +18,25 @@ public final class AppModel {
         case signedOut
         /// Signed in as the user.
         case signedIn(userId: Uuid)
+    }
+
+    /// The screen the session's state puts up.
+    public enum Screen: Equatable, Sendable {
+        /// The kept session is being asked.
+        case starting
+        /// The one button: Sign in with Basable.
+        case signIn
+        /// The groups, and everything under them.
+        case groups
+    }
+
+    /// The screen for the session's state.
+    public var screen: Screen {
+        switch state {
+        case .starting: .starting
+        case .signedOut: .signIn
+        case .signedIn: .groups
+        }
     }
 
     /// How often a sync runs while the app is active.
@@ -36,6 +55,13 @@ public final class AppModel {
     /// The last thing that went wrong, for the screen; nil once something
     /// went right again.
     public var lastError: String?
+    /// Whether the last sync found no server: the screens say "Offline"
+    /// and keep showing what the phone holds; cleared by the next sync
+    /// that gets through.
+    public private(set) var offline = false
+    /// Counts the syncs that got through: a screen reads its group again
+    /// when this moves.
+    public private(set) var revision = 0
     /// Set by the app: asks the system for a push token (a silent push
     /// needs no permission). Nil in tests.
     public var registerForPush: (@MainActor () -> Void)?
@@ -99,6 +125,9 @@ public final class AppModel {
     /// Ends the session and forgets what the screens showed.
     public func signOut() async {
         deactivated()
+        // A signed-out phone is woken for nobody: the token is cleared
+        // while the session still can (an empty token clears).
+        try? await core.setPushToken(provider: "apns", token: "")
         do {
             try await core.logout()
         } catch {
@@ -108,6 +137,8 @@ public final class AppModel {
         groups = []
         groupNames = [:]
         pending = []
+        offline = false
+        lastError = nil
     }
 
     // MARK: The schedule
@@ -140,34 +171,38 @@ public final class AppModel {
 
     // MARK: Sync and wake-ups
 
-    /// One sync of everything, then the groups read again.
+    /// One sync of everything, then the groups read again. An outage is the
+    /// offline state, not an error: what was written stays in the core's
+    /// outbox for the next sync.
     public func sync() async {
         guard case .signedIn = state else { return }
         do {
             let report = try await core.sync()
-            if !report.failed.isEmpty {
-                lastError = report.failed.joined(separator: "\n")
-            }
+            offline = false
+            lastError = report.failed.isEmpty ? nil : report.failed.joined(separator: "\n")
             for alert in report.pinAlerts {
                 log.error("device \(alert.deviceId) offers key \(alert.offered), pinned \(alert.pinned)")
             }
+            revision += 1
             await loadGroups()
         } catch {
-            report(error)
+            if ErrorText.isOutage(error) {
+                offline = true
+            } else {
+                report(error)
+            }
         }
     }
 
     /// A silent push: the call its reason names (core/AGENTS.md, "Wake-ups").
     public func handle(_ wake: WakeUp) async {
-        switch wake {
-        case .sync:
-            await sync()
-        case .keyRequest:
-            await refreshPending()
-        case let .historyReady(requestId, throughSeq, complete):
-            await core.historyReady(requestId: requestId, throughSeq: throughSeq, complete: complete)
-            await sync()
-        }
+        await WakeUpDispatcher(target: self).dispatch(wake)
+    }
+
+    /// The `history_ready` wake-up, handed to the core; the dispatcher
+    /// syncs after it.
+    public func historyReady(requestId: Uuid, throughSeq: Int64, complete: Bool) async {
+        await core.historyReady(requestId: requestId, throughSeq: throughSeq, complete: complete)
     }
 
     /// The system gave a push token: the server gets it as `apns`.
@@ -199,10 +234,60 @@ public final class AppModel {
         }
     }
 
+    /// A group as the groups screen lists it.
+    public struct GroupRow: Identifiable, Equatable, Sendable {
+        public let id: Uuid
+        /// The name from the group's profile; nil while this device cannot
+        /// read it.
+        public let name: String?
+        /// Whether the group hangs under the one listed before it.
+        public let isSubgroup: Bool
+        /// Whether this device still waits for a member to approve it.
+        public let waiting: Bool
+        /// The signed-in member's role.
+        public let role: String
+
+        public init(id: Uuid, name: String?, isSubgroup: Bool, waiting: Bool, role: String) {
+            self.id = id
+            self.name = name
+            self.isSubgroup = isSubgroup
+            self.waiting = waiting
+            self.role = role
+        }
+    }
+
+    /// The groups in the order the screen lists them: each group, then the
+    /// subgroups under it.
+    public var groupRows: [GroupRow] {
+        func row(_ group: GroupView, sub: Bool) -> GroupRow {
+            GroupRow(id: group.id, name: groupNames[group.id], isSubgroup: sub, waiting: !group.holdsKeys, role: group.role)
+        }
+        let ids = Set(groups.map(\.id))
+        var rows: [GroupRow] = []
+        for group in groups where group.parentGroupId.map({ !ids.contains($0) }) ?? true {
+            rows.append(row(group, sub: false))
+            for child in groups where child.parentGroupId == group.id {
+                rows.append(row(child, sub: true))
+            }
+        }
+        return rows
+    }
+
+    /// What the screens of one group share. The sync after a write is this
+    /// model's, so the offline indicator follows it.
+    public func context(for groupId: Uuid) -> GroupContext {
+        var userId = ""
+        if case let .signedIn(id) = state { userId = id }
+        let role = groups.first { $0.id == groupId }?.role ?? ""
+        return GroupContext(core: core, groupId: groupId, userId: userId, role: role) { [weak self] in
+            await self?.sync()
+        }
+    }
+
     /// A new group with its profile, pushed at once.
-    public func createGroup(name: String) async -> Uuid? {
+    public func createGroup(name: String, parentGroupId: Uuid? = nil) async -> Uuid? {
         do {
-            let id = try await core.createGroup(parentGroupId: nil)
+            let id = try await core.createGroup(parentGroupId: parentGroupId)
             let profile = GroupProfile(name: name, description: "", avatar: Data(), messageRetentionMonths: nil, kind: .group)
             _ = try await core.createObject(groupId: id, parentId: nil, body: .groupProfile(profile))
             await sync()
@@ -262,6 +347,28 @@ public final class AppModel {
 
     private func report(_ error: Error) {
         log.error("\(String(describing: error))")
-        lastError = String(describing: error)
+        lastError = ErrorText.describe(error)
+    }
+}
+
+/// What the approvals screen says about a request before the person
+/// approves it (docs/01-deappje/02-device.md).
+public enum ApprovalAdvice: Equatable, Sendable {
+    /// The invite it came through vouches for it.
+    case invite
+    /// No invite: the person compares the code with the other screen.
+    case compare
+    /// The invite's tag does not match: not to be approved.
+    case mismatch
+}
+
+extension PendingRequestView {
+    /// What the core's check of the invite says about the request.
+    public var advice: ApprovalAdvice {
+        switch inviteVerified {
+        case true?: .invite
+        case false?: .mismatch
+        case nil: .compare
+        }
     }
 }

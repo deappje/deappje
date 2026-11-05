@@ -115,3 +115,44 @@ ios_test(
         "//ios/application",
     ],
 )
+
+# The feature suite (docs/01-deappje/03-testing.md, "Feature suites"): the
+# scenarios every shell carries, each test named by its F number, over the
+# core's in-memory server with the seams in memory. Every ios_unit_test
+# boots the simulator, so the scenarios share a handful of targets.
+ios_test(
+    name = "feature_core_test",
+    srcs = [
+        "features/GroupsFeatureTests.swift",
+        "features/HistoryFeatureTests.swift",
+        "features/SessionFeatureTests.swift",
+    ],
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)
+
+ios_test(
+    name = "feature_objects_test",
+    srcs = [
+        "features/ConflictsFeatureTests.swift",
+        "features/ObjectsFeatureTests.swift",
+    ],
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)
+
+ios_test(
+    name = "feature_screens_test",
+    srcs = [
+        "features/ScreenSupport.swift",
+        "features/ShellFeatureTests.swift",
+    ],
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)

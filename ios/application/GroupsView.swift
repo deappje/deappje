@@ -13,16 +13,17 @@ struct GroupsView: View {
             if model.groups.isEmpty {
                 ContentUnavailableView("No groups yet", systemImage: "person.3", description: Text("Make one, or join through a link someone sent you."))
             }
-            ForEach(model.groups, id: \.id) { group in
+            ForEach(model.groupRows) { group in
                 NavigationLink(value: group.id) {
                     VStack(alignment: .leading) {
-                        Text(model.groupNames[group.id] ?? "Group")
-                        if !group.holdsKeys {
+                        Text(group.name ?? "Group")
+                        if group.waiting {
                             Text("Waiting for a member to approve this device")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(.leading, group.isSubgroup ? 20 : 0)
                 }
             }
         }
@@ -55,7 +56,7 @@ struct GroupsView: View {
             await model.refreshPending()
         }
         .safeAreaInset(edge: .bottom) {
-            ErrorBanner(message: model.lastError)
+            StatusFooter(model: model)
         }
         .sheet(isPresented: $newGroup) {
             TextSheet(title: "New group", prompt: "Name", action: "Create") { name in

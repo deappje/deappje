@@ -80,7 +80,7 @@ final class AppModelTests: XCTestCase {
 
     func testTwoPhonesShareAGroupThroughTheModels() async throws {
         let server = server()
-        let (a, deviceA) = await signedInModel(server: server, seed: 10, userId: TestDevice.user(1))
+        let (a, _) = await signedInModel(server: server, seed: 10, userId: TestDevice.user(1))
         let (b, deviceB) = await signedInModel(server: server, seed: 20, userId: TestDevice.user(2))
 
         // A makes a group: listed by name at once.
@@ -114,11 +114,11 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(b.groupNames[group!], "Us")
 
         // B posts; A's timeline shows it after a sync; B edits; B deletes.
-        let timelineB = TimelineModel(core: deviceB.core, groupId: group!)
+        let timelineB = TimelineModel(context: b.context(for: group!))
         let post = try await timelineB.post("hello")
         XCTAssertEqual(timelineB.posts.map(\.id), [post])
         XCTAssertEqual(timelineB.posts[0].pending, false, "pushed by the sync that follows a write")
-        let timelineA = TimelineModel(core: deviceA.core, groupId: group!)
+        let timelineA = TimelineModel(context: a.context(for: group!))
         await a.sync()
         await timelineA.load()
         XCTAssertEqual(timelineA.posts.map(TimelineModel.text(of:)), ["hello"])

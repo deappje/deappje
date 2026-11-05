@@ -11,7 +11,7 @@ deployment_swift(
 
 swift_library(
     name = "application",
-    srcs = glob(["*.swift"]) + [":deployment"],
+    srcs = glob(["**/*.swift"]) + [":deployment"],
     module_name = "DeappjeApp",
     target_compatible_with = IOS_ONLY,
     visibility = ["//ios:__subpackages__"],

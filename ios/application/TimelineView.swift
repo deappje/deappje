@@ -14,7 +14,7 @@ struct TimelineView: View {
     init(model: AppModel, groupId: Uuid) {
         self.model = model
         self.groupId = groupId
-        _timeline = State(initialValue: TimelineModel(core: model.core, groupId: groupId))
+        _timeline = State(initialValue: TimelineModel(context: model.context(for: groupId)))
     }
 
     private var holdsKeys: Bool {
@@ -55,7 +55,7 @@ struct TimelineView: View {
                 }
             }
         }
-        .task(id: model.groups) { await timeline.load() }
+        .task(id: model.revision) { await timeline.load() }
         .refreshable {
             await model.sync()
             await timeline.load()
@@ -91,7 +91,7 @@ struct TimelineView: View {
                     .foregroundStyle(.secondary)
                 }
                 .swipeActions {
-                    if post.author == userId {
+                    if timeline.canChange(post) {
                         Button("Delete", systemImage: "trash", role: .destructive) {
                             Task { try? await timeline.delete(post.id) }
                         }
@@ -103,7 +103,7 @@ struct TimelineView: View {
         .listStyle(.plain)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
-                ErrorBanner(message: model.lastError)
+                StatusFooter(model: model)
                 HStack {
                     TextField("Write a post", text: $draft, axis: .vertical)
                         .textFieldStyle(.roundedBorder)

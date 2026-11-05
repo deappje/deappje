@@ -1,0 +1,220 @@
+import DeappjeCore
+import Foundation
+import Observation
+
+/// The objects of one group as the core listed them, indexed for a screen:
+/// by id, by parent and by type. Nothing is computed from their fields.
+public struct GroupSnapshot: Sendable {
+    public static let empty = GroupSnapshot(objects: [])
+
+    /// Every live object this device can read.
+    public let objects: [ObjectView]
+    private let byId: [Uuid: ObjectView]
+    private let byParent: [Uuid: [ObjectView]]
+    private let byKind: [ObjectKind: [ObjectView]]
+
+    public init(objects: [ObjectView]) {
+        self.objects = objects
+        byId = Dictionary(objects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        byParent = Dictionary(grouping: objects.filter { $0.parentId != nil }, by: { $0.parentId ?? "" })
+        byKind = Dictionary(grouping: objects, by: \.kind)
+    }
+
+    public subscript(id: Uuid) -> ObjectView? {
+        byId[id]
+    }
+
+    /// The objects of a type.
+    public func all(_ kind: ObjectKind) -> [ObjectView] {
+        byKind[kind] ?? []
+    }
+
+    /// The children of a type under a parent, oldest first.
+    public func children(of parent: Uuid, _ kind: ObjectKind) -> [ObjectView] {
+        (byParent[parent] ?? []).filter { $0.kind == kind }.sorted(by: GroupSnapshot.oldestFirst)
+    }
+
+    /// The comments under an object, oldest first.
+    public func comments(of parent: Uuid) -> [ObjectView] {
+        children(of: parent, .comment)
+    }
+
+    /// The reactions on an object, one per member who reacted.
+    public func reactions(of parent: Uuid) -> [ObjectView] {
+        children(of: parent, .reaction)
+    }
+
+    /// The photos under a post, an album or a message, oldest first.
+    public func photos(of parent: Uuid) -> [ObjectView] {
+        children(of: parent, .photo)
+    }
+
+    /// The name a member gave themselves in this group, if they did.
+    public func displayName(of userId: Uuid) -> String? {
+        all(.memberProfile).first { $0.author == userId }?.body.memberProfile?.displayName
+    }
+
+    /// The order of a list read top to bottom in time.
+    public static func oldestFirst(_ a: ObjectView, _ b: ObjectView) -> Bool {
+        (a.authoredAtMs, a.id) < (b.authoredAtMs, b.id)
+    }
+
+    /// The order of a feed.
+    public static func newestFirst(_ a: ObjectView, _ b: ObjectView) -> Bool {
+        (a.authoredAtMs, a.id) > (b.authoredAtMs, b.id)
+    }
+}
+
+/// What every screen of one group shares: the core, the group, who is
+/// signed in and with which role, and the sync that follows a write.
+@MainActor
+public final class GroupContext {
+    public let core: Core
+    public let groupId: Uuid
+    public let userId: Uuid
+    /// The signed-in member's role, as the last `listGroups` had it; empty
+    /// when the server did not say.
+    public let role: String
+    private let syncNow: @MainActor () async -> Void
+
+    /// `sync` is the app's own (it keeps the offline indicator); without
+    /// one the context syncs the core itself.
+    public init(core: Core, groupId: Uuid, userId: Uuid, role: String = "", sync: (@MainActor () async -> Void)? = nil) {
+        self.core = core
+        self.groupId = groupId
+        self.userId = userId
+        self.role = role
+        syncNow = sync ?? { _ = try? await core.sync() }
+    }
+
+    /// A viewer reads only; the core refuses its writes, so the screens do
+    /// not offer them.
+    public var canWrite: Bool {
+        role != "viewer"
+    }
+
+    /// Whether the signed-in member is an admin of the group.
+    public var isAdmin: Bool {
+        role == "admin"
+    }
+
+    /// The group's objects as the core has them now.
+    public func snapshot() async -> GroupSnapshot {
+        GroupSnapshot(objects: await core.listObjects(groupId: groupId))
+    }
+
+    /// Pulls and pushes. A write is in the core's outbox until then, and a
+    /// sync that fails leaves it there for the next one.
+    public func sync() async {
+        await syncNow()
+    }
+}
+
+/// The model of one section of a group: the snapshot its screen draws
+/// from, and the writes every section shares (comments, reactions,
+/// deletes). Every write is followed by a sync and a fresh read.
+@MainActor
+@Observable
+public class SectionModel {
+    public let context: GroupContext
+    /// The group's objects as last read.
+    public private(set) var snapshot = GroupSnapshot.empty
+    /// What the last write was refused with, for the screen; nil once a
+    /// write went through.
+    public var lastError: String?
+
+    public init(context: GroupContext) {
+        self.context = context
+    }
+
+    public var groupId: Uuid { context.groupId }
+    public var userId: Uuid { context.userId }
+    public var core: Core { context.core }
+
+    /// Reads the group out of the core's store.
+    public func load() async {
+        snapshot = await context.snapshot()
+    }
+
+    /// Pulls and pushes, then reads again.
+    public func settle() async {
+        await context.sync()
+        await load()
+    }
+
+    /// Runs a write; a refusal is kept for the screen and thrown on.
+    @discardableResult
+    public func write<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            let result = try await operation()
+            lastError = nil
+            await settle()
+            return result
+        } catch {
+            lastError = ErrorText.describe(error)
+            await load()
+            throw error
+        }
+    }
+
+    /// Whether the signed-in member wrote the object: what decides the edit
+    /// of a post, a comment or a message.
+    public func isMine(_ object: ObjectView) -> Bool {
+        object.author == userId
+    }
+
+    /// The author's name in this group, or a short form of their id.
+    public func authorName(_ object: ObjectView) -> String {
+        name(of: object.author)
+    }
+
+    /// A member's name in this group, or a short form of their id.
+    public func name(of userId: Uuid) -> String {
+        if userId == self.userId { return "You" }
+        return snapshot.displayName(of: userId) ?? String(userId.prefix(8))
+    }
+
+    // MARK: What hangs under anything
+
+    public func comments(of parent: Uuid) -> [ObjectView] {
+        snapshot.comments(of: parent)
+    }
+
+    public func reactions(of parent: Uuid) -> [ObjectView] {
+        snapshot.reactions(of: parent)
+    }
+
+    /// The signed-in member's reaction on an object, if they left one.
+    public func myReaction(on parent: Uuid) -> ObjectView? {
+        snapshot.reactions(of: parent).first { $0.author == userId }
+    }
+
+    /// A comment under an object.
+    @discardableResult
+    public func comment(on parent: Uuid, text: String) async throws -> Uuid {
+        try await write { try await core.createObject(groupId: groupId, parentId: parent, body: .comment(Comment(text: text))) }
+    }
+
+    /// New text for an own comment.
+    public func editComment(_ id: Uuid, text: String) async throws {
+        try await write { try await core.editObject(groupId: groupId, id: id, body: .comment(Comment(text: text))) }
+    }
+
+    /// The member's one reaction on an object: a second one replaces the
+    /// first (the core gives both the same id).
+    @discardableResult
+    public func react(to parent: Uuid, emoji: String) async throws -> Uuid {
+        try await write { try await core.createObject(groupId: groupId, parentId: parent, body: .reaction(Reaction(emoji: emoji))) }
+    }
+
+    /// Takes the member's reaction off an object.
+    public func removeReaction(from parent: Uuid) async throws {
+        guard let mine = myReaction(on: parent) else { return }
+        try await delete(mine.id)
+    }
+
+    /// Deletes an object and what hangs under it.
+    public func delete(_ id: Uuid) async throws {
+        try await write { try await core.deleteObject(groupId: groupId, id: id) }
+    }
+}

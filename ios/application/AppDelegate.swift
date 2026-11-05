@@ -20,9 +20,16 @@ public final class AppDelegate: NSObject, UIApplicationDelegate {
         log.info("no push token: \(error.localizedDescription)")
     }
 
+    /// The background notification entry: a silent push (`content-available`)
+    /// wakes the app here, and the dispatcher makes the call its reason
+    /// names. Anything else is nothing to this app.
     public func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        guard let wake = WakeUp(userInfo: userInfo), let model else { return .noData }
-        await model.handle(wake)
-        return .newData
+        guard let model else { return .noData }
+        switch await WakeUpDispatcher(target: model).dispatch(userInfo: userInfo) {
+        case .handled:
+            return .newData
+        case .ignored, .malformed:
+            return .noData
+        }
     }
 }

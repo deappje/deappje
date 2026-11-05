@@ -5,12 +5,12 @@ struct RootView: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        switch model.state {
+        switch model.screen {
         case .starting:
             ProgressView("deappje")
-        case .signedOut:
+        case .signIn:
             SignInView(model: model)
-        case .signedIn:
+        case .groups:
             NavigationStack {
                 GroupsView(model: model)
             }
@@ -31,6 +31,29 @@ struct ErrorBanner: View {
                 .frame(maxWidth: .infinity)
                 .background(.red, in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal)
+        }
+    }
+}
+
+/// What the sync says, under the content: the offline state while the
+/// server is away, and the last error until something goes right again.
+struct StatusFooter: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if model.offline {
+                Label("Offline. What you write is kept and sent when the connection is back.", systemImage: "wifi.slash")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal)
+                    .accessibilityLabel("Offline")
+                    .accessibilityHint("What you write is kept and sent when the connection is back.")
+            }
+            ErrorBanner(message: model.lastError)
         }
     }
 }
