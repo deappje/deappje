@@ -45,6 +45,10 @@ public struct GroupScreen: View {
                     .padding(.top, 6)
                 section
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if group == nil {
+                // The server no longer lists it for this member: deleted,
+                // or removed from. What the phone holds is on the groups list.
+                ContentUnavailableView("No longer yours", systemImage: "person.crop.circle.badge.xmark", description: Text("This group was deleted, or you were removed from it. What this phone still holds of it is on the groups list, to export or to forget."))
             } else {
                 ContentUnavailableView {
                     Label("Waiting for approval", systemImage: "key")

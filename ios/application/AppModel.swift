@@ -58,6 +58,35 @@ public final class AppModel: WakeUpTarget {
     /// What is unread in each group, per section, as the core counts it
     /// (`unreadCounts`): the numbers on the groups list.
     public private(set) var unread: [Uuid: GroupUnread] = [:]
+    /// A group the server no longer has for this member, which this
+    /// device still holds: the person exports it or forgets it.
+    public struct GoneGroup: Identifiable, Hashable, Sendable {
+        public let id: Uuid
+        /// The group's name, from the profile this device still holds.
+        public let name: String?
+        /// Whether the group was deleted for everyone; otherwise this
+        /// member was removed from it.
+        public let deleted: Bool
+
+        public init(id: Uuid, name: String?, deleted: Bool) {
+            self.id = id
+            self.name = name
+            self.deleted = deleted
+        }
+    }
+
+    /// Something a sync did that the person should know of.
+    public struct Notice: Identifiable, Equatable, Sendable {
+        public let id: Int
+        public let text: String
+    }
+
+    /// The groups a sync reported gone and the person has not forgotten yet.
+    public private(set) var gone: [GoneGroup] = []
+    /// What the last syncs did that the person should know of, newest
+    /// last, until dismissed.
+    public private(set) var notices: [Notice] = []
+    private var noticesMade = 0
     /// The key requests this device may approve.
     public private(set) var pending: [PendingRequestView] = []
     /// This device's fingerprint, what an approver compares.
@@ -152,6 +181,7 @@ public final class AppModel: WakeUpTarget {
             report(error)
         }
         registerForPush?()
+        await loadGone()
         if activate {
             await activated()
         }
@@ -176,6 +206,8 @@ public final class AppModel: WakeUpTarget {
         groups = []
         groupNames = [:]
         unread = [:]
+        gone = []
+        notices = []
         pending = []
         offline = false
         lastError = nil
@@ -226,6 +258,7 @@ public final class AppModel: WakeUpTarget {
             }
             revision += 1
             await loadGroups()
+            await tell(report)
             // The tickets this person holds are fetched at once and kept,
             // so the gate needs no network (06-object-types.md, type 42):
             // every held group at the first sync after a launch, then the
@@ -246,6 +279,81 @@ public final class AppModel: WakeUpTarget {
             } else {
                 report(error)
             }
+        }
+    }
+
+    /// What a sync did that is not on any screen by itself: said once, in
+    /// words, with the numbers the report carries.
+    private func tell(_ report: SyncReport) async {
+        for swept in report.retentionSwept {
+            let name = await name(of: swept.groupId) ?? "a group"
+            notify(swept.messages == 1 ? "1 message in \(name) was older than the group keeps messages, and was deleted." : "\(swept.messages) messages in \(name) were older than the group keeps messages, and were deleted.")
+        }
+        for dropped in report.editsDropped {
+            let name = await name(of: dropped.groupId) ?? "a group"
+            notify("A change you made in \(name) was dropped: what you changed was deleted in the meantime.")
+        }
+        for parked in report.invalid {
+            let name = await name(of: parked.groupId) ?? "a group"
+            notify("A change you made in \(name) was not sent: \(parked.reason). It waits until you change it again.")
+        }
+        for alert in report.pinAlerts {
+            notify("A device you know offered another key (\(alert.offered) in place of \(alert.pinned)). It was not accepted.")
+        }
+        if !report.groupsGone.isEmpty {
+            var kept = preferences.goneGroups.filter { known in !report.groupsGone.contains { $0.groupId == known.groupId } }
+            kept.append(contentsOf: report.groupsGone.map { ($0.groupId, $0.deleted) })
+            preferences.goneGroups = kept
+        }
+        await loadGone()
+    }
+
+    private func notify(_ text: String) {
+        noticesMade += 1
+        notices.append(Notice(id: noticesMade, text: text))
+    }
+
+    /// Takes a notice off the screen.
+    public func dismiss(_ notice: Notice) {
+        notices.removeAll { $0.id == notice.id }
+    }
+
+    /// A group's name from the profile this device holds, whether or not
+    /// the server still lists the group.
+    private func name(of groupId: Uuid) async -> String? {
+        if let known = groupNames[groupId] { return known }
+        return await core.readObject(groupId: groupId, id: core.groupProfileId(groupId: groupId))?.body.groupProfile?.name
+    }
+
+    /// The gone groups this device still holds, by name. One the member
+    /// is in again is no longer gone.
+    private func loadGone() async {
+        let current = Set(groups.map(\.id))
+        let still = preferences.goneGroups.filter { !current.contains($0.groupId) }
+        if still.count != preferences.goneGroups.count {
+            preferences.goneGroups = still
+        }
+        var listed: [GoneGroup] = []
+        for entry in still {
+            listed.append(GoneGroup(id: entry.groupId, name: await name(of: entry.groupId), deleted: entry.deleted))
+        }
+        gone = listed
+    }
+
+    /// Forgets a group the server no longer has for this member: what this
+    /// device still holds of it is removed for good. Refused by the core
+    /// for a group that is still the member's.
+    public func forget(_ groupId: Uuid) async -> Bool {
+        do {
+            try await core.forgetGroup(groupId: groupId)
+            preferences.goneGroups = preferences.goneGroups.filter { $0.groupId != groupId }
+            lastError = nil
+            await loadGone()
+            await refreshUnread()
+            return true
+        } catch {
+            report(error)
+            return false
         }
     }
 

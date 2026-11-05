@@ -49,6 +49,11 @@ public struct ThisDeviceView: View {
                 Text("\(model.preferences.uploadQuality.detail) A group can have its own in its settings.")
             }
             Section {
+                ExportButton(title: "Export everything") { await model.core.exportAll() }
+            } footer: {
+                Text("Every group this phone holds as one file, to read without the app: the backup, since the server keeps nothing for long. The full-size photos and files are not in it.")
+            }
+            Section {
                 LabeledContent("Device") {
                     Text(model.deviceId)
                         .font(.caption.monospaced())

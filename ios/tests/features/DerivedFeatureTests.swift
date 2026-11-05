@@ -604,4 +604,138 @@ final class DerivedFeatureTests: XCTestCase {
         XCTAssertEqual(modelB.unread[g]?.total ?? 0, 0)
         XCTAssertEqual(modelB.groupRows, [])
     }
+
+    func testF75MessageRetention() async throws {
+        let (a, b, g) = try await pair("Retention")
+        let modelA = await appModel(a)
+        let modelB = await appModel(b)
+        let chatA = ChatModel(context: modelA.context(for: g))
+        let old = try await chatA.send("an old message")
+        await modelB.sync()
+        XCTAssertEqual(modelA.notices, [])
+
+        // A day short of twelve months nothing happens, and nothing is said.
+        world.clock.advance(ms: 364 * dayMs)
+        let kept = try await chatA.send("a newer message")
+        XCTAssertEqual(modelA.notices, [])
+        XCTAssertEqual(chatA.messages.map(\.id), [old, kept])
+
+        // Past twelve months the first phone to sync deletes what is older
+        // than the group keeps, and says so with the report's count; the
+        // other phone's sync has nothing to delete and says nothing.
+        world.clock.advance(ms: 3 * dayMs)
+        await modelA.sync()
+        XCTAssertEqual(modelA.notices.map(\.text), ["1 message in Retention was older than the group keeps messages, and was deleted."])
+        await chatA.load()
+        XCTAssertEqual(chatA.messages.map(\.id), [kept])
+        await modelB.sync()
+        XCTAssertEqual(modelB.notices, [])
+        let atB = await b.core.readObject(groupId: g, id: old)
+        XCTAssertNil(atB)
+        // Said once, and gone when dismissed.
+        await modelA.sync()
+        XCTAssertEqual(modelA.notices.count, 1)
+        modelA.dismiss(modelA.notices[0])
+        XCTAssertEqual(modelA.notices, [])
+    }
+
+    func testF76Export() async throws {
+        let (userA, _, _) = world.users()
+        let network = PhoneNetwork(to: world.server)
+        let a = try await world.phone(userA, via: network)
+        let g = try await newGroup(a, "Family")
+        let h = try await newGroup(a, "Friends")
+        _ = try await post(a, g, "written down")
+        _ = try await a.core.sync()
+
+        // The server unreachable, the core still makes the bundle; the
+        // shell writes it to a file under the core's name, for the share sheet.
+        network.down = true
+        let bundle = try await a.core.exportGroup(groupId: g)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("f76-\(UUID().uuidString)", isDirectory: true)
+        let file = try ExportedFile.write(bundle, in: directory)
+        XCTAssertEqual(file.fileName, bundle.fileName)
+        XCTAssertNotNil(file.fileName.range(of: "^deappje-.+-[0-9]{4}-[0-9]{2}-[0-9]{2}\\.zip$", options: .regularExpression), file.fileName)
+        XCTAssertEqual(file.url.lastPathComponent, bundle.fileName)
+        XCTAssertEqual(file.mimeType, "application/zip")
+        XCTAssertEqual(file.groups, 1)
+        XCTAssertEqual(file.objects, bundle.objects)
+        let written = try Data(contentsOf: file.url)
+        XCTAssertEqual(written, bundle.bytes, "handed on as the core made it")
+        XCTAssertEqual(written.prefix(4), Data([0x50, 0x4B, 0x03, 0x04]), "a ZIP archive")
+        // Everything: every group this phone holds a key of, in one file.
+        let everything = try ExportedFile.write(await a.core.exportAll(), in: directory)
+        XCTAssertEqual(everything.groups, 2)
+        XCTAssertNotEqual(everything.url, file.url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: everything.url.path))
+        // Handed on, the copy is removed.
+        file.remove()
+        everything.remove()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: everything.url.path))
+        // A group this phone holds nothing of is refused, in words.
+        let refused = await failure { try await a.core.exportGroup(groupId: TestDevice.user(404)) }
+        XCTAssertEqual(refused?.kind, "no_key")
+        XCTAssertEqual(ErrorText.describe(try XCTUnwrap(refused)), "This device has no key of this group yet.")
+        _ = h
+    }
+
+    func testF79GroupsGone() async throws {
+        let (a, b, g) = try await pair("Doomed")
+        let other = try await newGroup(a, "Shrinking")
+        try await addMember(a, b, other)
+        _ = try await post(a, g, "the last word")
+        try await syncAll(a, b)
+        let store = MemoryPreferenceStore()
+        let modelB = AppModel(core: b.core, browser: NoBrowser(), preferences: Preferences(store: store))
+        await modelB.start()
+        modelB.deactivated()
+        XCTAssertEqual(Set(modelB.groupRows.map(\.id)), [g, other])
+        XCTAssertEqual(modelB.gone, [])
+
+        // The admin deletes one group and removes B from the other: B's
+        // next sync is told both, and the phone tells its person, which
+        // was deleted for everyone and which B was removed from.
+        try await a.core.deleteGroup(groupId: g)
+        try await a.core.removeMember(groupId: other, userId: b.userId)
+        await modelB.sync()
+        XCTAssertEqual(modelB.groupRows, [])
+        XCTAssertEqual(Set(modelB.gone), [AppModel.GoneGroup(id: g, name: "Doomed", deleted: true), AppModel.GoneGroup(id: other, name: "Shrinking", deleted: false)])
+        // The server's word deletes nothing on a device: B still holds the
+        // group and can export it.
+        let held = await b.core.listObjects(groupId: g)
+        XCTAssertTrue(held.contains { $0.body.post?.text == "the last word" })
+        let bundle = try await b.core.exportGroup(groupId: g)
+        XCTAssertEqual(bundle.groups, 1)
+        // The core says it once; the phone remembers it across a restart
+        // until its person forgets the group.
+        await modelB.sync()
+        XCTAssertEqual(modelB.gone.count, 2)
+        let again = AppModel(core: world.restarted(b).core, browser: NoBrowser(), preferences: Preferences(store: store))
+        await again.start()
+        again.deactivated()
+        XCTAssertEqual(Set(again.gone.map(\.id)), [g, other])
+        XCTAssertEqual(again.gone.first { $0.id == g }?.name, "Doomed")
+
+        // Forgetting empties the phone of the group.
+        let forgotten = await modelB.forget(g)
+        XCTAssertTrue(forgotten)
+        XCTAssertEqual(modelB.gone.map(\.id), [other])
+        let after = await b.core.listObjects(groupId: g)
+        XCTAssertEqual(after, [])
+        XCTAssertEqual(b.storage.keys(prefix: "k/\(g)/"), [])
+        let alsoForgotten = await modelB.forget(other)
+        XCTAssertTrue(alsoForgotten)
+        XCTAssertEqual(modelB.gone, [])
+        XCTAssertEqual(Preferences(store: store).goneGroups.count, 0)
+
+        // A group that is still the member's is not forgotten: the core
+        // refuses, and the screen says so.
+        let modelA = await appModel(a)
+        XCTAssertEqual(modelA.groupRows.map(\.id), [other])
+        let refused = await modelA.forget(other)
+        XCTAssertFalse(refused)
+        XCTAssertNotNil(modelA.lastError)
+        XCTAssertEqual(modelA.groupRows.map(\.id), [other])
+    }
 }

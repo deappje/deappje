@@ -103,6 +103,11 @@ public struct GroupSettingsView: View {
                 }
             }
             Section {
+                ExportButton(title: "Export this group") { try await app.core.exportGroup(groupId: groupId) }
+            } footer: {
+                Text("Everything this phone holds of the group as one file, to read without the app. The full-size photos and files are not in it.")
+            }
+            Section {
                 Picker("Upload quality", selection: Binding(get: { settings.uploadQuality }, set: { settings.uploadQuality = $0 })) {
                     Text("This phone's (\(app.preferences.uploadQuality.title))").tag(UploadQuality?.none)
                     ForEach(UploadQuality.allCases) { quality in

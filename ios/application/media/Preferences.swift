@@ -96,6 +96,25 @@ public final class Preferences {
         changes += 1
     }
 
+    /// The groups a sync reported gone on the server which this device
+    /// still holds, and whether each was deleted for everyone (true) or
+    /// this member was removed from it (false): told once by the core,
+    /// kept here until the person forgets the group.
+    public var goneGroups: [(groupId: Uuid, deleted: Bool)] {
+        get {
+            _ = changes
+            return (store.string(forKey: "gone-groups") ?? "").split(separator: ",").compactMap { entry in
+                let parts = entry.split(separator: ":")
+                return parts.count == 2 ? (String(parts[0]), parts[1] == "deleted") : nil
+            }
+        }
+        set {
+            let text = newValue.map { "\($0.groupId):\($0.deleted ? "deleted" : "removed")" }.joined(separator: ",")
+            store.set(text.isEmpty ? nil : text, forKey: "gone-groups")
+            changes += 1
+        }
+    }
+
     /// What a photo picked for the group is resized to.
     public func uploadQuality(for groupId: Uuid) -> UploadQuality {
         groupUploadQuality(groupId) ?? uploadQuality
