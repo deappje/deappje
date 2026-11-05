@@ -26,6 +26,8 @@ struct GroupsView: View {
                     }
                     .padding(.leading, group.isSubgroup ? 20 : 0)
                 }
+                // What changed since this device last looked: the core's count.
+                .badge(Int(group.unread))
             }
         }
         .navigationTitle("Groups")

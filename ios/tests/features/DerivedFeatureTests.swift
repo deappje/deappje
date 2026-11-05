@@ -520,4 +520,88 @@ final class DerivedFeatureTests: XCTestCase {
         XCTAssertTrue(pollsA.isClosed(open))
         XCTAssertFalse(pollsA.takesAnswers(open))
     }
+
+    func testF74Unread() async throws {
+        let (a, b, g) = try await pair("Unread")
+        let modelA = await appModel(a)
+        let modelB = await appModel(b)
+        func count(_ unread: GroupUnread, _ section: GroupSection) -> UInt32 { unread.sections.first { $0.section == section }?.count ?? 0 }
+
+        // After joining nothing is unread on either phone: history is not news.
+        XCTAssertEqual(modelA.groupRows.map(\.unread), [0])
+        XCTAssertEqual(modelB.groupRows.map(\.unread), [0])
+
+        // A posts and sends two messages: nothing unread on A, before and
+        // after its sync; on B the groups list carries the core's count.
+        let timelineA = TimelineModel(context: modelA.context(for: g))
+        let chatA = ChatModel(context: modelA.context(for: g))
+        let post = try await timelineA.post("News")
+        _ = try await chatA.send("one")
+        _ = try await chatA.send("two")
+        await modelA.sync()
+        XCTAssertEqual(modelA.groupRows.map(\.unread), [0])
+        await modelB.sync()
+        let fromCore = await b.core.unread(groupId: g)
+        XCTAssertEqual(count(fromCore, .timeline), 1)
+        XCTAssertEqual(count(fromCore, .chat), 2)
+        XCTAssertEqual(modelB.unread[g], fromCore)
+        XCTAssertEqual(modelB.groupRows.map(\.unread), [fromCore.total])
+        let listed = await b.core.unreadCounts()
+        XCTAssertEqual(listed.map(\.groupId), [g])
+
+        // The group's screen opens on the timeline: that section is shown,
+        // so it is seen; the chat still says two, on the bar and on the list.
+        let screenB = GroupScreenModel(context: modelB.context(for: g))
+        screenB.seen = { await modelB.refreshUnread() }
+        await screenB.load()
+        XCTAssertEqual(screenB.unreadCount(in: .timeline), 0)
+        XCTAssertEqual(screenB.unreadCount(in: .chat), 2)
+        XCTAssertEqual(screenB.unread?.total, 2)
+        XCTAssertEqual(modelB.groupRows.map(\.unread), [2])
+        // Showing the chat clears it, and that holds after a restart.
+        await screenB.open(.chat)
+        XCTAssertEqual(screenB.unreadCount(in: .chat), 0)
+        XCTAssertEqual(modelB.groupRows.map(\.unread), [0])
+        let restarted = world.restarted(b)
+        let kept = await restarted.core.unread(groupId: g)
+        XCTAssertEqual(kept.total, 0)
+
+        // A comment under the post counts in the timeline; a reaction does not.
+        _ = try await timelineA.comment(on: post, text: "And more")
+        await modelB.sync()
+        XCTAssertEqual(modelB.groupRows.map(\.unread), [1])
+        XCTAssertEqual(count(modelB.unread[g] ?? fromCore, .timeline), 1)
+        _ = try await timelineA.react(to: post, emoji: "🎉")
+        await modelB.sync()
+        XCTAssertEqual(modelB.groupRows.map(\.unread), [1])
+        // A sync while the chat is on screen marks the chat, not the timeline.
+        await screenB.load()
+        XCTAssertEqual(screenB.unreadCount(in: .timeline), 1)
+
+        // B's todo item ticked by A is unread in Lists on B and not on A.
+        let listsB = ListsModel(context: modelB.context(for: g))
+        let list = try await listsB.createList(title: "Shopping")
+        let item = try await listsB.addItem(to: list, text: "milk")
+        await screenB.markAllSeen()
+        XCTAssertEqual(modelB.groupRows.map(\.unread), [0])
+        let listsA = ListsModel(context: modelA.context(for: g))
+        await listsA.settle()
+        let screenA = GroupScreenModel(context: modelA.context(for: g))
+        screenA.seen = { await modelA.refreshUnread() }
+        await screenA.markAllSeen()
+        try await listsA.toggle(item)
+        XCTAssertEqual(modelA.groupRows.map(\.unread), [0])
+        await modelB.sync()
+        await screenB.load()
+        XCTAssertEqual(screenB.unreadCount(in: .lists), 1)
+        // Opening Lists shows it, and it is seen.
+        await screenB.open(.lists)
+        XCTAssertEqual(screenB.unread?.total, 0)
+
+        // Leaving the group forgets the markers with it.
+        let left = await modelB.leaveGroup(g)
+        XCTAssertTrue(left)
+        XCTAssertEqual(modelB.unread[g]?.total ?? 0, 0)
+        XCTAssertEqual(modelB.groupRows, [])
+    }
 }

@@ -55,6 +55,9 @@ public final class AppModel: WakeUpTarget {
     public private(set) var groups: [GroupView] = []
     /// Each group's name from its profile, where this device can read it.
     public private(set) var groupNames: [Uuid: String] = [:]
+    /// What is unread in each group, per section, as the core counts it
+    /// (`unreadCounts`): the numbers on the groups list.
+    public private(set) var unread: [Uuid: GroupUnread] = [:]
     /// The key requests this device may approve.
     public private(set) var pending: [PendingRequestView] = []
     /// This device's fingerprint, what an approver compares.
@@ -172,6 +175,7 @@ public final class AppModel: WakeUpTarget {
         state = .signedOut
         groups = []
         groupNames = [:]
+        unread = [:]
         pending = []
         offline = false
         lastError = nil
@@ -283,6 +287,14 @@ public final class AppModel: WakeUpTarget {
         } catch {
             report(error)
         }
+        await refreshUnread()
+    }
+
+    /// Reads the unread counts again: after a sync, and after a section
+    /// was shown and so marked seen.
+    public func refreshUnread() async {
+        let counts = await core.unreadCounts()
+        unread = Dictionary(counts.map { ($0.groupId, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// A group as the groups screen lists it.
@@ -297,13 +309,17 @@ public final class AppModel: WakeUpTarget {
         public let waiting: Bool
         /// The signed-in member's role.
         public let role: String
+        /// What changed in the group since this device last looked, as the
+        /// core counts it.
+        public let unread: UInt32
 
-        public init(id: Uuid, name: String?, isSubgroup: Bool, waiting: Bool, role: String) {
+        public init(id: Uuid, name: String?, isSubgroup: Bool, waiting: Bool, role: String, unread: UInt32 = 0) {
             self.id = id
             self.name = name
             self.isSubgroup = isSubgroup
             self.waiting = waiting
             self.role = role
+            self.unread = unread
         }
     }
 
@@ -311,7 +327,7 @@ public final class AppModel: WakeUpTarget {
     /// subgroups under it.
     public var groupRows: [GroupRow] {
         func row(_ group: GroupView, sub: Bool) -> GroupRow {
-            GroupRow(id: group.id, name: groupNames[group.id], isSubgroup: sub, waiting: !group.holdsKeys, role: group.role)
+            GroupRow(id: group.id, name: groupNames[group.id], isSubgroup: sub, waiting: !group.holdsKeys, role: group.role, unread: unread[group.id]?.total ?? 0)
         }
         let ids = Set(groups.map(\.id))
         var rows: [GroupRow] = []

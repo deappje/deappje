@@ -79,6 +79,11 @@ public final class GroupScreenModel {
     public let sections = GroupSection.allCases
     /// The section that is open.
     public private(set) var section: GroupSection = .timeline
+    /// What is unread in the group, per section, as the core counts it.
+    public private(set) var unread: GroupUnread?
+    /// Called once a section was marked seen: the groups list's numbers
+    /// are read again.
+    public var seen: (@MainActor () async -> Void)?
 
     public let timeline: TimelineModel
     public let chat: ChatModel
@@ -125,8 +130,28 @@ public final class GroupScreenModel {
         await load()
     }
 
-    /// Reads the open section again (after a sync).
+    /// Reads the open section again (when it comes on screen, and after a
+    /// sync). The section is shown, so the core is told it was seen; what
+    /// is unread in the others is read again.
     public func load() async {
         await model(for: section).load()
+        await context.core.markSeen(groupId: context.groupId, section: section)
+        await readUnread()
+    }
+
+    /// How many things changed in a section since this device last looked.
+    public func unreadCount(in section: GroupSection) -> UInt32 {
+        unread?.sections.first { $0.section == section }?.count ?? 0
+    }
+
+    /// Marks the whole group seen.
+    public func markAllSeen() async {
+        await context.core.markSeen(groupId: context.groupId, section: nil)
+        await readUnread()
+    }
+
+    private func readUnread() async {
+        unread = await context.core.unread(groupId: context.groupId)
+        await seen?()
     }
 }
