@@ -1,0 +1,66 @@
+# The shells: one screen map, and the order they are finished in
+
+`01-architecture.md`, "The shells", says what a shell does that the core cannot. This
+file says what the three shells (`frontend/react`, `android/`, `ios/`) show, in the same
+shape on each, and the order the remaining work lands in (round 24, 2026-11-05). A
+screen that exists on one shell and not on another is a missing `Fnn` in
+`03-testing.md`, "Feature suites".
+
+## The rule that keeps three shells one app
+
+A shell renders what the core answers and does what only the platform can. It does not
+derive: balances, poll tallies, the calendar with its birthdays, the timeline's
+collapsed activity, unread counts, the export bundle and what a pairing QR says are the
+core's, one implementation for every device. A shell that needs a number the core does
+not give yet waits for the core; it never computes it itself.
+
+## Screen map
+
+The same names, the same order, on every shell. A phone shows a group's sections as a
+scrolling bar under the group's title; the browser as a side list.
+
+| Screen | Shows | Core calls |
+|---|---|---|
+| Sign in | the one button (F60) | `startLogin`, `finishLogin`, `restoreSession` |
+| Groups | the groups, subgroups under their parent; create; join by a pasted or opened link; a group without keys in its waiting state (F61) | `listGroups`, `createGroup`, `join` |
+| Group: Timeline | the group's activity newest first: posts with their photos, comments and reactions; compose text and photos; edit and delete on one's own (F63, F66) | objects 10, 11, 13, 14; the timeline projection |
+| Group: Chat | messages oldest first, a reply with its parent's excerpt, photos, edit and delete on one's own (F67) | object 70 |
+| Group: Photos | albums with covers; an album's photos; a photo full size with caption, comments, reactions; set the cover (F68) | objects 12, 11 |
+| Group: Lists | todo lists; items in `pos` order with tick, assignee, due; reorder (F69) | objects 20, 21 |
+| Group: Notes | notes by title; the editor (F80) | object 30, `readNote`, `saveNote` |
+| Group: Calendar | events and member birthdays by date; create and edit; on a phone "Mirror into this phone's calendar", in the browser "Export .ics" (F81, F89) | object 50; the calendar derivation |
+| Group: Polls | polls; a choice poll and a dates poll; one's vote; the tally (F82) | objects 60, 61; the tally derivation |
+| Group: Money | pools, the general pool first; a pool's expenses and settlements, its balances, "settle up"; an expense with each split; a ticket with a share and file per person (F83) | objects 43, 40, 41, 42; the balance derivation |
+| Group: Places | venues by category, with comments and reactions; a map where the platform has one without a key (F84) | object 80 |
+| Members | members with roles; an admin changes a role and removes a member (then rotates the keys); one's own profile; leave (F85) | `listMembers`, `setMemberRole`, `removeMember`, `rotateKeys`, `leaveGroup`, object 2 |
+| Invite | role, expiry, uses; the link, its QR, the share sheet or copy (F86) | `createInvite` |
+| Approvals | pending key requests with fingerprint and whether the invite vouches; approve; on a phone, scan a device's QR (F62, F89) | `pendingKeyRequests`, `approveKeyRequest`, the pairing calls |
+| Group settings | name, description, avatar, kind, message retention; upload quality for this group; export this group (F87, F89) | object 1; export |
+| This device | fingerprint and its QR; upload quality default; export everything; sign out (F87) | `fingerprint`, `deviceId`, `logout`; export |
+
+Media (F88) is not a screen: wherever a photo or a file is attached, the shell opens the
+platform's picker or camera, resizes to the upload quality before the core encrypts,
+makes the thumbnail (at most 64 KiB, fixed size) and hands both to the core.
+
+## Order
+
+1. **The core's derivations** (`core/`, one branch): the timeline projection, the
+   calendar and balance derivations, poll tallies, unread counts, the message retention
+   sweep, export, what a pairing QR says and its scan, and whatever of the Connect API
+   the facade does not expose yet. Exported through UniFFI and wasm-bindgen, with
+   conformance tests and the scenarios F70-F79 written into `03-testing.md`.
+2. **Each shell, first pass** (one branch per shell, beside 1): on the phones the
+   feature suite F01-F64 the browser already carries; on all three the screens above
+   that need only what the core has today (every object's create, list, edit, delete),
+   media, the invite's QR, the wake-up dispatcher and the push token source.
+3. **Each shell, second pass** (after 1 is in `dev`): the derived views (the timeline's
+   activity, birthdays, balances, tallies, unread), the calendar mirror or `.ics`,
+   pairing by scan, export.
+
+## Waits on a person
+
+Not code, and nothing above is blocked on it: the Apple Developer account, signing and
+TestFlight; the Play Console and its upload key; a Firebase project (its values turn the
+Android push source on) and an APNs key (the server's push secret); Sign in with Apple
+before an App Store submission; an icon. A map on Android or in the browser means tiles
+from a provider, which sees the area a device looks at: the list ships either way.

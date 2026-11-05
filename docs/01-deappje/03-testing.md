@@ -209,6 +209,40 @@ edit where the strategy allows, delete, and the other device sees each step)
   it; approving removes it.
 - F63 timeline: posts newest first; compose adds one; edit and delete on own posts only.
 - F64 sync indicator: an outage shows the offline state and clears when the server is back.
+- F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls,
+  Money, Places in that order (`07-shells.md`); each opens its list.
+- F66 timeline, rich: a post with a photo shows the thumbnail; a comment and a reaction show
+  under it; another member's post offers no edit or delete.
+- F67 chat: messages oldest first; a reply shows its parent's excerpt; edit and delete on own
+  messages only.
+- F68 photos: albums with their covers; a photo added to an album shows in it; setting the
+  cover changes the album's tile.
+- F69 lists: a todo list's items in `pos` order; a tick toggles; a reorder holds after a sync.
+- F80 notes: the notes by title; an edit saved on one device and another on a second merge
+  after both sync.
+- F81 calendar: events by date; a form whose end is before its start is refused before
+  anything is written.
+- F82 polls: a choice poll and a dates poll; voting shows one's own answer; voting again
+  changes it and adds none.
+- F83 money: the pools with the general pool first; an expense in each split (`equal`,
+  `weights`, `exact`); a settlement; an edit of a settlement is not offered.
+- F84 places: venues by category; adding one shows it; a comment and a reaction under it.
+- F85 members: the members with roles; an admin changes a role, and removes a member, after
+  which the keys are rotated; a member edits only their own profile; leaving removes the
+  group from the list.
+- F86 invite: creating an invite shows the link and a QR that decodes to it.
+- F87 settings: editing the group's name and retention shows after a sync on the other
+  device; the device page shows the fingerprint and a QR; sign out returns to sign-in.
+- F88 media: picking an image makes a photo whose thumbnail is at most 64 KiB and whose
+  `full` slot holds the image resized to the upload quality (the resize is a unit test over
+  a fixed image; the picker itself is the platform's and is not driven).
+- F89 second pass: scanning a device's QR approves its request; export hands the core's
+  bundle to the share sheet or a download; the calendar mirror writes the derived calendar to
+  a calendar seam (a memory calendar in the test) and removes what left it; the browser's
+  `.ics` holds the same events.
+
+**Derivations** (the core's, F70-F79: written with the core's work, `07-shells.md`, "Order";
+a shell tests them once it shows them)
 
 ## CI gate
 
