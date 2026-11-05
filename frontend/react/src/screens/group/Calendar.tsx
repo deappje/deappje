@@ -1,14 +1,15 @@
 import { type FormEvent, useState } from "react";
 import { body, type Fields, type Typed } from "../../core/objects";
 import type { SectionProps } from "./data";
-import { dayOf, dayTitle, dayValue, minuteOf, minuteValue } from "./dates";
+import { DAY, dayOf, dayTitle, dayValue, minuteOf, minuteValue } from "./dates";
 
 // An event's times are milliseconds. A timed event is its two instants,
 // entered and shown in this browser's time zone. An all-day event is its
-// days, whoever looks at it: `starts` and `ends` are the midnight UTC of
-// its first and of its last day, both inclusive, so one day has `ends`
-// equal to `starts` (docs/01-deappje/07-shells.md, "What every shell
-// writes the same"; the core's calendar reads that form).
+// days, whoever looks at it: `starts` is the midnight UTC of its first day
+// and `ends` the midnight UTC of the day after its last, so one day has
+// `ends` a day after `starts`, as a calendar file counts
+// (docs/01-deappje/07-shells.md, "What every shell writes the same"; the
+// core's calendar reads that form).
 
 /** The day an event is listed under, `YYYY-MM-DD`. */
 function dayKey(event: Fields["Event"]): string {
@@ -22,7 +23,7 @@ function clock(ms: number): string {
 /** When an event is, beyond the day it is listed under. */
 function span(event: Fields["Event"]): string {
   if (event.all_day) {
-    const last = dayValue(Math.max(event.starts, event.ends));
+    const last = dayValue(Math.max(event.starts, event.ends - DAY));
     return last === dayValue(event.starts) ? "All day" : `All day, until ${dayTitle(last)}`;
   }
   if (event.ends === event.starts) return clock(event.starts);
@@ -97,7 +98,7 @@ function EventForm({ ctx, event, onDone }: { ctx: SectionProps; event: Typed<"Ev
   const [title, setTitle] = useState(was?.title ?? "");
   const [allDay, setAllDay] = useState(was?.all_day ?? false);
   const [starts, setStarts] = useState(was ? (was.all_day ? dayValue(was.starts) : minuteValue(was.starts)) : "");
-  const [ends, setEnds] = useState(was ? (was.all_day ? dayValue(Math.max(was.starts, was.ends)) : minuteValue(was.ends)) : "");
+  const [ends, setEnds] = useState(was ? (was.all_day ? dayValue(Math.max(was.starts, was.ends - DAY)) : minuteValue(was.ends)) : "");
   const [location, setLocation] = useState(was?.location ?? "");
   const [yearly, setYearly] = useState(was?.yearly ?? false);
   const [problem, setProblem] = useState<string | undefined>();
@@ -118,7 +119,7 @@ function EventForm({ ctx, event, onDone }: { ctx: SectionProps; event: Typed<"Ev
     // Refused here, before anything is written; the core would refuse it too.
     if (last < from) return setProblem("The event ends before it starts.");
     setProblem(undefined);
-    const fields: Fields["Event"] = { ...was, title: title.trim(), starts: from, ends: last, all_day: allDay, location: location.trim(), yearly };
+    const fields: Fields["Event"] = { ...was, title: title.trim(), starts: from, ends: allDay ? last + DAY : last, all_day: allDay, location: location.trim(), yearly };
     const value = body("Event", fields);
     const saved = await write.run(() => (event ? client.core.editObject(groupId, event.id, value) : client.core.createObject(groupId, undefined, value)));
     if (!saved) return;

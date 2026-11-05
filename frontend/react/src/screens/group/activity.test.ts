@@ -22,7 +22,7 @@ const held = new Map(
     object("note", "Note", { title: "Plan" }),
     object("pool", "ExpensePool", { title: "Ski trip", archived: false }),
     object("expense", "Expense", { amount: 3000, currency: "EUR", paid_by: "a", participants: [], split: "Equal", kind: "Expense", description: "dinner", date: 0 }, "pool"),
-    object("event", "Event", { title: "Dinner", starts: Date.UTC(2026, 11, 24), ends: Date.UTC(2026, 11, 24), all_day: true, location: "", yearly: false }),
+    object("event", "Event", { title: "Dinner", starts: Date.UTC(2026, 11, 24), ends: Date.UTC(2026, 11, 25), all_day: true, location: "", yearly: false }),
     object("poll", "Poll", { question: "Where?", kind: "Choice", options: [], multi: false }),
     object("venue", "Venue", { name: "The Crown", category: "Pub", address: "", url: "", notes: "" }),
     object("message", "Message", { text: "hello" }),

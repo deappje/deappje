@@ -371,7 +371,7 @@ describe("screens", () => {
     await make(body("TodoItem", { text: "an item", done: true, assignee: A, due: Date.UTC(2026, 11, 24), pos: 1 }), list);
     const note = await make(body("Note", { title: "A note" }));
     await a.core.saveNote(g, note, "the note's text");
-    await make(body("Event", { title: "An event", starts: Date.UTC(2026, 11, 24), ends: Date.UTC(2026, 11, 24), all_day: true, location: "", yearly: false }));
+    await make(body("Event", { title: "An event", starts: Date.UTC(2026, 11, 24), ends: Date.UTC(2026, 11, 25), all_day: true, location: "", yearly: false }));
     await make(body("Poll", { question: "A poll?", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "An option", pos: 1 }], multi: false }));
     const pool = a.core.generalPoolId(g);
     await a.core.createObjectWithId(g, pool, undefined, body("ExpensePool", { title: "General", archived: false }));
