@@ -277,4 +277,80 @@ final class PeopleFeatureTests: XCTestCase {
         let restored = try await a.core.restoreSession()
         XCTAssertNil(restored)
     }
+
+    func testF77PairingByScan() async throws {
+        let (userA, _, _) = world.users()
+        let network = PhoneNetwork(to: world.server)
+        let a = try await world.phone(userA, via: network)
+        let g1 = try await newGroup(a, "One")
+        let g2 = try await newGroup(a, "Two")
+        let modelA = await appModel(a)
+
+        // A second device of A's signs in and registers. Its device page
+        // shows the QR of what the core says pairs it.
+        let a2 = try await world.phone(userA)
+        let modelA2 = AppModel(core: a2.core, browser: NoBrowser())
+        await modelA2.start(activate: false)
+        let code = await a2.core.pairingCode()
+        let scanned = try XCTUnwrap(decodeQR(QRCode.image(for: modelA2.pairingCode, scale: 6)))
+        XCTAssertEqual(scanned, code)
+
+        // Scanned before the new device has synced, it has asked for
+        // nothing yet: said in words, nothing approved.
+        var approved = await modelA.pair(scanned: scanned)
+        XCTAssertFalse(approved)
+        XCTAssertEqual(modelA.pairingResult, "That device has asked for nothing this phone can give. Open deappje on it, let it sync once, and scan again.")
+
+        // After its first sync one scan approves its requests in both
+        // groups, and the approvals list is empty without a code compared
+        // by eye.
+        await modelA2.sync()
+        XCTAssertEqual(Set(modelA2.groupRows.map(\.waiting)), [true])
+        await modelA.refreshPending()
+        XCTAssertEqual(modelA.pending.count, 2)
+        approved = await modelA.pair(scanned: scanned)
+        XCTAssertTrue(approved)
+        XCTAssertEqual(modelA.pairingResult, "Approved. That device can now read 2 groups.")
+        XCTAssertEqual(modelA.pending, [])
+        let received = try await a2.core.sync()
+        XCTAssertEqual(Set(received.keysReceived), [g1, g2])
+        await modelA2.sync()
+        XCTAssertEqual(Set(modelA2.groupRows.map(\.waiting)), [false])
+        XCTAssertEqual(Set(modelA2.groupRows.compactMap(\.name)), ["One", "Two"])
+
+        // A second scan finds nothing left to approve; text that is no
+        // code is said to be none.
+        approved = await modelA.pair(scanned: scanned)
+        XCTAssertFalse(approved)
+        XCTAssertTrue(modelA.pairingResult?.hasPrefix("That device has asked for nothing") ?? false)
+        approved = await modelA.pair(scanned: "https://example.com/join/abc#def")
+        XCTAssertFalse(approved)
+        XCTAssertEqual(modelA.pairingResult, "That is not a deappje device code.")
+
+        // A pasted code works the same, spaces around it and all.
+        let a3 = try await world.phone(userA)
+        _ = try await a3.core.sync()
+        let pasted = await a3.core.pairingCode()
+        approved = await modelA.pair(scanned: "  \(pasted)\n")
+        XCTAssertTrue(approved)
+
+        // With no connection a good code approves nothing, and says why.
+        let a4 = try await world.phone(userA)
+        _ = try await a4.core.sync()
+        let later = await a4.core.pairingCode()
+        network.down = true
+        approved = await modelA.pair(scanned: later)
+        XCTAssertFalse(approved)
+        XCTAssertEqual(modelA.pairingResult, "No connection to the server.")
+        network.down = false
+        approved = await modelA.pair(scanned: later)
+        XCTAssertTrue(approved)
+
+        // The server offering another key than the screen showed: nothing
+        // is approved, and both codes are named.
+        XCTAssertEqual(
+            ErrorText.describe(PairingError.Mismatch(deviceId: TestDevice.user(7), shown: "aaaa-bbbb-cccc", offered: "dddd-eeee-ffff")),
+            "Nothing was approved: the server offers another key for that device (dddd-eeee-ffff) than the one its screen shows (aaaa-bbbb-cccc). Do not approve it by hand either."
+        )
+    }
 }

@@ -39,6 +39,22 @@ public enum ErrorText {
         return false
     }
 
+    /// Why a scanned or pasted device code approved nothing, in words.
+    public static func describe(_ error: PairingError) -> String {
+        switch error {
+        case .NotACode:
+            return "That is not a deappje device code."
+        case .NoRequest:
+            return "That device has asked for nothing this phone can give. Open deappje on it, let it sync once, and scan again."
+        case let .Mismatch(_, shown, offered):
+            return "Nothing was approved: the server offers another key for that device (\(offered)) than the one its screen shows (\(shown)). Do not approve it by hand either."
+        case let .Failed(kind, code, detail):
+            if kind == "api", code == "unavailable" { return "No connection to the server." }
+            if kind == "not_signed_in" { return "You are signed out." }
+            return detail.isEmpty ? "Approving that device failed." : "Approving that device failed: \(detail)"
+        }
+    }
+
     private static func sentence(_ text: String) -> String {
         guard let first = text.first else { return text }
         let capitalised = first.uppercased() + text.dropFirst()

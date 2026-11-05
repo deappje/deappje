@@ -540,6 +540,29 @@ public final class AppModel: WakeUpTarget {
         }
     }
 
+    /// What the last scan or pasted code led to, in words: how many of
+    /// the device's requests were approved, or why none.
+    public private(set) var pairingResult: String?
+
+    /// A device's pairing code, scanned off its screen or pasted: the core
+    /// checks it against what the server offers and approves every request
+    /// of that device. Returns whether anything was approved.
+    @discardableResult
+    public func pair(scanned text: String) async -> Bool {
+        do {
+            let approved = try await core.approvePairing(scanned: text.trimmingCharacters(in: .whitespacesAndNewlines))
+            pairingResult = approved.count == 1 ? "Approved. That device can now read 1 group." : "Approved. That device can now read \(approved.count) groups."
+            await refreshPending()
+            return true
+        } catch let error as PairingError {
+            pairingResult = ErrorText.describe(error)
+        } catch {
+            pairingResult = ErrorText.describe(error)
+        }
+        await refreshPending()
+        return false
+    }
+
     /// The person compared the fingerprint, or the invite vouched for it.
     public func approve(_ request: PendingRequestView) async {
         do {
