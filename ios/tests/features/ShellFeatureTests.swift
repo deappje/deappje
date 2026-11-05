@@ -2,6 +2,7 @@ import DeappjeApp
 import DeappjeCore
 import Foundation
 import TestSupport
+import UIKit
 import XCTest
 
 /// What a wake-up reached, in order.
@@ -106,6 +107,31 @@ final class ShellFeatureTests: XCTestCase {
         XCTAssertEqual(outcome, .handled(.sync))
         let after = await a.core.readObject(groupId: g, id: p)
         XCTAssertEqual(after?.body, .post(Post(text: "from B")))
+
+        // The app delegate's background notification entry is that
+        // dispatcher over the app's model, and the token APNs gives goes to
+        // the core. A phone launched by a push restores its session without
+        // starting the foreground's timer.
+        let c = try await world.phone(userA)
+        let launched = AppModel(core: c.core, browser: NoBrowser())
+        var asked = 0
+        launched.registerForPush = { asked += 1 }
+        await launched.start(activate: false)
+        XCTAssertEqual(launched.state, .signedIn(userId: userA))
+        XCTAssertEqual(asked, 1, "a token is asked for at every signed-in launch")
+        XCTAssertFalse(launched.isSyncing)
+        XCTAssertEqual(launched.groupRows, [], "nothing was synced yet")
+        let delegate = AppDelegate(model: launched)
+        var result = await delegate.received(userInfo: ["aps": ["content-available": 1], "wake": ["reason": "keys", "group_id": g]])
+        XCTAssertEqual(result, .newData)
+        XCTAssertEqual(launched.groupRows.map(\.id), [g], "the wake-up synced")
+        XCTAssertFalse(launched.isSyncing, "and started no timer")
+        result = await delegate.received(userInfo: ["aps": ["alert": "hello"]])
+        XCTAssertEqual(result, .noData)
+        result = await delegate.received(userInfo: ["wake": ["reason": "history_ready"]])
+        XCTAssertEqual(result, .noData)
+        await delegate.registered(deviceToken: Data([0xde, 0xad, 0xbe, 0xef]))
+        XCTAssertNil(launched.lastError, "the server took the token")
     }
 
     func testF60SignIn() async throws {

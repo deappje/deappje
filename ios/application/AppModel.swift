@@ -89,13 +89,16 @@ public final class AppModel: WakeUpTarget {
 
     // MARK: Session
 
-    /// At launch: whether the kept session still signs in.
-    public func start() async {
+    /// At launch: whether the kept session still signs in. `activate` is
+    /// false when a push launched the app in the background: the session
+    /// is restored and the device registered, the foreground's sync and
+    /// timer wait for the foreground.
+    public func start(activate: Bool = true) async {
         fingerprint = await core.fingerprint()
         deviceId = await core.deviceId()
         do {
             if let identity = try await core.restoreSession() {
-                await signedIn(identity)
+                await signedIn(identity, activate: activate)
             } else {
                 state = .signedOut
             }
@@ -123,7 +126,7 @@ public final class AppModel: WakeUpTarget {
         }
     }
 
-    private func signedIn(_ identity: Identity) async {
+    private func signedIn(_ identity: Identity, activate: Bool = true) async {
         state = .signedIn(userId: identity.id)
         lastError = nil
         do {
@@ -132,7 +135,9 @@ public final class AppModel: WakeUpTarget {
             report(error)
         }
         registerForPush?()
-        await activated()
+        if activate {
+            await activated()
+        }
         if let link = linkToJoin {
             linkToJoin = nil
             _ = await join(link: link)
