@@ -189,6 +189,25 @@ fn f19_the_groups_and_members_as_last_heard_when_the_server_cannot_be_reached() 
     block_on(a.core.delete_group(sub)).unwrap();
     assert_eq!(a.storage.keys("r/".to_owned()), vec![format!("r/{g}")]);
     assert_eq!(a.storage.keys("m/".to_owned()), vec![format!("m/{g}")]);
+
+    // An account deleted, or a browser that takes itself out, keeps
+    // nothing it heard either: not of a group it holds, not of one it was
+    // only listed in (Carl joined and holds no key yet).
+    let c = Device::new(&server, 3, CARL, NOON);
+    let link = block_on(a.core.create_invite(g, "member".into(), 0, 0)).unwrap();
+    block_on(c.core.join(link)).unwrap();
+    assert_eq!(block_on(c.core.known_groups()).unwrap().groups.len(), 1);
+    block_on(c.core.known_members(g)).unwrap();
+    assert!(!c.storage.keys("r/".to_owned()).is_empty() && !c.storage.keys("m/".to_owned()).is_empty());
+    block_on(c.core.remove_device(block_on(c.core.device_id()))).unwrap();
+    a.sync();
+    block_on(a.core.delete_account()).unwrap();
+    for device in [&a, &c] {
+        for prefix in ["g/", "k/", "t/", "u/", "r/", "m/", "w/", "q/", "f/"] {
+            assert_eq!(device.storage.keys(prefix.to_owned()), Vec::<String>::new(), "{prefix}");
+        }
+    }
+    assert!(a.secrets.get_secret(SECRET_IDENTITY.to_owned()).is_none());
 }
 
 // ---- F51: subgroup trust is parent trust ----

@@ -712,6 +712,9 @@ impl Inner {
         let mut groups = self.store.groups();
         groups.extend(self.keyring.groups());
         groups.extend(self.parents.keys().copied());
+        // And the groups it only heard of: listed by the server, nothing
+        // held yet.
+        groups.extend(self.roles.keys().copied());
         groups.sort();
         groups.dedup();
         for group_id in groups {
