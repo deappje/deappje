@@ -340,6 +340,99 @@ fn f36_a_viewers_upload_is_refused_before_anything_is_sent() {
     assert_eq!(api_code(block_on(c.core.download_file(g, photo, FileRef { slot: "full".into(), ..Default::default() }))), "permission_denied");
 }
 
+// ---- F37: a file the bucket lost ----
+
+#[test]
+fn f37_a_file_that_expired_from_the_bucket_is_put_back_by_a_holder() {
+    let (server, a, b, g) = two_in_a_group();
+    let album = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    let photo = a.create(g, Some(album), ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() }));
+    let picture = vec![7u8; 1000];
+    let file = block_on(a.core.upload_file(g, photo, "full".into(), picture.clone())).unwrap();
+    a.edit(g, photo, ObjectBody::Photo(Photo { width: 4, height: 3, full: Some(file.clone()), ..Default::default() }));
+    a.sync();
+    b.sync();
+    assert_eq!(block_on(b.core.download_file(g, photo, file.clone())).unwrap(), picture);
+    let key = blob_key(g, photo, "full");
+
+    // Twenty-eight days on the bucket has dropped the file: a download
+    // says so, and Bob's phone asks the group's other devices for it.
+    server.advance(crate::harness::FILE_LIFETIME_MS);
+    server.expire_files();
+    assert!(!server.bucket_has(&key));
+    assert_eq!(api_code(block_on(b.core.download_file(g, photo, file.clone()))), "not_found");
+    assert!(block_on(b.core.request_file(g, photo)).unwrap());
+    assert!(block_on(b.core.request_file(g, photo)).unwrap(), "asked once");
+    assert_eq!(server.relay.open_requests(g), 1);
+    assert!(b.sync().files_answered.is_empty(), "nobody has answered yet");
+
+    // Anna's sync is told which file is wanted and serves nothing by
+    // itself: the bytes are her shell's. What is not that file is refused;
+    // the file goes back under its key and the request is complete.
+    let report = a.sync();
+    assert_eq!(report.files_wanted, vec![FileWanted { group_id: g, object_id: photo, file: file.clone() }]);
+    assert_eq!(report.history_served, 0);
+    assert!(!server.bucket_has(&key));
+    assert!(matches!(block_on(a.core.supply_file(g, photo, vec![8; 1000])), Err(CoreError::Crypto { .. })));
+    assert!(matches!(block_on(a.core.supply_file(g, album, picture.clone())), Err(CoreError::Invalid { .. })), "an album names no file");
+    assert!(!server.bucket_has(&key));
+    assert!(block_on(a.core.supply_file(g, photo, picture.clone())).unwrap());
+    assert!(server.bucket_has(&key));
+    assert_eq!(server.relay.open_requests(g), 0);
+    assert!(!block_on(a.core.supply_file(g, photo, picture.clone())).unwrap(), "nothing left to answer: nothing is sent");
+    assert!(a.sync().files_wanted.is_empty());
+
+    // Bob's next sync says the file is back, once; the same reference
+    // downloads it.
+    assert_eq!(b.sync().files_answered, vec![FileAnswer { group_id: g, object_id: photo, restored: true }]);
+    assert!(b.sync().files_answered.is_empty());
+    assert_eq!(block_on(b.core.download_file(g, photo, file.clone())).unwrap(), picture);
+
+    // A viewer serves what it holds: Bob, read-only now, puts the file
+    // back for Anna, whose request survived a restart of her phone.
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    server.advance(crate::harness::FILE_LIFETIME_MS);
+    server.expire_files();
+    assert!(block_on(a.core.request_file(g, photo)).unwrap());
+    let reopened = a.reopened(&server);
+    assert!(block_on(reopened.request_file(g, photo)).unwrap());
+    assert_eq!(server.relay.open_requests(g), 1, "the request was kept, not made again");
+    assert_eq!(b.sync().files_wanted.len(), 1);
+    assert!(block_on(b.core.supply_file(g, photo, picture.clone())).unwrap());
+    let report = block_on(reopened.sync()).unwrap();
+    assert_eq!(report.files_answered, vec![FileAnswer { group_id: g, object_id: photo, restored: true }], "{report:?}");
+    assert_eq!(block_on(reopened.download_file(g, photo, file.clone())).unwrap(), picture);
+    drop(reopened);
+
+    // What cannot be asked for: an object that names no file, one the
+    // device does not hold, one that never reached the server.
+    assert!(matches!(block_on(b.core.request_file(g, album)), Err(CoreError::Invalid { .. })));
+    assert!(matches!(block_on(b.core.request_file(g, Uuid::from_u128(9))), Err(CoreError::Unknown { .. })));
+
+    // Nobody answers: the relay drops the request after its 28 days, and
+    // the requester is told the file is gone.
+    server.advance(crate::harness::FILE_LIFETIME_MS);
+    server.expire_files();
+    assert!(block_on(b.core.request_file(g, photo)).unwrap());
+    server.advance(crate::harness::WINDOW_MS + 3_600_000);
+    server.sweep();
+    let report = block_on(b.core.sync()).unwrap();
+    assert_eq!(report.files_answered, vec![FileAnswer { group_id: g, object_id: photo, restored: false }], "{report:?}");
+    assert!(b.storage.keys("q/".to_owned()).is_empty());
+
+    // In a group no other device holds, there is nobody to ask.
+    let c = Device::new(&server, 3, CARL, NOON);
+    let alone = block_on(c.core.create_group(None)).unwrap();
+    let pictures = c.create(alone, None, ObjectBody::Album(Album { title: "Mine".into(), cover_photo_id: None }));
+    let share = c.create(alone, Some(pictures), ObjectBody::Photo(Photo { width: 1, height: 1, ..Default::default() }));
+    let full = block_on(c.core.upload_file(alone, share, "full".into(), vec![1; 50])).unwrap();
+    c.edit(alone, share, ObjectBody::Photo(Photo { width: 1, height: 1, full: Some(full), ..Default::default() }));
+    assert!(matches!(block_on(c.core.request_file(alone, share)), Err(CoreError::Unknown { .. })), "not on the server yet");
+    c.sync();
+    assert!(!block_on(c.core.request_file(alone, share)).unwrap());
+    assert!(c.storage.keys("q/".to_owned()).is_empty());
+}
+
 // ---- F38: a note open across a sync ----
 
 #[test]

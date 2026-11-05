@@ -45,6 +45,16 @@ struct Groups {
     next_group: u64,
 }
 
+/// A file in the bucket.
+#[derive(Debug, Clone)]
+struct Blob {
+    bytes: Vec<u8>,
+    uploaded_at_ms: i64,
+}
+
+/// How long the bucket keeps a file: its one lifecycle rule
+/// (`02-storage.md`, "Keys").
+pub const FILE_LIFETIME_MS: i64 = 672 * 60 * 60 * 1000;
 /// A slot's size cap, `full` and `file` alike (`config/base/slot.json`).
 pub const SLOT_MAX_BYTES: i64 = 25 * 1024 * 1024;
 
@@ -79,7 +89,7 @@ pub struct ModelServer {
     pub devices: DevicesModel,
     groups: Mutex<Groups>,
     sessions: Mutex<BTreeMap<String, Uuid>>,
-    bucket: Mutex<BTreeMap<String, Vec<u8>>>,
+    bucket: Mutex<BTreeMap<String, Blob>>,
     /// The parts taken down one by one, and whether nothing is reachable.
     down: Mutex<(BTreeSet<ServerPart>, bool)>,
     base_url: String,
@@ -201,6 +211,14 @@ impl ModelServer {
     /// as a phone's does in a tunnel).
     pub fn set_offline(&self, offline: bool) {
         self.down.lock().unwrap().1 = offline;
+    }
+
+    /// The bucket's lifecycle rule, run once: every file uploaded 28 days
+    /// ago or longer on the server's clock (`advance`) is gone, and a
+    /// download of it answers 404.
+    pub fn expire_files(&self) {
+        let cutoff = self.relay.now_ms() - FILE_LIFETIME_MS;
+        self.bucket.lock().unwrap().retain(|_, blob| blob.uploaded_at_ms > cutoff);
     }
 }
 
@@ -666,11 +684,11 @@ impl ModelServer {
                 if size != request.body.len() {
                     return Response { status: 403, headers: Vec::new(), body: b"the PUT was signed for another size".to_vec() };
                 }
-                self.bucket.lock().unwrap().insert(key.to_owned(), request.body.clone());
+                self.bucket.lock().unwrap().insert(key.to_owned(), Blob { bytes: request.body.clone(), uploaded_at_ms: self.relay.now_ms() });
                 Response { status: 200, headers: Vec::new(), body: Vec::new() }
             }
             "GET" => match self.bucket.lock().unwrap().get(key) {
-                Some(bytes) => Response { status: 200, headers: vec![Header::new("content-type", "application/octet-stream")], body: bytes.clone() },
+                Some(blob) => Response { status: 200, headers: vec![Header::new("content-type", "application/octet-stream")], body: blob.bytes.clone() },
                 None => Response { status: 404, headers: Vec::new(), body: Vec::new() },
             },
             _ => Response { status: 405, headers: Vec::new(), body: Vec::new() },

@@ -105,6 +105,15 @@ pub enum Event {
         /// Rows pushed.
         rows: usize,
     },
+    /// Another device asks for one object this device holds: the bucket
+    /// lost its file, and a holder that still has the bytes puts them
+    /// back ([`Syncer::claim_file_requests`]).
+    FileWanted {
+        /// The request.
+        request_id: Uuid,
+        /// The object.
+        object_id: Uuid,
+    },
 }
 
 /// Why a sync stopped.
@@ -924,6 +933,17 @@ impl Syncer<'_> {
             if request.requester_device == self.device_id {
                 continue;
             }
+            if let Some(object_id) = request.object_id {
+                // A request for one object is a request for its file, which
+                // the bucket no longer has (`02-relay.md`, "History
+                // requests"): the row alone answers nothing, and only a
+                // holder that still has the bytes claims it. Those are the
+                // shell's, so the request is told, not served here.
+                if self.store.row(group_id, object_id).is_some_and(|r| !r.deleted && r.seq != 0) {
+                    events.push(Event::FileWanted { request_id: request.id, object_id });
+                }
+                continue;
+            }
             let claimed = match relay.claim_history(self.device_id, request.id).await {
                 Ok(c) => c,
                 // Gone meanwhile, or the server does not count this device as
@@ -966,6 +986,70 @@ impl Syncer<'_> {
             }
         }
         Ok(events)
+    }
+}
+
+impl Syncer<'_> {
+    // ---- A file the bucket lost ----
+
+    /// Asks the group's holders for one object, because the bucket no
+    /// longer has its file: one of them that still has the bytes puts the
+    /// file back under its key and completes the request. None when no
+    /// other device holds the group: nobody can.
+    pub async fn request_object<R: Relay>(&mut self, relay: &R, group_id: Uuid, object_id: Uuid) -> Result<Option<Uuid>, SyncError> {
+        let seq = self.store.row(group_id, object_id).filter(|r| !r.deleted && r.seq != 0).map(|r| r.seq).ok_or(SyncError::Unknown { id: object_id })?;
+        let head = self.store.group(group_id).map_or(seq, |g| g.head_seq.max(seq));
+        let request = relay.request_history(self.device_id, group_id, 1, head, Some(object_id)).await?;
+        Ok((request.status != HistoryStatus::Unfillable).then_some(request.id))
+    }
+
+    /// Claims the open requests of other devices for one object: the
+    /// first holder to claim one answers it, so one holder uploads, not
+    /// every holder. Answers the requests this device now holds the claim
+    /// of; none when there is none to answer or other holders have them.
+    pub async fn claim_file_requests<R: Relay>(&mut self, relay: &R, group_id: Uuid, object_id: Uuid) -> Result<Vec<Uuid>, SyncError> {
+        let mut claimed = Vec::new();
+        for request in relay.list_history_requests(self.device_id, group_id).await? {
+            if request.requester_device == self.device_id || request.object_id != Some(object_id) {
+                continue;
+            }
+            match relay.claim_history(self.device_id, request.id).await {
+                Ok(c) if c.status == HistoryStatus::Claimed => claimed.push(request.id),
+                Ok(_) => {}
+                // Gone meanwhile, or this device is no holder to the server.
+                Err(e) if matches!(e.code, Code::NotFound | Code::PermissionDenied | Code::InvalidArgument) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(claimed)
+    }
+
+    /// Completes the claimed requests for an object once its file is back
+    /// in the bucket: the object's row goes with the answer where the
+    /// request's range holds its seq (the server keeps the row it has).
+    pub async fn complete_file_requests<R: Relay>(&mut self, relay: &R, group_id: Uuid, object_id: Uuid, claimed: Vec<Uuid>) -> Result<(), SyncError> {
+        let row = self.store.row(group_id, object_id).filter(|r| !r.deleted && r.seq != 0).cloned();
+        let head = self.store.group(group_id).map_or(0, |g| g.head_seq);
+        for request_id in claimed {
+            let entries = match (&row, relay.get_history_request(self.device_id, request_id).await) {
+                (Some(r), Ok(request)) if r.seq >= request.from_seq && r.seq <= request.to_seq && r.seq <= head => vec![Entry { id: object_id, value: r.value.clone(), seq: r.seq, deleted: false }],
+                _ => Vec::new(),
+            };
+            let with_row = !entries.is_empty();
+            match relay.push_history(self.device_id, request_id, entries, true).await {
+                Ok(_) => {}
+                // Completed by another holder, expired, or the claim was
+                // taken over: not this device's any more.
+                Err(e) if matches!(e.code, Code::NotFound | Code::PermissionDenied) => {}
+                // The row is not one the server takes for this request (it
+                // moved on meanwhile): the file is what was asked for.
+                Err(e) if e.code == Code::InvalidArgument && with_row => {
+                    relay.push_history(self.device_id, request_id, Vec::new(), true).await?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
     }
 }
 

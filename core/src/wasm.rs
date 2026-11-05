@@ -217,6 +217,26 @@ export interface SyncReport {
     groups_gone: GoneGroup[];
     /** Writes the server refused for good; they left the outbox. What may still land (an outage) stays in it. */
     writes_refused: RefusedWrite[];
+    /** Objects another device misses the file of and this one holds: where the shell still has the bytes, `supplyFile` puts the file back. */
+    files_wanted: FileWanted[];
+    /** What became of this device's `requestFile`s. */
+    files_answered: FileAnswer[];
+}
+
+/** An object another device misses the file of (the bucket keeps a file for 28 days). */
+export interface FileWanted {
+    group_id: string;
+    object_id: string;
+    /** The file the object names: its slot, size and hash. */
+    file: FileRef;
+}
+
+/** What became of a `requestFile`. */
+export interface FileAnswer {
+    group_id: string;
+    object_id: string;
+    /** A holder put the file back: download it again. Otherwise nobody did while the relay kept the request (28 days). */
+    restored: boolean;
 }
 
 /**
@@ -783,6 +803,11 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         let body = w.body.as_ref().map(serialize).transpose()?;
         refused.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("write", w.write.as_str()).set("reason", w.reason.as_str()).opt("body", body).done());
     }
+    let wanted = Array::new();
+    for w in &r.files_wanted {
+        wanted.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("file", serialize(&w.file)?).done());
+    }
+    let answered: Array = r.files_answered.iter().map(|a| Obj::new().id("group_id", a.group_id).id("object_id", a.object_id).set("restored", a.restored).done()).collect();
     Ok(Obj::new()
         .ids("changed", &r.changed)
         .ids("keys_received", &r.keys_received)
@@ -795,6 +820,8 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .set("retention_swept", swept)
         .set("groups_gone", gone)
         .set("writes_refused", refused)
+        .set("files_wanted", wanted)
+        .set("files_answered", answered)
         .done())
 }
 
@@ -1379,7 +1406,29 @@ impl WasmCore {
         serialize(&self.inner.upload_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, slot, bytes).await.map_err(js_error)?)
     }
 
-    /// Downloads and decrypts a file of an object.
+    /// Asks the group's other devices for an object's file, after
+    /// `downloadFile` rejected with `not_found` (the bucket keeps a file
+    /// for 28 days). True when holders were asked: a later sync names the
+    /// object in `files_answered`. False when no other device holds the
+    /// group.
+    #[wasm_bindgen(js_name = requestFile, unchecked_return_type = "boolean")]
+    pub async fn request_file(&self, group_id: String, object_id: String) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_bool(self.inner.request_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?).await.map_err(js_error)?))
+    }
+
+    /// Puts an object's file back into the bucket for the devices that
+    /// asked (`files_wanted`): `bytes` are the file as `downloadFile`
+    /// answered it. Rejects with `crypto` for bytes that are not that
+    /// file. True when this device uploaded it and answered the requests;
+    /// false when there was none to answer and nothing was sent.
+    #[wasm_bindgen(js_name = supplyFile, unchecked_return_type = "boolean")]
+    pub async fn supply_file(&self, group_id: String, object_id: String, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_bool(self.inner.supply_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, bytes).await.map_err(js_error)?))
+    }
+
+    /// Downloads and decrypts a file of an object. Rejects with
+    /// `not_found` when the bucket does not have the file, `unavailable`
+    /// when it could not be reached.
     #[wasm_bindgen(js_name = downloadFile, unchecked_return_type = "Uint8Array")]
     pub async fn download_file(&self, group_id: String, object_id: String, #[wasm_bindgen(unchecked_param_type = "FileRef")] file: JsValue) -> Result<JsValue, JsValue> {
         let file = deserialize(file, "file")?;
@@ -1467,6 +1516,13 @@ impl WasmModelServer {
     #[wasm_bindgen(js_name = hasBlob)]
     pub fn has_blob(&self, key: String) -> bool {
         self.inner.has_blob(key)
+    }
+
+    /// The bucket's lifecycle rule, run once: every file uploaded 28 days
+    /// ago or longer on the server's clock (`advance`) is gone.
+    #[wasm_bindgen(js_name = expireFiles)]
+    pub fn expire_files(&self) {
+        self.inner.expire_files()
     }
 
     /// Moves the relay's clock forward.

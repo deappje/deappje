@@ -477,6 +477,15 @@ pub struct SyncReport {
     /// a value the server will never take. They left the outbox; anything
     /// that may still land (an outage, a failing server) stays in it.
     pub writes_refused: Vec<RefusedWrite>,
+    /// Objects another device misses the file of (the bucket keeps a file
+    /// for 28 days) and this device holds: where the shell still has the
+    /// bytes, `supply_file` puts the file back. Told at every sync until
+    /// a holder has.
+    pub files_wanted: Vec<FileWanted>,
+    /// What became of this device's `request_file`s: a holder put the file
+    /// back (download it again), or nobody did while the relay kept the
+    /// request.
+    pub files_answered: Vec<FileAnswer>,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -490,6 +499,31 @@ fn blob_aad(group_id: Uuid, object_id: Uuid, slot: &str) -> Vec<u8> {
 /// A body out of an object's plaintext, when it parses.
 fn body_of(object_type: ObjectType, plain: &[u8]) -> Option<ObjectBody> {
     ObjectBody::from_fields(object_type, &crate::wire::decode(plain).ok()?).ok()
+}
+
+/// The nonce a file is sealed under: the first 24 bytes of SHA-256 over
+/// a label and the file's own key. A file has a key of its own, used for
+/// nothing else, so any one nonce is safe under it; deriving it lets
+/// every device that has the file's bytes and its `FileRef` make the
+/// very bytes the bucket held again, which is how a file comes back
+/// after the bucket's 28 days (`facade/files.rs`). The nonce is still the
+/// first 24 bytes in the bucket, and a download reads it from there: a
+/// file sealed under a random one, as before, opens all the same.
+fn blob_nonce(content_key: &[u8; 32]) -> [u8; 24] {
+    let mut input = b"deappje file nonce".to_vec();
+    input.extend_from_slice(content_key);
+    let mut nonce = [0u8; 24];
+    nonce.copy_from_slice(&sha256(&input)[..24]);
+    nonce
+}
+
+/// A file as the bucket holds it: nonce ‖ ciphertext, under the file's
+/// own key, bound to its group, object and slot.
+fn seal_blob(content_key: &[u8; 32], group_id: Uuid, object_id: Uuid, slot: &str, bytes: &[u8]) -> Vec<u8> {
+    let nonce = blob_nonce(content_key);
+    let mut stored = nonce.to_vec();
+    stored.extend_from_slice(&xchacha_seal(content_key, &nonce, &blob_aad(group_id, object_id, slot), bytes));
+    stored
 }
 
 /// The bucket key of a slot.
@@ -528,6 +562,9 @@ struct Inner {
     /// not outlive the app.
     note_sessions: std::collections::BTreeMap<Uuid, NoteBase>,
     note_sessions_opened: u64,
+    /// The requests this device made for files the bucket lost, by group
+    /// and object, kept in the storage until a holder answers.
+    file_requests: std::collections::BTreeMap<(Uuid, Uuid), Uuid>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -684,6 +721,7 @@ impl Inner {
     /// Everything the device keeps of a group beside its rows and keys.
     fn forget_local(&mut self, group_id: Uuid) {
         self.note_sessions.retain(|_, s| s.group_id != group_id);
+        self.forget_file_requests(group_id);
         self.forget_heard(group_id);
         if self.parents.remove(&group_id).is_some() {
             self.storage.delete(parent_path(group_id));
@@ -811,6 +849,22 @@ impl Inner {
         left
     }
 
+    /// Puts a sealed file into the bucket under its key: the presign, then
+    /// the bytes.
+    async fn put_blob(&self, group_id: Uuid, key: &str, stored: Vec<u8>) -> Result<(), CoreError> {
+        let grant = self.connect.presign_upload(group_id, key, stored.len() as i64).await?;
+        let response = self
+            .connect
+            .transport()
+            .send(Request { method: "PUT".to_owned(), url: grant.url, headers: vec![Header::new("content-type", "application/octet-stream")], body: stored })
+            .await
+            .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
+        if !(200..300).contains(&response.status) {
+            return Err(CoreError::Api { code: "unavailable".into(), detail: format!("upload: HTTP {}", response.status) });
+        }
+        Ok(())
+    }
+
     /// A viewer reads only: its write is refused here, before the outbox,
     /// with the answer the server would give at the push. A role the server
     /// has not told (an older server) refuses nothing.
@@ -878,8 +932,9 @@ impl Core {
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
         let parents = Inner::load_parents(&*storage);
         let roles = Inner::load_roles(&*storage);
+        let file_requests = Inner::load_file_requests(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0 };
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -1329,9 +1384,14 @@ impl Core {
             }
             let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
             match syncer.serve_history(&inner.connect, g.id).await {
-                Ok(events) => report.history_served += events.iter().filter(|e| matches!(e, SyncEvent::HistoryServed { .. })).count() as u32,
+                Ok(events) => {
+                    report.history_served += events.iter().filter(|e| matches!(e, SyncEvent::HistoryServed { .. })).count() as u32;
+                    let wanted: Vec<Uuid> = events.iter().filter_map(|e| if let SyncEvent::FileWanted { object_id, .. } = e { Some(*object_id) } else { None }).collect();
+                    report.files_wanted.extend(inner.wanted_files(g.id, &wanted));
+                }
                 Err(e) => report.failed.push(format!("{}: history: {e}", g.id)),
             }
+            inner.follow_file_requests(g.id, &mut report.files_answered).await;
         }
         // What the device holds of a group that is not the user's any more
         // is told, never dropped on the server's word: the server says
@@ -1529,21 +1589,10 @@ impl Core {
         let mut inner = self.inner.lock().await;
         inner.may_write(group_id)?;
         let content_key = inner.rng.bytes32();
-        let nonce = inner.rng.nonce24();
-        let mut stored = nonce.to_vec();
-        stored.extend_from_slice(&xchacha_seal(&content_key, &nonce, &blob_aad(group_id, object_id, &slot), &bytes));
-        let key = blob_key(group_id, object_id, &slot);
-        let grant = inner.connect.presign_upload(group_id, &key, stored.len() as i64).await?;
-        let response = inner
-            .connect
-            .transport()
-            .send(Request { method: "PUT".to_owned(), url: grant.url, headers: vec![Header::new("content-type", "application/octet-stream")], body: stored.clone() })
-            .await
-            .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
-        if !(200..300).contains(&response.status) {
-            return Err(CoreError::Api { code: "unavailable".into(), detail: format!("upload: HTTP {}", response.status) });
-        }
-        Ok(FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec() })
+        let stored = seal_blob(&content_key, group_id, object_id, &slot, &bytes);
+        let file = FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec() };
+        inner.put_blob(group_id, &blob_key(group_id, object_id, &file.slot), stored).await?;
+        Ok(file)
     }
 
     /// Downloads and decrypts a file of an object. `not_found` when the
@@ -1633,7 +1682,9 @@ pub(crate) fn author_owned(object_type: ObjectType) -> bool {
 mod derived;
 #[cfg(test)]
 mod derived_tests;
+mod files;
 mod offline;
+pub use files::{FileAnswer, FileWanted};
 pub use offline::{KnownGroups, KnownMembers};
 #[cfg(test)]
 mod followup_tests;
