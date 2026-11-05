@@ -1,0 +1,168 @@
+import DeappjeCore
+import SwiftUI
+
+/// One group: its title, under it the scrolling bar of sections in their
+/// fixed order (docs/01-deappje/07-shells.md, "Screen map"), and the open
+/// section. A device without the group's keys sees its code instead.
+public struct GroupScreen: View {
+    @Bindable var model: AppModel
+    let groupId: Uuid
+    @State private var screen: GroupScreenModel
+    @State private var destination: Destination?
+    @State private var newSubgroup = false
+    @Environment(\.dismiss) private var dismiss
+
+    /// The screens about the group itself, reached from its menu.
+    enum Destination: String, Identifiable, Hashable {
+        case members, invite, settings
+
+        var id: String { rawValue }
+    }
+
+    /// `section` is the one to open on; the timeline unless said.
+    public init(model: AppModel, groupId: Uuid, section: GroupSection = .timeline) {
+        self.model = model
+        self.groupId = groupId
+        _screen = State(initialValue: GroupScreenModel(context: model.context(for: groupId), section: section))
+    }
+
+    private var group: GroupView? {
+        model.groups.first { $0.id == groupId }
+    }
+
+    private var holdsKeys: Bool {
+        group?.holdsKeys ?? false
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if holdsKeys {
+                SectionBar(sections: screen.sections, selected: screen.section) { section in
+                    Task { await screen.open(section) }
+                }
+                Divider()
+                ErrorBanner(message: screen.model(for: screen.section).lastError)
+                    .padding(.top, 6)
+                section
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("Waiting for approval", systemImage: "key")
+                } description: {
+                    Text("A member of this group approves this device by comparing its code:\n\(model.fingerprint)")
+                        .font(.body.monospaced())
+                }
+            }
+        }
+        .environment(model)
+        .navigationTitle(model.groupNames[groupId] ?? "Group")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Members", systemImage: "person.2") { destination = .members }
+                    if holdsKeys {
+                        if group?.role == "admin" {
+                            Button("Invite", systemImage: "person.badge.plus") { destination = .invite }
+                        }
+                        Button("Group settings", systemImage: "gearshape") { destination = .settings }
+                        if group?.role == "admin", group?.parentGroupId == nil {
+                            Button("New subgroup", systemImage: "rectangle.stack.badge.plus") { newSubgroup = true }
+                        }
+                    }
+                } label: {
+                    Label("Group", systemImage: "ellipsis.circle")
+                }
+            }
+        }
+        .sheet(isPresented: $newSubgroup) {
+            TextSheet(title: "New subgroup", prompt: "Name", action: "Create", prose: true) { name in
+                _ = await model.createGroup(name: name, parentGroupId: groupId)
+            }
+        }
+        .navigationDestination(item: $destination) { destination in
+            switch destination {
+            case .members:
+                MembersView(app: model, groupId: groupId) {
+                    // Left: the group is gone from the list, and so is its screen.
+                    self.destination = nil
+                    dismiss()
+                }
+            case .invite:
+                InviteView(app: model, groupId: groupId)
+            case .settings:
+                GroupSettingsView(app: model, groupId: groupId)
+            }
+        }
+        .task(id: model.revision) {
+            screen.context.role = group?.role ?? ""
+            await screen.load()
+        }
+        .safeAreaInset(edge: .bottom) {
+            StatusFooter(model: model)
+        }
+    }
+
+    @ViewBuilder private var section: some View {
+        switch screen.section {
+        case .timeline:
+            TimelineView(timeline: screen.timeline)
+        case .chat:
+            ChatView(chat: screen.chat)
+        case .photos:
+            PhotosView(photos: screen.photos)
+        case .lists:
+            ListsView(lists: screen.lists)
+        case .notes:
+            NotesView(notes: screen.notes)
+        case .calendar:
+            CalendarView(calendar: screen.calendar)
+        case .polls:
+            PollsView(polls: screen.polls)
+        case .money:
+            MoneyView(money: screen.money)
+        case .places:
+            PlacesView(places: screen.places)
+        }
+    }
+}
+
+/// The sections as a scrolling bar: one button each, the open one marked.
+struct SectionBar: View {
+    let sections: [GroupSection]
+    let selected: GroupSection
+    let open: (GroupSection) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(sections) { section in
+                        Button {
+                            open(section)
+                        } label: {
+                            Label(section.title, systemImage: section.systemImage)
+                                .font(.subheadline.weight(section == selected ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(section == selected ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(section == selected ? Color.accentColor : Color.primary)
+                        .accessibilityLabel(section.title)
+                        .accessibilityAddTraits(section == selected ? [.isSelected, .isButton] : .isButton)
+                        .id(section)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+            }
+            .onChange(of: selected) { _, section in
+                withAnimation { proxy.scrollTo(section, anchor: .center) }
+            }
+            .onAppear { proxy.scrollTo(selected, anchor: .center) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sections")
+    }
+}

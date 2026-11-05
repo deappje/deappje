@@ -9,7 +9,7 @@ import os
 /// (docs/01-deappje/01-architecture.md, "The shells").
 @MainActor
 @Observable
-public final class AppModel {
+public final class AppModel: WakeUpTarget {
     /// Where the session stands.
     public enum State: Equatable, Sendable {
         /// Asking the kept session.
@@ -20,10 +20,33 @@ public final class AppModel {
         case signedIn(userId: Uuid)
     }
 
+    /// The screen the session's state puts up.
+    public enum Screen: Equatable, Sendable {
+        /// The kept session is being asked.
+        case starting
+        /// The one button: Sign in with Basable.
+        case signIn
+        /// The groups, and everything under them.
+        case groups
+    }
+
+    /// The screen for the session's state.
+    public var screen: Screen {
+        switch state {
+        case .starting: .starting
+        case .signedOut: .signIn
+        case .signedIn: .groups
+        }
+    }
+
     /// How often a sync runs while the app is active.
     public static let syncInterval: Duration = .seconds(30)
 
     public let core: Core
+    /// What the person set on this device (the upload quality).
+    public let preferences: Preferences
+    /// Where this device keeps the tickets its person holds.
+    public let pinned: Storage
     public private(set) var state: State = .starting
     /// The groups, as the last `listGroups` had them.
     public private(set) var groups: [GroupView] = []
@@ -33,30 +56,54 @@ public final class AppModel {
     public private(set) var pending: [PendingRequestView] = []
     /// This device's fingerprint, what an approver compares.
     public private(set) var fingerprint: String = ""
+    /// This device's id.
+    public private(set) var deviceId: Uuid = ""
     /// The last thing that went wrong, for the screen; nil once something
     /// went right again.
     public var lastError: String?
+    /// Whether the last sync found no server: the screens say "Offline"
+    /// and keep showing what the phone holds; cleared by the next sync
+    /// that gets through.
+    public private(set) var offline = false
+    /// Counts the syncs that got through: a screen reads its group again
+    /// when this moves.
+    public private(set) var revision = 0
     /// Set by the app: asks the system for a push token (a silent push
     /// needs no permission). Nil in tests.
     public var registerForPush: (@MainActor () -> Void)?
+    /// Set by a screen that holds something unsaved (the note editor):
+    /// run before every sync, so what the person typed is in the outbox
+    /// before anything is pulled.
+    public var beforeSync: (@MainActor () async -> Void)?
 
     private let browser: LoginBrowser
+    /// An invite link opened while nobody was signed in: joined once
+    /// somebody is.
+    private var linkToJoin: String?
+    /// Whether this launch has gone through every group's tickets once.
+    private var ticketsLookedAt = false
     private var syncLoop: Task<Void, Never>?
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
-    public init(core: Core, browser: LoginBrowser) {
+    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil) {
         self.core = core
         self.browser = browser
+        self.preferences = preferences ?? Preferences()
+        self.pinned = pinned ?? MemoryFiles()
     }
 
     // MARK: Session
 
-    /// At launch: whether the kept session still signs in.
-    public func start() async {
+    /// At launch: whether the kept session still signs in. `activate` is
+    /// false when a push launched the app in the background: the session
+    /// is restored and the device registered, the foreground's sync and
+    /// timer wait for the foreground.
+    public func start(activate: Bool = true) async {
         fingerprint = await core.fingerprint()
+        deviceId = await core.deviceId()
         do {
             if let identity = try await core.restoreSession() {
-                await signedIn(identity)
+                await signedIn(identity, activate: activate)
             } else {
                 state = .signedOut
             }
@@ -84,7 +131,7 @@ public final class AppModel {
         }
     }
 
-    private func signedIn(_ identity: Identity) async {
+    private func signedIn(_ identity: Identity, activate: Bool = true) async {
         state = .signedIn(userId: identity.id)
         lastError = nil
         do {
@@ -93,12 +140,21 @@ public final class AppModel {
             report(error)
         }
         registerForPush?()
-        await activated()
+        if activate {
+            await activated()
+        }
+        if let link = linkToJoin {
+            linkToJoin = nil
+            _ = await join(link: link)
+        }
     }
 
     /// Ends the session and forgets what the screens showed.
     public func signOut() async {
         deactivated()
+        // A signed-out phone is woken for nobody: the token is cleared
+        // while the session still can (an empty token clears).
+        try? await core.setPushToken(provider: "apns", token: "")
         do {
             try await core.logout()
         } catch {
@@ -108,6 +164,8 @@ public final class AppModel {
         groups = []
         groupNames = [:]
         pending = []
+        offline = false
+        lastError = nil
     }
 
     // MARK: The schedule
@@ -140,34 +198,50 @@ public final class AppModel {
 
     // MARK: Sync and wake-ups
 
-    /// One sync of everything, then the groups read again.
+    /// One sync of everything, then the groups read again. An outage is the
+    /// offline state, not an error: what was written stays in the core's
+    /// outbox for the next sync.
     public func sync() async {
         guard case .signedIn = state else { return }
+        await beforeSync?()
         do {
             let report = try await core.sync()
-            if !report.failed.isEmpty {
-                lastError = report.failed.joined(separator: "\n")
-            }
+            offline = false
+            lastError = report.failed.isEmpty ? nil : report.failed.joined(separator: "\n")
             for alert in report.pinAlerts {
                 log.error("device \(alert.deviceId) offers key \(alert.offered), pinned \(alert.pinned)")
             }
+            revision += 1
             await loadGroups()
+            // The tickets this person holds are fetched at once and kept,
+            // so the gate needs no network (06-object-types.md, type 42):
+            // every held group at the first sync after a launch, then the
+            // groups a sync changed.
+            let toLook = ticketsLookedAt ? report.changed : groups.filter(\.holdsKeys).map(\.id)
+            ticketsLookedAt = true
+            for groupId in toLook {
+                let money = MoneyModel(context: context(for: groupId))
+                await money.load()
+                await money.pinOwnTickets()
+            }
         } catch {
-            report(error)
+            if ErrorText.isOutage(error) {
+                offline = true
+            } else {
+                report(error)
+            }
         }
     }
 
     /// A silent push: the call its reason names (core/AGENTS.md, "Wake-ups").
     public func handle(_ wake: WakeUp) async {
-        switch wake {
-        case .sync:
-            await sync()
-        case .keyRequest:
-            await refreshPending()
-        case let .historyReady(requestId, throughSeq, complete):
-            await core.historyReady(requestId: requestId, throughSeq: throughSeq, complete: complete)
-            await sync()
-        }
+        await WakeUpDispatcher(target: self).dispatch(wake)
+    }
+
+    /// The `history_ready` wake-up, handed to the core; the dispatcher
+    /// syncs after it.
+    public func historyReady(requestId: Uuid, throughSeq: Int64, complete: Bool) async {
+        await core.historyReady(requestId: requestId, throughSeq: throughSeq, complete: complete)
     }
 
     /// The system gave a push token: the server gets it as `apns`.
@@ -199,10 +273,60 @@ public final class AppModel {
         }
     }
 
+    /// A group as the groups screen lists it.
+    public struct GroupRow: Identifiable, Equatable, Sendable {
+        public let id: Uuid
+        /// The name from the group's profile; nil while this device cannot
+        /// read it.
+        public let name: String?
+        /// Whether the group hangs under the one listed before it.
+        public let isSubgroup: Bool
+        /// Whether this device still waits for a member to approve it.
+        public let waiting: Bool
+        /// The signed-in member's role.
+        public let role: String
+
+        public init(id: Uuid, name: String?, isSubgroup: Bool, waiting: Bool, role: String) {
+            self.id = id
+            self.name = name
+            self.isSubgroup = isSubgroup
+            self.waiting = waiting
+            self.role = role
+        }
+    }
+
+    /// The groups in the order the screen lists them: each group, then the
+    /// subgroups under it.
+    public var groupRows: [GroupRow] {
+        func row(_ group: GroupView, sub: Bool) -> GroupRow {
+            GroupRow(id: group.id, name: groupNames[group.id], isSubgroup: sub, waiting: !group.holdsKeys, role: group.role)
+        }
+        let ids = Set(groups.map(\.id))
+        var rows: [GroupRow] = []
+        for group in groups where group.parentGroupId.map({ !ids.contains($0) }) ?? true {
+            rows.append(row(group, sub: false))
+            for child in groups where child.parentGroupId == group.id {
+                rows.append(row(child, sub: true))
+            }
+        }
+        return rows
+    }
+
+    /// What the screens of one group share. The sync after a write is this
+    /// model's, so the offline indicator follows it.
+    public func context(for groupId: Uuid) -> GroupContext {
+        var userId = ""
+        if case let .signedIn(id) = state { userId = id }
+        let role = groups.first { $0.id == groupId }?.role ?? ""
+        return GroupContext(core: core, groupId: groupId, userId: userId, role: role, preferences: preferences, pinned: pinned) { [weak self] in
+            await self?.sync()
+        }
+    }
+
     /// A new group with its profile, pushed at once.
-    public func createGroup(name: String) async -> Uuid? {
+    public func createGroup(name: String, parentGroupId: Uuid? = nil) async -> Uuid? {
         do {
-            let id = try await core.createGroup(parentGroupId: nil)
+            let id = try await core.createGroup(parentGroupId: parentGroupId)
             let profile = GroupProfile(name: name, description: "", avatar: Data(), messageRetentionMonths: nil, kind: .group)
             _ = try await core.createObject(groupId: id, parentId: nil, body: .groupProfile(profile))
             await sync()
@@ -222,6 +346,36 @@ public final class AppModel {
         } catch {
             report(error)
             return nil
+        }
+    }
+
+    /// An invite link the system opened the app with (`deappje://join/...`
+    /// or the deployment's own `/join/` address): joined at once, or after
+    /// the sign-in when nobody is signed in yet. Returns whether the URL
+    /// was an invite link.
+    @discardableResult
+    public func open(_ url: URL) async -> Bool {
+        let link = url.absoluteString
+        guard link.contains("/join/"), link.contains("#") else { return false }
+        if case .signedIn = state {
+            _ = await join(link: link)
+        } else {
+            linkToJoin = link
+        }
+        return true
+    }
+
+    /// Leaves a group: the core forgets it and its keys, and it is gone
+    /// from the list. Returns whether the server let the member go.
+    public func leaveGroup(_ groupId: Uuid) async -> Bool {
+        do {
+            try await core.leaveGroup(groupId: groupId)
+            lastError = nil
+            await loadGroups()
+            return true
+        } catch {
+            report(error)
+            return false
         }
     }
 
@@ -262,6 +416,28 @@ public final class AppModel {
 
     private func report(_ error: Error) {
         log.error("\(String(describing: error))")
-        lastError = String(describing: error)
+        lastError = ErrorText.describe(error)
+    }
+}
+
+/// What the approvals screen says about a request before the person
+/// approves it (docs/01-deappje/02-device.md).
+public enum ApprovalAdvice: Equatable, Sendable {
+    /// The invite it came through vouches for it.
+    case invite
+    /// No invite: the person compares the code with the other screen.
+    case compare
+    /// The invite's tag does not match: not to be approved.
+    case mismatch
+}
+
+extension PendingRequestView {
+    /// What the core's check of the invite says about the request.
+    public var advice: ApprovalAdvice {
+        switch inviteVerified {
+        case true?: .invite
+        case false?: .mismatch
+        case nil: .compare
+        }
     }
 }

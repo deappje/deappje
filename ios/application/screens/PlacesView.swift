@@ -1,0 +1,194 @@
+import DeappjeCore
+import SwiftUI
+
+/// A group's venues by category. A list, no map (07-shells.md).
+struct PlacesView: View {
+    @Bindable var places: PlacesModel
+    @State private var creating = false
+
+    var body: some View {
+        List {
+            if places.byCategory.isEmpty {
+                Text("No places yet")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(places.byCategory) { category in
+                Section(PlacesModel.title(of: category.category)) {
+                    ForEach(category.venues, id: \.id) { venue in
+                        NavigationLink {
+                            VenueView(places: places, venueId: venue.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(venue.body.venue?.name ?? "")
+                                if let address = venue.body.venue?.address, !address.isEmpty {
+                                    Text(address)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .refreshable { await places.settle() }
+        .toolbar {
+            if places.context.canWrite {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New place", systemImage: "plus") { creating = true }
+                }
+            }
+        }
+        .sheet(isPresented: $creating) {
+            VenueForm(places: places, existing: nil)
+        }
+    }
+}
+
+/// One venue: what was written about it, then the reactions and comments.
+public struct VenueView: View {
+    @Bindable var places: PlacesModel
+    let venueId: Uuid
+    @State private var editing = false
+    @Environment(\.dismiss) private var dismiss
+
+    public init(places: PlacesModel, venueId: Uuid) {
+        self.places = places
+        self.venueId = venueId
+    }
+
+    private var venue: ObjectView? {
+        places.snapshot[venueId]
+    }
+
+    public var body: some View {
+        List {
+            if let venue, let body = venue.body.venue {
+                Section {
+                    LabeledContent("Kind", value: PlacesModel.title(of: body.category))
+                    if !body.address.isEmpty {
+                        LabeledContent("Address", value: body.address)
+                    }
+                    if !body.url.isEmpty {
+                        if let link = URL(string: body.url), link.scheme == "https" || link.scheme == "http" {
+                            Link(destination: link) {
+                                LabeledContent("Website", value: body.url)
+                            }
+                        } else {
+                            LabeledContent("Website", value: body.url)
+                        }
+                    }
+                    if !body.notes.isEmpty {
+                        Text(body.notes)
+                    }
+                    ObjectByline(object: venue, author: places.authorName(venue))
+                }
+                Section("What the group says") {
+                    FeedbackView(model: places, target: venue.id)
+                }
+                ErrorBanner(message: places.lastError)
+            }
+        }
+        .navigationTitle(venue?.body.venue?.name ?? "Place")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if places.context.canWrite, venue != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Edit", systemImage: "pencil") { editing = true }
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            Task {
+                                try? await places.delete(venueId)
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        Label("Place", systemImage: "ellipsis.circle")
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $editing) {
+            VenueForm(places: places, existing: venue)
+        }
+    }
+}
+
+/// The form of a venue, new or existing.
+private struct VenueForm: View {
+    let places: PlacesModel
+    let existing: ObjectView?
+    @State private var name: String
+    @State private var category: VenueCategory
+    @State private var address: String
+    @State private var url: String
+    @State private var notes: String
+    @State private var problem: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(places: PlacesModel, existing: ObjectView?) {
+        self.places = places
+        self.existing = existing
+        let venue = existing?.body.venue
+        _name = State(initialValue: venue?.name ?? "")
+        _category = State(initialValue: venue?.category ?? .bar)
+        _address = State(initialValue: venue?.address ?? "")
+        _url = State(initialValue: venue?.url ?? "")
+        _notes = State(initialValue: venue?.notes ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $name)
+                    Picker("Kind", selection: $category) {
+                        ForEach(PlacesModel.categories, id: \.self) { category in
+                            Text(PlacesModel.title(of: category)).tag(category)
+                        }
+                    }
+                    TextField("Address", text: $address, axis: .vertical)
+                    TextField("Website", text: $url)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Section {
+                    TextField("Why go there", text: $notes, axis: .vertical)
+                        .lineLimit(3...8)
+                } header: {
+                    Text("Notes")
+                } footer: {
+                    if let problem {
+                        Text(problem)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(existing == nil ? "New place" : "Edit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            let trimmed = (name.trimmingCharacters(in: .whitespacesAndNewlines), address.trimmingCharacters(in: .whitespacesAndNewlines), url.trimmingCharacters(in: .whitespacesAndNewlines), notes.trimmingCharacters(in: .whitespacesAndNewlines))
+                            do {
+                                if let existing {
+                                    try await places.update(existing.id, name: trimmed.0, category: category, address: trimmed.1, url: trimmed.2, notes: trimmed.3)
+                                } else {
+                                    _ = try await places.addVenue(name: trimmed.0, category: category, address: trimmed.1, url: trimmed.2, notes: trimmed.3)
+                                }
+                                dismiss()
+                            } catch {
+                                problem = places.lastError
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -45,6 +45,33 @@ ios_application(
     deps = [":host_lib"],
 )
 
+# The app's screens over the in-memory server with a seeded group, to look
+# at on the simulator (ios/README.md, "Looking at the screens"). Never
+# shipped: testonly, its own bundle id, no entitlements (its seams are in
+# memory).
+swift_library(
+    name = "preview_lib",
+    testonly = True,
+    srcs = glob(["preview/*.swift"]),
+    module_name = "DeappjePreview",
+    target_compatible_with = IOS_ONLY,
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)
+
+ios_application(
+    name = "preview",
+    testonly = True,
+    bundle_id = "nl.deappje.preview",
+    families = ["iphone"],
+    infoplists = ["preview/Info.plist"],
+    minimum_os_version = MINIMUM_OS_VERSION,
+    target_compatible_with = IOS_ONLY,
+    deps = [":preview_lib"],
+)
+
 # The seams a test gives a core: memory, a fixed clock, seeded entropy, and
 # a device signed in through the model server's token.
 swift_library(
@@ -110,6 +137,51 @@ ios_test(
 ios_test(
     name = "app_model_test",
     srcs = ["AppModelTests.swift"],
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)
+
+# The feature suite (docs/01-deappje/03-testing.md, "Feature suites"): the
+# scenarios every shell carries, each test named by its F number, over the
+# core's in-memory server with the seams in memory. Every ios_unit_test
+# boots the simulator, so the scenarios share a handful of targets.
+ios_test(
+    name = "feature_core_test",
+    srcs = [
+        "features/GroupsFeatureTests.swift",
+        "features/HistoryFeatureTests.swift",
+        "features/SessionFeatureTests.swift",
+    ],
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)
+
+ios_test(
+    name = "feature_objects_test",
+    srcs = [
+        "features/ConflictsFeatureTests.swift",
+        "features/ObjectsFeatureTests.swift",
+    ],
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)
+
+ios_test(
+    name = "feature_screens_test",
+    srcs = [
+        "features/MediaFeatureTests.swift",
+        "features/MoreSectionsFeatureTests.swift",
+        "features/PeopleFeatureTests.swift",
+        "features/ScreenSupport.swift",
+        "features/SectionsFeatureTests.swift",
+        "features/ShellFeatureTests.swift",
+    ],
     deps = [
         ":support",
         "//ios/application",
