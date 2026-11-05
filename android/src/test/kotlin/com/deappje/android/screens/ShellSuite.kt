@@ -17,5 +17,6 @@ import org.junit.runners.Suite
     SectionsWriteFeatureTest::class,
     CalendarFeatureTest::class,
     PollsMoneyFeatureTest::class,
+    PlacesFeatureTest::class,
 )
 class ShellFeatureSuite

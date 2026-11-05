@@ -2,6 +2,7 @@ package com.deappje.android.model
 
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Uuid
+import uniffi.deappje_core.Venue
 import uniffi.deappje_core.VenueCategory
 
 /** A venue someone recommends, with what the others say about it. */
@@ -49,3 +50,29 @@ internal fun places(held: Held): List<PlaceGroup> {
         venues.filter { it.category == category }.sortedBy { it.name.lowercase() }.takeIf { it.isNotEmpty() }?.let { PlaceGroup(category, it) }
     }
 }
+
+/** What the place form holds. */
+data class VenueForm(
+    val name: String,
+    val category: VenueCategory = VenueCategory.OTHER,
+    val address: String = "",
+    val url: String = "",
+    val notes: String = "",
+) {
+    /** Why this form is not saved, if it is not. */
+    val problem: String? get() = if (name.isBlank()) "The place needs a name." else null
+}
+
+/** The form a venue is edited in. */
+fun VenueRow.form(): VenueForm = VenueForm(name, category, address, url, notes)
+
+/** Saves the form as a new venue, or over [id]; what the form does not show of an existing one (its position) stays. */
+suspend fun AppModel.saveVenue(id: Uuid?, form: VenueForm) = write { g ->
+    form.problem?.let { throw Refusal(it) }
+    val geo = id?.let { (core.readObject(g, it)?.body as? ObjectBody.Venue)?.v1?.geo }
+    val venue = ObjectBody.Venue(Venue(form.name.trim(), form.category, form.address.trim(), geo, form.url.trim(), form.notes.trim()))
+    if (id == null) core.createObject(g, null, venue) else core.editObject(g, id, venue)
+}
+
+/** Deletes a venue and, by the core's cascade, what was said about it. */
+suspend fun AppModel.deleteVenue(id: Uuid) = write { g -> core.deleteObject(g, id) }
