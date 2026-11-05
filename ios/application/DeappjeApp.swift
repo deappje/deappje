@@ -10,7 +10,7 @@ struct DeappjeApp: App {
     @State private var model: AppModel
 
     init() {
-        _model = State(initialValue: AppModel(core: AppCore.open(), browser: WebAuthenticationBrowser()))
+        _model = State(initialValue: AppModel(core: AppCore.open(), browser: WebAuthenticationBrowser(), preferences: Preferences(store: DefaultsPreferenceStore())))
     }
 
     var body: some Scene {

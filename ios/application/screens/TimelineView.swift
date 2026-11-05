@@ -6,6 +6,7 @@ import SwiftUI
 struct TimelineView: View {
     @Bindable var timeline: TimelineModel
     @State private var draft = ""
+    @State private var attachments: [PreparedImage] = []
     @State private var editing: ObjectView?
 
     var body: some View {
@@ -37,8 +38,16 @@ struct TimelineView: View {
         .refreshable { await timeline.settle() }
         .safeAreaInset(edge: .bottom) {
             if timeline.context.canWrite {
-                ComposeBar(prompt: "Write a post", draft: $draft) { text in
-                    _ = try? await timeline.post(text)
+                ComposeBar(prompt: "Write a post", draft: $draft, attachments: $attachments) { files in
+                    for file in files {
+                        if let image = try? await timeline.prepare(file) {
+                            attachments.append(image)
+                        }
+                    }
+                } send: { text in
+                    let photos = attachments
+                    attachments = []
+                    _ = try? await timeline.post(text, photos: photos)
                 }
             }
         }
@@ -75,31 +84,59 @@ struct ObjectByline: View {
     }
 }
 
-/// One growing text field and a send button, above the keyboard.
+/// One growing text field and a send button, above the keyboard; where
+/// the section takes pictures, the way to add them and the ones picked.
 struct ComposeBar: View {
     let prompt: String
     @Binding var draft: String
+    /// The pictures picked for what is being written; nil where the
+    /// section takes none.
+    var attachments: Binding<[PreparedImage]>?
+    /// Turns picked files into attachments (the resize, the thumbnail).
+    var attach: (([Data]) async -> Void)?
     let send: (String) async -> Void
+    @State private var preparing = false
 
     private var trimmed: String {
         draft.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var nothingToSend: Bool {
+        trimmed.isEmpty && (attachments?.wrappedValue.isEmpty ?? true)
+    }
+
     var body: some View {
-        HStack(alignment: .bottom) {
-            TextField(prompt, text: $draft, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(1...6)
-            Button("Send", systemImage: "arrow.up.circle.fill") {
-                let text = trimmed
-                draft = ""
-                Task { await send(text) }
+        VStack(spacing: 0) {
+            if let attachments {
+                AttachmentStrip(attachments: attachments)
             }
-            .labelStyle(.iconOnly)
-            .font(.title2)
-            .disabled(trimmed.isEmpty)
+            HStack(alignment: .bottom) {
+                if let attach {
+                    if preparing {
+                        ProgressView()
+                            .accessibilityLabel("Preparing pictures")
+                    } else {
+                        AttachPhotoMenu { files in
+                            preparing = true
+                            await attach(files)
+                            preparing = false
+                        }
+                    }
+                }
+                TextField(prompt, text: $draft, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...6)
+                Button("Send", systemImage: "arrow.up.circle.fill") {
+                    let text = trimmed
+                    draft = ""
+                    Task { await send(text) }
+                }
+                .labelStyle(.iconOnly)
+                .font(.title2)
+                .disabled(nothingToSend || preparing)
+            }
+            .padding()
         }
-        .padding()
         .background(.bar)
     }
 }

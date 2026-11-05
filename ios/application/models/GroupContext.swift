@@ -75,16 +75,25 @@ public final class GroupContext {
     /// The signed-in member's role, as the last `listGroups` had it; empty
     /// when the server did not say. The group's screen keeps it current.
     public var role: String
+    /// What the person set on this device.
+    public let preferences: Preferences
     private let syncNow: @MainActor () async -> Void
 
     /// `sync` is the app's own (it keeps the offline indicator); without
     /// one the context syncs the core itself.
-    public init(core: Core, groupId: Uuid, userId: Uuid, role: String = "", sync: (@MainActor () async -> Void)? = nil) {
+    public init(core: Core, groupId: Uuid, userId: Uuid, role: String = "", preferences: Preferences? = nil, sync: (@MainActor () async -> Void)? = nil) {
         self.core = core
         self.groupId = groupId
         self.userId = userId
         self.role = role
+        self.preferences = preferences ?? Preferences()
         syncNow = sync ?? { _ = try? await core.sync() }
+    }
+
+    /// What a photo picked for this group is resized to before the core
+    /// gets it.
+    public var uploadQuality: UploadQuality {
+        preferences.uploadQuality(for: groupId)
     }
 
     /// A viewer reads only; the core refuses its writes, so the screens do
@@ -230,6 +239,19 @@ public class SectionModel {
 
     public func photos(of parent: Uuid) -> [ObjectView] {
         snapshot.photos(of: parent)
+    }
+
+    /// A picked image, resized to this group's upload quality, with its
+    /// thumbnail: what `addPhoto` and a post's photos take. The work is
+    /// done off the main actor.
+    public func prepare(_ picked: Data) async throws -> PreparedImage {
+        let quality = context.uploadQuality
+        do {
+            return try await Task.detached(priority: .userInitiated) { try Media.prepare(picked, quality: quality) }.value
+        } catch {
+            lastError = "That file is not a picture this phone can read."
+            throw error
+        }
     }
 
     /// A photo under a post, an album or a message: the object with its

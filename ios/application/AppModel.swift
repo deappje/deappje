@@ -43,6 +43,8 @@ public final class AppModel: WakeUpTarget {
     public static let syncInterval: Duration = .seconds(30)
 
     public let core: Core
+    /// What the person set on this device (the upload quality).
+    public let preferences: Preferences
     public private(set) var state: State = .starting
     /// The groups, as the last `listGroups` had them.
     public private(set) var groups: [GroupView] = []
@@ -70,9 +72,10 @@ public final class AppModel: WakeUpTarget {
     private var syncLoop: Task<Void, Never>?
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
-    public init(core: Core, browser: LoginBrowser) {
+    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil) {
         self.core = core
         self.browser = browser
+        self.preferences = preferences ?? Preferences()
     }
 
     // MARK: Session
@@ -279,7 +282,7 @@ public final class AppModel: WakeUpTarget {
         var userId = ""
         if case let .signedIn(id) = state { userId = id }
         let role = groups.first { $0.id == groupId }?.role ?? ""
-        return GroupContext(core: core, groupId: groupId, userId: userId, role: role) { [weak self] in
+        return GroupContext(core: core, groupId: groupId, userId: userId, role: role, preferences: preferences) { [weak self] in
             await self?.sync()
         }
     }

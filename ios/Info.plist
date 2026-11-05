@@ -33,6 +33,10 @@
 	<array>
 		<string>remote-notification</string>
 	</array>
+	<!-- The camera opens only when a person chooses "Take a photo". The
+	     library needs no permission: PhotosPicker hands over what was picked. -->
+	<key>NSCameraUsageDescription</key>
+	<string>deappje opens the camera when you choose to take a photo for a group.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
