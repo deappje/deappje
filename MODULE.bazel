@@ -202,12 +202,14 @@ bazel_dep(name = "rules_jvm_external", version = "7.2")
 # plan asks (03-testing.md).
 bazel_dep(name = "rules_rust_wasm_bindgen", version = "0.74.0")
 
+# Bazel 9 has no native cc rules: rules_cc is a direct dependency for the
+# NDK repository android/ndk.bzl creates (`@rules_cc//cc:cc_library.bzl`)
+# and for the bindings' C header on iOS (ios/core/BUILD.bazel). The version
+# is the one the graph already resolved to.
+bazel_dep(name = "rules_cc", version = "0.2.26")
+
 # --- android/ ---
 # The Android shell (android/, docs/01-deappje/05-deployment.md, "The apps").
-# rules_cc is named here so the NDK repository android/ndk.bzl creates, which
-# the root module owns, can load `@rules_cc//cc:cc_library.bzl`.
-bazel_dep(name = "rules_cc", version = "0.2.14")
-
 # The SDK and the NDK are the machine's, read from ANDROID_HOME and
 # ANDROID_NDK_HOME at fetch time (android/README.md); without them both
 # repositories are empty and register nothing, which the server's `bazel test
@@ -330,3 +332,10 @@ maven.install(
     repositories = ["https://repo1.maven.org/maven2"],
 )
 use_repo(maven, "maven_app", "maven_host")
+
+# --- ios/ --------------------------------------------------------------------
+# What the iOS shell needs beyond the three Apple modules above, which
+# register their own toolchains (apple_support the Xcode C toolchains and
+# the xcode locator, rules_swift the Swift toolchains, rules_apple its
+# bundling toolchains) from their own MODULE files, so nothing is registered
+# here; rules_cc, which the bindings' C header needs, is above.
