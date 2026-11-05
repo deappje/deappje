@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.deappje.android.media.PhotoSources
 import com.deappje.android.model.CommentRow
 import com.deappje.android.model.PhotoRow
 import com.deappje.android.model.QUICK_REACTIONS
@@ -112,5 +113,15 @@ fun Comments(target: Uuid, comments: List<CommentRow>, canWrite: Boolean, run: R
     }
     editing?.let { comment ->
         TextDialog("Edit comment", "Your comment", comment.text, onDismiss = { editing = null }, onSave = { text -> run { editComment(comment.id, text) }; editing = null })
+    }
+}
+
+/** The ways to attach a photo, and how many wait to go with what is being written. */
+@Composable
+fun AttachRow(sources: PhotoSources, waiting: Int, onClear: () -> Unit) {
+    Row(Modifier.padding(horizontal = 8.dp)) {
+        TextButton(onClick = sources.pick) { Text("Add photos") }
+        TextButton(onClick = sources.shoot) { Text("Camera") }
+        if (waiting > 0) TextButton(onClick = onClear) { Text(if (waiting == 1) "1 photo, remove" else "$waiting photos, remove") }
     }
 }

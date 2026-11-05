@@ -39,6 +39,9 @@ data class GroupRow(val view: GroupView, val name: String?, val depth: Int) {
 /** A key request this device may approve, with the name of its group. */
 data class PendingRow(val request: PendingRequestView, val groupName: String?)
 
+/** Something the shell itself will not do, said to the person as it is: a form that does not add up, a file that is no image. */
+internal class Refusal(val reason: String) : Exception(reason)
+
 /** Which of the three the app shows: the wait for the kept session, the sign-in, or the screens. */
 enum class Stage { Restoring, SignIn, SignedIn }
 
@@ -56,6 +59,8 @@ data class UiState(
     val groups: List<GroupRow> = emptyList(),
     val pending: List<PendingRow> = emptyList(),
     val group: GroupState? = null,
+    /** What a photo is resized to before it is uploaded from this phone, unless a group says otherwise. */
+    val uploadQuality: UploadQuality = UploadQuality.DEFAULT,
     val busy: Boolean = false,
     /** The last sync could not reach the server: what the phone holds stays on the screen. */
     val offline: Boolean = false,
@@ -95,9 +100,19 @@ class AppModel(
     deviceKeyBackend: String,
     /** The zone a moment is read in for the calendar. */
     internal val zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    /** The platform's image codec; without one nothing is attached. */
+    internal val images: ImageCodec? = null,
+    /** What the shell itself remembers on this phone. */
+    internal val preferences: Preferences = MemoryPreferences(),
     internal val log: (String) -> Unit = {},
 ) : WakeUpTarget {
-    internal val mutable = MutableStateFlow(UiState(environment = environment, deviceKeyBackend = deviceKeyBackend))
+    internal val mutable = MutableStateFlow(
+        UiState(
+            environment = environment,
+            deviceKeyBackend = deviceKeyBackend,
+            uploadQuality = UploadQuality.named(preferences.get(PREF_UPLOAD_QUALITY)) ?: UploadQuality.DEFAULT,
+        ),
+    )
     val state: StateFlow<UiState> get() = mutable
 
     private val gate = Mutex()
@@ -150,7 +165,14 @@ class AppModel(
     suspend fun logout() = act {
         core.logout()
         mutable.update {
-            UiState(environment = it.environment, deviceKeyBackend = it.deviceKeyBackend, restoring = false, deviceId = it.deviceId, fingerprint = it.fingerprint)
+            UiState(
+                environment = it.environment,
+                deviceKeyBackend = it.deviceKeyBackend,
+                restoring = false,
+                deviceId = it.deviceId,
+                fingerprint = it.fingerprint,
+                uploadQuality = it.uploadQuality,
+            )
         }
     }
 
@@ -268,7 +290,7 @@ class AppModel(
 
     /** Goes to [screen]; a group opens on its timeline, read from what the phone holds. */
     suspend fun open(screen: Screen) = quiet {
-        val group = (screen as? Screen.Group)?.let { GroupState(id = it.id) }
+        val group = (screen as? Screen.Group)?.let { GroupState(id = it.id, uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id)))) }
         mutable.update { it.copy(screen = screen, group = group) }
         reloadGroup()
     }
@@ -311,6 +333,8 @@ class AppModel(
             block()
         } catch (e: CoreException) {
             notice(describe(e))
+        } catch (e: Refusal) {
+            notice(e.reason)
         }
     }
 

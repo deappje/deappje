@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.deappje.android.media.rememberPhotoSources
 import com.deappje.android.model.GroupState
 import com.deappje.android.model.UiState
 import com.deappje.android.model.deletePost
@@ -36,7 +37,9 @@ import uniffi.deappje_core.Uuid
 @Composable
 fun TimelineSection(state: UiState, group: GroupState, run: Run) {
     var draft by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf(listOf<ByteArray>()) }
     var editing by remember { mutableStateOf<Pair<Uuid, String>?>(null) }
+    val sources = rememberPhotoSources { photos -> picked = picked + photos }
     Column {
         if (group.canWrite) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -47,8 +50,18 @@ fun TimelineSection(state: UiState, group: GroupState, run: Run) {
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { val text = draft; run { post(text) }; draft = "" }, enabled = draft.isNotBlank() && !state.busy) { Text("Post") }
+                Button(
+                    onClick = {
+                        val text = draft
+                        val photos = picked
+                        run { post(text, photos) }
+                        draft = ""
+                        picked = emptyList()
+                    },
+                    enabled = (draft.isNotBlank() || picked.isNotEmpty()) && !state.busy,
+                ) { Text("Post") }
             }
+            AttachRow(sources, picked.size) { picked = emptyList() }
         }
         if (group.timeline.isEmpty()) Empty("Nothing posted yet.")
         LazyColumn {

@@ -1,8 +1,10 @@
 package com.deappje.android.model
 
 import uniffi.deappje_core.Comment
+import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.FileRef
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.Photo
 import uniffi.deappje_core.Reaction
 import uniffi.deappje_core.Uuid
 
@@ -93,3 +95,34 @@ suspend fun AppModel.unreact(parent: Uuid) = write { g ->
 
 /** The reactions a tap offers. */
 val QUICK_REACTIONS: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "🎉")
+
+/**
+ * Attaches the [picked] images under [parent] (a post, an album, a message): each is
+ * resized to the upload quality and gets its thumbnail here, then the core
+ * encrypts and uploads the file and the photo names it. A photo whose file
+ * did not go up is taken back rather than left without one.
+ */
+internal suspend fun AppModel.attach(groupId: Uuid, parent: Uuid, picked: List<ByteArray>) {
+    if (picked.isEmpty()) return
+    val codec = images ?: throw Refusal("This build has no image codec.")
+    val quality = uploadQuality(groupId)
+    for (image in picked) {
+        val prepared = Media.prepare(codec, image, quality) ?: throw Refusal("That file is not an image this phone can read.")
+        fun photo(full: FileRef?) = ObjectBody.Photo(
+            Photo(prepared.size.width.toUInt(), prepared.size.height.toUInt(), null, "", prepared.thumbnail, full),
+        )
+        val id = core.createObject(groupId, parent, photo(null))
+        try {
+            core.editObject(groupId, id, photo(core.uploadFile(groupId, id, SLOT_FULL, prepared.full)))
+        } catch (e: CoreException) {
+            core.deleteObject(groupId, id)
+            throw e
+        }
+    }
+}
+
+/** The slot a photo's full-size file is uploaded into. */
+const val SLOT_FULL = "full"
+
+/** Adds photos under [parent]: an album, or a post or message that is already there. */
+suspend fun AppModel.addPhotos(parent: Uuid, images: List<ByteArray>) = write { g -> attach(g, parent, images) }

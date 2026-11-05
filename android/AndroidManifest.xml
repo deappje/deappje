@@ -33,5 +33,17 @@
                 <data android:scheme="deappje" android:host="auth" />
             </intent-filter>
         </activity>
+
+        <!-- Lends single files under the cache to the camera and to viewers
+             (res/xml/file_paths.xml); never exported, one grant per file. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.deappje.android.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

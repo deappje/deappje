@@ -1,5 +1,6 @@
 package com.deappje.android.screens
 
+import com.deappje.android.FlakyNetwork
 import com.deappje.android.HostCoreTest
 import com.deappje.android.ORIGIN
 import com.deappje.android.World
@@ -188,7 +189,8 @@ class ScreensFeatureTest : HostCoreTest() {
     @Test
     fun `F64 sync indicator - an outage shows the offline state and clears when the server is back`() = runBlocking {
         val (userA) = world.users()
-        val a = world.phone(userA)
+        val network = FlakyNetwork(world.server)
+        val a = world.phone(userA, transport = network)
         val g = newGroup(a, "Flaky")
         val appA = app(a)
         assertEquals(listOf("Flaky"), appA.state.value.groups.map { it.name })
@@ -213,5 +215,16 @@ class ScreensFeatureTest : HostCoreTest() {
         assertFalse(appA.state.value.offline)
         assertNull(appA.state.value.syncError)
         assertEquals(listOf(false), appA.state.value.group!!.timeline.map { it.pending })
+
+        // The phone's own network gone (the transport fails, no server answers) is the same state.
+        network.down = true
+        appA.post("in airplane mode")
+        assertTrue(appA.state.value.offline)
+        assertNull(appA.state.value.notice)
+        assertEquals(listOf(true, false), appA.state.value.group!!.timeline.map { it.pending })
+        network.down = false
+        appA.refresh()
+        assertFalse(appA.state.value.offline)
+        assertEquals(listOf(false, false), appA.state.value.group!!.timeline.map { it.pending })
     }
 }

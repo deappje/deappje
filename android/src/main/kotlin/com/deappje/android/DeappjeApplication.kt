@@ -5,11 +5,14 @@ import android.content.Context
 import android.util.Log
 import com.deappje.android.keystore.DeviceKeys
 import com.deappje.android.keystore.KeystoreKeys
+import com.deappje.android.media.BitmapCodec
 import com.deappje.android.model.AppModel
+import com.deappje.android.model.Preferences
 import com.deappje.android.model.WakeUps
 import com.deappje.android.push.NoPush
 import com.deappje.android.push.PushTokenSource
 import com.deappje.android.shell.EncryptedFileSecrets
+import com.deappje.android.shell.FilePreferences
 import com.deappje.android.shell.FileStorage
 import com.deappje.android.shell.OkHttpTransport
 import com.deappje.android.shell.SecureRandomSource
@@ -40,8 +43,16 @@ class DeappjeApplication : Application() {
  * live under the no-backup files directory: they are this device's, whose
  * key never changes, and must not follow a backup onto another.
  */
-class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushTokenSource) {
-    val model = AppModel(core, Environment.BASE_URL, Environment.NAME, deviceKeyBackend, log = { Log.w(TAG, it) })
+class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushTokenSource, preferences: Preferences) {
+    val model = AppModel(
+        core,
+        Environment.BASE_URL,
+        Environment.NAME,
+        deviceKeyBackend,
+        images = BitmapCodec,
+        preferences = preferences,
+        log = { Log.w(TAG, it) },
+    )
 
     /** The push dispatcher: a wake-up is a call the model makes anyway (core/AGENTS.md, "Wake-ups"). */
     val wakeUps = WakeUps(model) { Log.w(TAG, it) }
@@ -70,7 +81,7 @@ class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushToken
             val device = DeviceKeys.open(secrets, random)
             val storage = FileStorage(File(context.noBackupFilesDir, "store"))
             val core = Core(OkHttpTransport(), storage, secrets, device.key, random, SystemClock(), Environment.BASE_URL)
-            return AppGraph(core, device.backend, NoPush)
+            return AppGraph(core, device.backend, NoPush, FilePreferences(File(context.noBackupFilesDir, "preferences")))
         }
     }
 }

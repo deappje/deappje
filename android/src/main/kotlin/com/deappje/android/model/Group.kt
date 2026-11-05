@@ -41,6 +41,8 @@ data class GroupState(
     val places: List<PlaceGroup> = emptyList(),
     /** The invite link last made, as it is shared. */
     val inviteLink: String? = null,
+    /** What a photo is resized to before it is uploaded into this group from this phone; null follows the phone's default. */
+    val uploadQuality: UploadQuality? = null,
 ) {
     /** A viewer reads only (the core refuses its writes): the screens offer it none. */
     val canWrite: Boolean get() = role != "viewer"

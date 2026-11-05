@@ -37,7 +37,11 @@ internal fun timeline(held: Held): List<PostRow> = held.objects
     }
     .sortedByDescending { it.authoredAtMs }
 
-suspend fun AppModel.post(text: String) = write { g -> core.createObject(g, null, ObjectBody.Post(Post(text.trim()))) }
+/** A post, with the photos picked for it. */
+suspend fun AppModel.post(text: String, photos: List<ByteArray> = emptyList()) = write { g ->
+    val id = core.createObject(g, null, ObjectBody.Post(Post(text.trim())))
+    attach(g, id, photos)
+}
 
 suspend fun AppModel.editPost(id: Uuid, text: String) = write { g -> core.editObject(g, id, ObjectBody.Post(Post(text.trim()))) }
 
