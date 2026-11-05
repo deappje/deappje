@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, configure, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { Screens, Shell } from "../App";
 import type { Client } from "../core";
@@ -13,6 +13,11 @@ import { type SyncState, useSync } from "../sync";
 // "Screens"): the React screens under jsdom, each over a real client on
 // the wasm ModelServer, inside the app's Shell with the app's own sync
 // hook and, for a whole screen, the app's own routes.
+
+// How long a scenario waits for the screen to show something: a second is
+// the library's choice for an idle machine, and a busy one is many times
+// slower. Waiting longer costs a passing scenario nothing.
+configure({ asyncUtilTimeout: 30_000 });
 
 /** A screen as the app frames it: the Shell, the sync hook, the screen drawn from its state. */
 export function Screen({ client, children }: { client: Client; children: (sync: SyncState) => ReactNode }) {

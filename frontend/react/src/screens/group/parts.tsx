@@ -110,7 +110,6 @@ export function Photo({ photo, ctx, large }: { photo: Typed<"Photo">; ctx: Pick<
       setUrl(undefined);
     };
     // The file of a photo never changes (06-object-types.md): its slot's hash names it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, client, groupId, photo.id, full?.sha256.join()]);
 
   const alt = caption || "Photo";

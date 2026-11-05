@@ -22,7 +22,7 @@ export function useRead<T>(sync: SyncState, read: () => Promise<T>, deps: Depend
   const [error, setError] = useState<string | undefined>();
   const latest = useRef(0);
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `read` is the caller's closure over `deps`
+  // `read` is the caller's closure over `deps`: those are what a new reader depends on.
   const reload = useCallback(async () => {
     const mine = ++latest.current;
     try {

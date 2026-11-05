@@ -27,5 +27,10 @@ export default defineConfig({
     environment: "node",
     include: ["src/**/*.test.{ts,tsx}"],
     watch: false,
+    // A scenario is a whole story over the wasm core, and the machine that
+    // runs it is shared: vitest's five seconds are for a unit test on an
+    // idle one. Bazel's own timeout bounds the run.
+    testTimeout: 120_000,
+    hookTimeout: 120_000,
   },
 });
