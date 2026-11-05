@@ -26,7 +26,7 @@ public final class URLSessionTransport: Transport, @unchecked Sendable {
 
     public func send(request: Request) async throws -> Response {
         guard let url = URL(string: request.url) else {
-            throw TransportError.Network(message: "not a URL: \(request.url)")
+            throw TransportError.Network("not a URL: \(request.url)")
         }
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method
@@ -40,10 +40,10 @@ public final class URLSessionTransport: Transport, @unchecked Sendable {
         do {
             (body, response) = try await session.data(for: urlRequest)
         } catch {
-            throw TransportError.Network(message: error.localizedDescription)
+            throw TransportError.Network(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
-            throw TransportError.Network(message: "no HTTP response from \(request.url)")
+            throw TransportError.Network("no HTTP response from \(request.url)")
         }
         let headers = http.allHeaderFields
             .compactMap { name, value -> Header? in
