@@ -1,5 +1,18 @@
-package com.deappje.android
+package com.deappje.android.screens
 
+import com.deappje.android.HostCoreTest
+import com.deappje.android.ORIGIN
+import com.deappje.android.World
+import com.deappje.android.addMember
+import com.deappje.android.app
+import com.deappje.android.assertSame
+import com.deappje.android.body
+import com.deappje.android.invite
+import com.deappje.android.newGroup
+import com.deappje.android.ofType
+import com.deappje.android.post
+import com.deappje.android.profile
+import com.deappje.android.syncAll
 import com.deappje.android.model.Screen
 import com.deappje.android.model.WakeUpTarget
 import com.deappje.android.model.WakeUps
@@ -99,13 +112,13 @@ class WakeUpsFeatureTest : HostCoreTest() {
         val app = app(b)
         app.open(Screen.Group(g))
         val wakeUps = WakeUps(app)
-        assertTrue(app.state.value.group!!.posts.isEmpty())
+        assertTrue(app.state.value.group!!.timeline.isEmpty())
 
         // `head`: A posted; B's open timeline has it after the wake-up.
         post(a, g, "wake up")
         a.core.sync()
         assertTrue(wakeUps.dispatch(mapOf("reason" to "head", "group_id" to g, "head_seq" to "3")))
-        assertEquals(listOf("wake up"), app.state.value.group!!.posts.map { it.text })
+        assertEquals(listOf("wake up"), app.state.value.group!!.timeline.map { it.text })
 
         // `key_request`: a second phone of B's user asks; the approval shows.
         val b2 = world.phone(userB)

@@ -2,10 +2,17 @@ package com.deappje.android.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.deappje.android.model.UiState
@@ -35,3 +42,26 @@ private val timeFormat = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT
 
 /** A moment as this phone writes it. */
 fun time(ms: Long): String = timeFormat.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+
+/** Who wrote something and when, as every list says it under an entry. */
+fun byline(who: String, atMs: Long, edited: Boolean, pending: Boolean): String =
+    listOfNotNull(who, time(atMs), if (edited) "edited" else null, if (pending) "sending" else null).joinToString(" · ")
+
+/** What a list says when it has nothing to show. */
+@Composable
+fun Empty(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp))
+}
+
+/** One text to write or change, in a dialog. */
+@Composable
+fun TextDialog(title: String, label: String, initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit, save: String = "Save", singleLine: Boolean = false) {
+    var text by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text(label) }, singleLine = singleLine) },
+        confirmButton = { TextButton(onClick = { onSave(text.trim()) }, enabled = text.isNotBlank()) { Text(save) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

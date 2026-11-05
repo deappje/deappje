@@ -1,5 +1,18 @@
-package com.deappje.android
+package com.deappje.android.screens
 
+import com.deappje.android.HostCoreTest
+import com.deappje.android.ORIGIN
+import com.deappje.android.World
+import com.deappje.android.addMember
+import com.deappje.android.app
+import com.deappje.android.assertSame
+import com.deappje.android.body
+import com.deappje.android.invite
+import com.deappje.android.newGroup
+import com.deappje.android.ofType
+import com.deappje.android.post
+import com.deappje.android.profile
+import com.deappje.android.syncAll
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Stage
@@ -136,16 +149,16 @@ class ScreensFeatureTest : HostCoreTest() {
         val appA = app(a)
         appA.open(Screen.Group(g))
         fun group() = appA.state.value.group!!
-        fun texts() = group().posts.map { it.text }
+        fun texts() = group().timeline.map { it.text }
         assertEquals("Us", group().name)
         assertEquals(listOf("second, by B", "first, by A"), texts())
         // Edit and delete are offered on one's own only.
-        assertEquals(listOf(false, true), group().posts.map { it.own })
+        assertEquals(listOf(false, true), group().timeline.map { it.own })
 
         // Compose: the post is at the top, and sent.
         appA.post("  third, by A ")
         assertEquals(listOf("third, by A", "second, by B", "first, by A"), texts())
-        assertTrue(group().posts.none { it.pending })
+        assertTrue(group().timeline.none { it.pending })
         assertEquals(3, ofType<ObjectBody.Post>(a, g).size)
         b.core.sync()
         assertEquals(listOf("first, by A", "second, by B", "third, by A"), ofType<ObjectBody.Post>(b, g).map { (it.body as ObjectBody.Post).v1.text }.sorted())
@@ -153,19 +166,19 @@ class ScreensFeatureTest : HostCoreTest() {
         // Edit one's own.
         appA.editPost(first, "first, by A, edited")
         assertEquals(listOf("third, by A", "second, by B", "first, by A, edited"), texts())
-        assertTrue(group().posts.last().edited)
-        assertFalse(group().posts.first().edited)
+        assertTrue(group().timeline.last().edited)
+        assertFalse(group().timeline.first().edited)
         b.core.sync()
         assertEquals("first, by A, edited", body<ObjectBody.Post>(b.core.readObject(g, first)).v1.text)
 
         // Another member's post is not the reader's to edit: the core says so.
-        val theirs = group().posts.first { !it.own }
+        val theirs = group().timeline.first { !it.own }
         appA.editPost(theirs.id, "A's words")
         assertTrue(appA.state.value.notice, appA.state.value.notice!!.contains("only its author"))
-        assertEquals("second, by B", group().posts.first { it.id == theirs.id }.text)
+        assertEquals("second, by B", group().timeline.first { it.id == theirs.id }.text)
 
         // Delete one's own.
-        appA.deletePost(group().posts.first().id)
+        appA.deletePost(group().timeline.first().id)
         assertEquals(listOf("second, by B", "first, by A, edited"), texts())
         assertEquals(2, ofType<ObjectBody.Post>(a, g).size)
         b.core.sync()
@@ -192,13 +205,13 @@ class ScreensFeatureTest : HostCoreTest() {
         // A post written meanwhile shows as sending.
         appA.open(Screen.Group(g))
         appA.post("written offline")
-        assertEquals(listOf(true), appA.state.value.group!!.posts.map { it.pending })
+        assertEquals(listOf(true), appA.state.value.group!!.timeline.map { it.pending })
         assertTrue(appA.state.value.offline)
 
         world.server.setOutage(false)
         appA.refresh()
         assertFalse(appA.state.value.offline)
         assertNull(appA.state.value.syncError)
-        assertEquals(listOf(false), appA.state.value.group!!.posts.map { it.pending })
+        assertEquals(listOf(false), appA.state.value.group!!.timeline.map { it.pending })
     }
 }

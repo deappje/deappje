@@ -65,7 +65,7 @@ mocked in the core:
 |---|---|
 | `CoreFeatureSuite` | F01-F05 session and device, F06-F12 groups, F13-F17 history and the window, F40-F43 conflicts |
 | `ObjectsFeatureTest` | F20-F34 every object type (F35 is skipped by the document's own rule) |
-| `ShellFeatureSuite` | F50 the wake-up dispatcher, F60 and up the screens |
+| `ShellFeatureSuite` (`screens/`) | F50 the wake-up dispatcher, F60 and up the screens |
 
 **How a screen is tested.** The screen scenarios drive the screen's state
 holder, `AppModel`, and assert what it holds: Compose is not rendered in a

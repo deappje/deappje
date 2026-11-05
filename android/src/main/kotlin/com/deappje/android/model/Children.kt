@@ -1,0 +1,71 @@
+package com.deappje.android.model
+
+import uniffi.deappje_core.FileRef
+import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.Uuid
+
+// What hangs under a post, a photo, a message or a venue: comments,
+// reactions and photos are children of whatever they are about
+// (docs/01-deappje/06-object-types.md).
+
+/** A comment under something. */
+data class CommentRow(
+    val id: Uuid,
+    val text: String,
+    val author: Uuid,
+    val authorName: String,
+    /** Whether the reader wrote it: edit and delete are offered on one's own only. */
+    val own: Boolean,
+    val authoredAtMs: Long,
+    val edited: Boolean,
+    val pending: Boolean,
+)
+
+/** One member's reaction on something; a member has at most one per target. */
+data class ReactionRow(val id: Uuid, val emoji: String, val author: Uuid, val authorName: String, val own: Boolean)
+
+/** A photo wherever it hangs: under a post, in an album, on a message. The thumbnail travels in the object. */
+class PhotoRow(
+    val id: Uuid,
+    val parentId: Uuid?,
+    val caption: String,
+    val width: Int,
+    val height: Int,
+    val thumbnail: ByteArray,
+    /** The full-size file, once it is uploaded. */
+    val full: FileRef?,
+    val author: Uuid,
+    val authorName: String,
+    val own: Boolean,
+    val authoredAtMs: Long,
+    val pending: Boolean,
+    val comments: List<CommentRow>,
+    val reactions: List<ReactionRow>,
+)
+
+/** The comments under [parent], oldest first. */
+internal fun Held.comments(parent: Uuid): List<CommentRow> = under(parent)
+    .mapNotNull { o ->
+        (o.body as? ObjectBody.Comment)?.let {
+            CommentRow(o.id, it.v1.text, o.author, name(o.author), own(o), o.authoredAtMs, o.editedAtMs > o.authoredAtMs, o.pending)
+        }
+    }
+    .sortedBy { it.authoredAtMs }
+
+/** The reactions on [parent], the reader's first. */
+internal fun Held.reactions(parent: Uuid): List<ReactionRow> = under(parent)
+    .mapNotNull { o -> (o.body as? ObjectBody.Reaction)?.let { o to ReactionRow(o.id, it.v1.emoji, o.author, name(o.author), own(o)) } }
+    .sortedWith(compareBy({ !it.second.own }, { it.first.authoredAtMs }))
+    .map { it.second }
+
+/** The photos under [parent], in the order they were added. */
+internal fun Held.photos(parent: Uuid): List<PhotoRow> = under(parent)
+    .filter { it.body is ObjectBody.Photo }
+    .sortedBy { it.authoredAtMs }
+    .map { o ->
+        val photo = (o.body as ObjectBody.Photo).v1
+        PhotoRow(
+            o.id, o.parentId, photo.caption, photo.width.toInt(), photo.height.toInt(), photo.thumbnail, photo.full,
+            o.author, name(o.author), own(o), o.authoredAtMs, o.pending, comments(o.id), reactions(o.id),
+        )
+    }

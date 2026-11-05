@@ -217,4 +217,4 @@ fun uuidV5(namespace: Uuid, name: ByteArray): Uuid {
 
 /** The app's model over a phone's core, started as the app starts it: the kept session restored, the lists read. */
 suspend fun app(phone: Phone): com.deappje.android.model.AppModel =
-    com.deappje.android.model.AppModel(phone.core, ORIGIN, "test", "software X25519").also { it.start() }
+    com.deappje.android.model.AppModel(phone.core, ORIGIN, "test", "software X25519", zone = java.time.ZoneOffset.UTC).also { it.start() }

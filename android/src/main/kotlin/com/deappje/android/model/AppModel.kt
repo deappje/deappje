@@ -93,6 +93,8 @@ class AppModel(
     internal val origin: String,
     environment: String,
     deviceKeyBackend: String,
+    /** The zone a moment is read in for the calendar. */
+    internal val zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
     internal val log: (String) -> Unit = {},
 ) : WakeUpTarget {
     internal val mutable = MutableStateFlow(UiState(environment = environment, deviceKeyBackend = deviceKeyBackend))

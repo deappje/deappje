@@ -41,7 +41,7 @@ class DeappjeApplication : Application() {
  * key never changes, and must not follow a backup onto another.
  */
 class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushTokenSource) {
-    val model = AppModel(core, Environment.BASE_URL, Environment.NAME, deviceKeyBackend) { Log.w(TAG, it) }
+    val model = AppModel(core, Environment.BASE_URL, Environment.NAME, deviceKeyBackend, log = { Log.w(TAG, it) })
 
     /** The push dispatcher: a wake-up is a call the model makes anyway (core/AGENTS.md, "Wake-ups"). */
     val wakeUps = WakeUps(model) { Log.w(TAG, it) }

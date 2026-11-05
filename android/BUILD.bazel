@@ -262,13 +262,9 @@ kt_jvm_test(
 kt_jvm_test(
     name = "ShellFeatureSuite",
     size = "small",
-    srcs = [
-        TESTS + "ScreensFeatureTest.kt",
-        TESTS + "ShellSuite.kt",
-        TESTS + "WakeUpsFeatureTest.kt",
-    ],
+    srcs = glob([TESTS + "screens/*.kt"]),
     data = ["//core:core_host"],
     target_compatible_with = APPS,
-    test_class = "com.deappje.android.ShellFeatureSuite",
+    test_class = "com.deappje.android.screens.ShellFeatureSuite",
     deps = TEST_DEPS,
 )
