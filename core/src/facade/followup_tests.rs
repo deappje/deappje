@@ -491,6 +491,136 @@ fn f36_a_viewers_upload_is_refused_before_anything_is_sent() {
     assert_eq!(api_code(block_on(c.core.download_file(g, photo, FileRef { slot: "full".into(), ..Default::default() }))), "permission_denied");
 }
 
+#[test]
+fn f36_a_files_name_and_media_type_travel_in_its_reference() {
+    let (server, a, b, g) = two_in_a_group();
+    let album = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    let photo = a.create(g, Some(album), ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() }));
+    let mut file = block_on(a.core.upload_file(g, photo, "full".into(), vec![7; 100])).unwrap();
+    assert_eq!((file.name.as_str(), file.media_type.as_str()), ("", ""), "the shell names it");
+    file.name = "IMG_0042.jpg".into();
+    file.media_type = "image/jpeg".into();
+    a.edit(g, photo, ObjectBody::Photo(Photo { width: 4, height: 3, full: Some(file.clone()), ..Default::default() }));
+    a.sync();
+    b.sync();
+    let ObjectBody::Photo(seen) = block_on(b.core.read_object(g, photo)).unwrap().body else { panic!("a photo") };
+    assert_eq!(seen.full, Some(file.clone()));
+    assert_eq!(block_on(b.core.download_file(g, photo, seen.full.unwrap())).unwrap(), vec![7; 100]);
+    // The type that gained the fields says so in its header: a core that
+    // does not know them does not rewrite the object.
+    let row = server.relay.log(g).into_iter().find(|e| e.id == photo).unwrap();
+    assert_eq!(crate::envelope::Envelope::peek(row.value.as_ref().unwrap()).unwrap().schema_version, 2);
+
+    // A reference written without them reads with both empty, and a name
+    // that is a path or a media type that is not text is refused.
+    let old = FileRef { name: String::new(), media_type: String::new(), ..file.clone() };
+    let mut fields = crate::schema::Message::to_fields(&old);
+    assert_eq!(fields.len(), 4, "empty fields are absent on the wire");
+    assert_eq!(<FileRef as crate::schema::Message>::from_fields(&fields).unwrap(), old);
+    fields.truncate(4);
+    for (name, media_type) in [("../etc/passwd", "image/jpeg"), ("a\\b.jpg", "image/jpeg"), ("ok.jpg", "image/jp\u{e9}g"), ("line\nbreak.jpg", "")] {
+        let bad = FileRef { name: name.into(), media_type: media_type.into(), ..file.clone() };
+        assert!(matches!(block_on(a.core.edit_object(g, photo, ObjectBody::Photo(Photo { width: 4, height: 3, full: Some(bad), ..Default::default() }))), Err(CoreError::Invalid { .. })), "{name} {media_type}");
+    }
+}
+
+// ---- F39: one section's objects ----
+
+fn ids_of(views: Vec<ObjectView>) -> Vec<Uuid> {
+    views.into_iter().map(|v| v.id).collect()
+}
+
+fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
+    ids.sort();
+    ids
+}
+
+#[test]
+fn f39_a_section_lists_its_objects_by_type_and_by_parent() {
+    let (_server, a, b, g) = two_in_a_group();
+    let (first, second) = (a.create(g, None, post("first")), a.create(g, None, post("second")));
+    let album = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    let picture = || ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() });
+    let (in_album, also_in_album, under_post) = (a.create(g, Some(album), picture()), a.create(g, Some(album), picture()), a.create(g, Some(first), picture()));
+    let comment = a.create(g, Some(first), ObjectBody::Comment(Comment { text: "nice".into() }));
+    a.sync();
+    b.sync();
+    let of = |d: &Device, types: &[&str], parent: Option<Uuid>| ids_of(block_on(d.core.list_objects_of(g, types.iter().map(|t| (*t).to_owned()).collect(), parent)).unwrap());
+
+    for device in [&a, &b] {
+        assert_eq!(of(device, &["Post"], None), sorted(vec![first, second]));
+        assert_eq!(of(device, &["Post", "Album"], None), sorted(vec![first, second, album]));
+        assert_eq!(of(device, &["Photo"], None), sorted(vec![in_album, also_in_album, under_post]));
+        assert_eq!(of(device, &["Photo"], Some(album)), sorted(vec![in_album, also_in_album]));
+        assert_eq!(of(device, &[], Some(first)), sorted(vec![under_post, comment]), "every type under a parent");
+        assert_eq!(of(device, &["Comment"], Some(album)), Vec::<Uuid>::new());
+        assert_eq!(of(device, &[], None), ids_of(block_on(device.core.list_objects(g))), "nothing named is the whole group");
+        assert_eq!(block_on(device.core.list_objects_of(g, vec!["Post".into()], None)).unwrap(), block_on(device.core.list_objects(g)).into_iter().filter(|v| matches!(v.body, ObjectBody::Post(_))).collect::<Vec<_>>(), "the same views");
+    }
+
+    // A write that waits in the outbox is listed, pending; a deleted
+    // object is not, nor what went with it.
+    let waiting = b.create(g, None, post("waiting"));
+    assert!(block_on(b.core.list_objects_of(g, vec!["Post".into()], None)).unwrap().iter().any(|v| v.id == waiting && v.pending));
+    block_on(b.core.delete_object(g, first)).unwrap();
+    assert_eq!(of(&b, &["Post"], None), sorted(vec![second, waiting]));
+    assert_eq!(of(&b, &[], Some(first)), Vec::<Uuid>::new());
+
+    // A name that is no type, and a group the device does not hold.
+    assert!(matches!(block_on(a.core.list_objects_of(g, vec!["post".into()], None)), Err(CoreError::Invalid { .. })));
+    assert!(block_on(a.core.list_objects_of(Uuid::from_u128(404), vec!["Post".into()], None)).unwrap().is_empty());
+}
+
+// ---- F54: the general pool ----
+
+#[test]
+fn f54_the_general_pool_is_made_once_with_the_title_every_shell_gives_it() {
+    let (_server, a, b, g) = two_in_a_group();
+    let pool = a.core.general_pool_id(g);
+    let title = |d: &Device| match block_on(d.core.read_object(g, pool)).map(|v| v.body) {
+        Some(ObjectBody::ExpensePool(p)) => Some(p.title),
+        _ => None,
+    };
+    assert_eq!(title(&a), None);
+
+    // Both phones need it before they have synced: each makes it, and
+    // there is one.
+    assert_eq!(block_on(a.core.ensure_general_pool(g)).unwrap(), pool);
+    assert_eq!(block_on(b.core.ensure_general_pool(g)).unwrap(), pool);
+    assert_eq!((title(&a).as_deref(), title(&b).as_deref()), (Some("General"), Some("General")));
+    assert_eq!(GENERAL_POOL_TITLE, "General");
+    for device in [&a, &b, &a, &b] {
+        let report = device.sync();
+        assert!(report.invalid.is_empty() && report.writes_refused.is_empty() && report.edits_dropped.is_empty(), "{report:?}");
+    }
+    for device in [&a, &b] {
+        assert_eq!(block_on(device.core.list_objects_of(g, vec!["ExpensePool".into()], None)).unwrap().len(), 1);
+        assert!(pending(device, g).is_empty());
+    }
+
+    // One that is there is left as it is, renamed or not, and nothing is
+    // written.
+    assert_eq!(block_on(a.core.ensure_general_pool(g)).unwrap(), pool);
+    assert!(pending(&a, g).is_empty());
+    a.edit(g, pool, ObjectBody::ExpensePool(ExpensePool { title: "Kitty".into(), archived: false }));
+    a.sync();
+    b.sync();
+    assert_eq!(block_on(b.core.ensure_general_pool(g)).unwrap(), pool);
+    assert_eq!(title(&b).as_deref(), Some("Kitty"));
+    assert!(pending(&b, g).is_empty());
+
+    // Making it is a write: a viewer gets the id of one that exists, and
+    // is refused where there is none.
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    b.sync();
+    assert_eq!(block_on(b.core.ensure_general_pool(g)).unwrap(), pool);
+    let (_server, a2, b2, g2) = two_in_a_group();
+    block_on(a2.core.set_member_role(g2, BOB, "viewer".into())).unwrap();
+    b2.sync();
+    assert!(matches!(block_on(b2.core.ensure_general_pool(g2)), Err(CoreError::Forbidden { .. })));
+    assert!(pending(&b2, g2).is_empty());
+}
+
 // ---- F37: a file the bucket lost ----
 
 #[test]

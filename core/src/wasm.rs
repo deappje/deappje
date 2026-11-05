@@ -300,6 +300,10 @@ export interface FileRef {
     sha256: number[];
     size: number;
     content_key: number[];
+    /** The file's name as its uploader had it; set it on what `uploadFile` answers. Empty or absent when none was given. */
+    name?: string;
+    /** The file's media type (`application/pdf`); set it on what `uploadFile` answers. Empty or absent when unknown. */
+    media_type?: string;
 }
 
 export type ObjectTypeName =
@@ -1203,6 +1207,15 @@ impl WasmCore {
         serialize(&self.inner.list_objects(id(&group_id, "groupId")?).await)
     }
 
+    /// The live objects of the types named (as `ObjectBody` has them;
+    /// none is every type) and, with `parentId`, under that parent: one
+    /// section's objects, without opening the rest of the group.
+    #[wasm_bindgen(js_name = listObjectsOf, unchecked_return_type = "ObjectView[]")]
+    pub async fn list_objects_of(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "ObjectTypeName[] | undefined")] object_types: JsValue, parent_id: Option<String>) -> Result<JsValue, JsValue> {
+        let object_types: Vec<String> = if object_types.is_undefined() || object_types.is_null() { Vec::new() } else { deserialize(object_types, "objectTypes")? };
+        serialize(&self.inner.list_objects_of(id(&group_id, "groupId")?, object_types, opt_id(parent_id, "parentId")?).await.map_err(js_error)?)
+    }
+
     /// One object, if held and readable.
     #[wasm_bindgen(js_name = readObject, unchecked_return_type = "ObjectView | undefined")]
     pub async fn read_object(&self, group_id: String, object_id: String) -> Result<JsValue, JsValue> {
@@ -1262,6 +1275,14 @@ impl WasmCore {
     #[wasm_bindgen(js_name = generalPoolId)]
     pub fn general_pool_id(&self, group_id: String) -> Result<String, JsValue> {
         Ok(self.inner.general_pool_id(id(&group_id, "groupId")?).to_string())
+    }
+
+    /// Makes sure the group's general expense pool exists, written with
+    /// the title "General" when this device holds none, and answers its
+    /// id: what a shell calls before it writes into the general pool.
+    #[wasm_bindgen(js_name = ensureGeneralPool, unchecked_return_type = "string")]
+    pub async fn ensure_general_pool(&self, group_id: String) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_str(&self.inner.ensure_general_pool(id(&group_id, "groupId")?).await.map_err(js_error)?.to_string()))
     }
 
     // ---- The derivations ----

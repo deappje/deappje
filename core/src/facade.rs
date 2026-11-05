@@ -35,6 +35,9 @@ use crate::transport::{Header, Request, Transport};
 use crate::trust::{PinMismatch, fingerprint};
 use crate::types::*;
 
+/// The title the general expense pool is written with on first use.
+pub const GENERAL_POOL_TITLE: &str = "General";
+
 /// The secret the device's id lives under.
 pub const SECRET_DEVICE_ID: &str = "device_id";
 /// The secret the session token lives under.
@@ -1451,6 +1454,31 @@ impl Core {
         self.inner.lock().await.views(group_id)
     }
 
+    /// The live objects of a group this device can read, of the types
+    /// named and under the parent named: what one section of a group's
+    /// screen shows, without opening the rest of the group (the rows are
+    /// picked by the type and parent the store keeps beside each, and only
+    /// those are opened). `object_types` are the types' names as
+    /// `ObjectBody` has them (`Post`, `TodoItem`); none named is every
+    /// type. `parent_id` keeps the children of that object (an album's
+    /// photos, a list's items); without one, objects under any parent and
+    /// under none. In id order, like `list_objects`. `Invalid` for a name
+    /// that is no type.
+    pub async fn list_objects_of(&self, group_id: Uuid, object_types: Vec<String>, parent_id: Option<Uuid>) -> Result<Vec<ObjectView>, CoreError> {
+        let mut types = Vec::with_capacity(object_types.len());
+        for name in &object_types {
+            types.push(*ObjectType::ALL.iter().find(|t| format!("{t:?}") == *name).ok_or_else(|| CoreError::Invalid { reason: format!("no object type is called {name:?}") })?);
+        }
+        let inner = self.inner.lock().await;
+        let Some(group) = inner.store.group(group_id) else { return Ok(Vec::new()) };
+        Ok(group
+            .rows
+            .iter()
+            .filter(|(_, row)| !row.deleted && (types.is_empty() || row.object_type.is_some_and(|t| types.contains(&t))) && (parent_id.is_none() || row.parent_id == parent_id))
+            .filter_map(|(id, _)| inner.view(group_id, *id))
+            .collect())
+    }
+
     /// One object, if held and readable.
     pub async fn read_object(&self, group_id: Uuid, id: Uuid) -> Option<ObjectView> {
         self.inner.lock().await.view(group_id, id)
@@ -1522,6 +1550,23 @@ impl Core {
     /// The general expense pool's id.
     pub fn general_pool_id(&self, group_id: Uuid) -> Uuid {
         ids::general_pool(group_id)
+    }
+
+    /// Makes sure the group's general expense pool exists and answers its
+    /// id: written here, once, with the title every shell gives it
+    /// (`GENERAL_POOL_TITLE`, `07-shells.md`, "What every shell writes the
+    /// same"), when this device holds none; a pool that is there is left
+    /// as it is, whatever it has been renamed to. What a shell calls
+    /// before it writes an expense into the general pool. Creating it is
+    /// a write: `Forbidden` for a viewer when there is none yet.
+    pub async fn ensure_general_pool(&self, group_id: Uuid) -> Result<Uuid, CoreError> {
+        let mut inner = self.inner.lock().await;
+        let id = ids::general_pool(group_id);
+        if inner.view(group_id, id).is_none() {
+            inner.may_write(group_id)?;
+            self.create_with_id(&mut inner, group_id, id, None, ObjectBody::ExpensePool(ExpensePool { title: GENERAL_POOL_TITLE.to_owned(), archived: false }))?;
+        }
+        Ok(id)
     }
 
     // ---- Notes ----
@@ -1613,7 +1658,7 @@ impl Core {
         inner.may_write(group_id)?;
         let content_key = inner.rng.bytes32();
         let stored = seal_blob(&content_key, group_id, object_id, &slot, &bytes);
-        let file = FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec() };
+        let file = FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec(), name: String::new(), media_type: String::new() };
         inner.put_blob(group_id, &blob_key(group_id, object_id, &file.slot), stored).await?;
         Ok(file)
     }
