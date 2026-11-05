@@ -33,7 +33,7 @@ export function open(b: Browser, path: string, raster: Raster = testRaster()) {
   window.history.replaceState(null, "", path);
   return render(
     <RasterContext.Provider value={raster}>
-      <Screen client={b.client}>{(sync) => <Screens client={b.client} identity={{ id: b.userId }} sync={sync} remember={false} onRemember={() => {}} />}</Screen>
+      <Screen client={b.client}>{(sync) => <Screens client={b.client} identity={{ id: b.userId }} sync={sync} remember={false} onRemember={() => {}} onSignOut={() => {}} />}</Screen>
     </RasterContext.Provider>,
   );
 }

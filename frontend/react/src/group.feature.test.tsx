@@ -1,0 +1,283 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { App } from "./App";
+import { SIGN_OUT_URL } from "./core";
+import { body, type Fields } from "./core/objects";
+import { addMember, failure, fields, newGroup, ofType, post, syncAll, World } from "./core/testing";
+import { THUMBNAIL_MAX_BYTES } from "./media/image";
+import { deviceQuality, uploadQuality } from "./media/quality";
+import { fixedImage, readEncoded, scanQr } from "./media/testing";
+import { go, indicator, leave, open } from "./screens/testing";
+
+// Feature suite, "Screens", what a group has beside its sections and the
+// device's own page (F85-F87 of docs/01-deappje/03-testing.md).
+
+let world: World;
+beforeAll(async () => {
+  world = await World.open(85);
+});
+afterAll(() => world?.free());
+afterEach(leave);
+
+/** The screen's own sync is done and nothing waits to be sent. */
+async function settled() {
+  await waitFor(() => expect(indicator().textContent).toBe(""));
+  await waitFor(() => expect(document.querySelector(".pending")).toBeNull());
+}
+
+describe("a group's members, invites and settings", () => {
+  it("F85 members: the members with roles; an admin changes a role, and removes a member, after which the keys are rotated; a member edits only their own profile; leaving removes the group from the list", async () => {
+    const { A, B, C } = world.users();
+    const [a, b, c] = [await world.browser(A), await world.browser(B), await world.browser(C)];
+    const g = await newGroup(a, "Members");
+    await addMember(a, b, g);
+    await addMember(a, c, g);
+    await a.core.createObject(g, undefined, body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    await b.core.createObject(g, undefined, body("MemberProfile", { display_name: "Bob", avatar: [] }));
+    await c.core.createObject(g, undefined, body("MemberProfile", { display_name: "Cleo", avatar: [] }));
+    await syncAll(a, b, c, a, b);
+
+    open(a, `/g/${g}/members`);
+    const members = () => within(screen.getByRole("list", { name: "Members" }));
+    await screen.findByRole("list", { name: "Members" });
+    const rows = () => members().getAllByRole("listitem").map((li) => [li.querySelector("strong")!.textContent, li.querySelector(".meta")!.textContent!.split(" · ")[0]]);
+    const row = (name: string) => within(members().getByText(name, { selector: "strong" }).closest("li") as HTMLElement);
+    expect(rows()).toEqual([["Anna", "admin"], ["Bob", "member"], ["Cleo", "member"]]);
+    expect(row("Anna").getByText(/\(you\)/)).toBeDefined();
+    expect(row("Bob").getByText(/ · joined /)).toBeDefined();
+    expect(within(screen.getByRole("navigation", { name: "Group" })).getByRole("link", { name: "Members" }).getAttribute("aria-current")).toBe("page");
+    // An admin has a role and a removal for everyone but themselves.
+    expect(row("Anna").queryByRole("combobox")).toBeNull();
+    expect(row("Anna").queryByRole("button")).toBeNull();
+
+    // An admin changes a role: Bob reads only, then writes again.
+    fireEvent.change(row("Bob").getByRole("combobox", { name: "Role of Bob" }), { target: { value: "viewer" } });
+    await waitFor(() => expect(rows()[1]).toEqual(["Bob", "viewer"]));
+    expect((await b.core.listGroups()).find((x) => x.id === g)?.role).toBe("viewer");
+    expect(await failure(post(b, g, "as a viewer"))).toMatchObject({ kind: "forbidden" });
+    await waitFor(() => expect(row("Bob").getByRole("combobox", { name: "Role of Bob" })).toHaveProperty("disabled", false));
+    fireEvent.change(row("Bob").getByRole("combobox", { name: "Role of Bob" }), { target: { value: "member" } });
+    await waitFor(() => expect(rows()[1]).toEqual(["Bob", "member"]));
+    expect((await b.core.listGroups()).find((x) => x.id === g)?.role).toBe("member");
+
+    // An admin removes a member, asked twice; the keys are rotated after it.
+    await waitFor(() => expect(row("Cleo").getByRole("button", { name: "Remove Cleo" })).toHaveProperty("disabled", false));
+    fireEvent.click(row("Cleo").getByRole("button", { name: "Remove Cleo" }));
+    expect((await a.core.listMembers(g)).map((m) => m.user_id)).toEqual([A, B, C]);
+    fireEvent.click(row("Cleo").getByRole("button", { name: "Keep" }));
+    fireEvent.click(row("Cleo").getByRole("button", { name: "Remove Cleo" }));
+    fireEvent.click(row("Cleo").getByRole("button", { name: "Remove Cleo for good" }));
+    await waitFor(() => expect(rows()).toEqual([["Anna", "admin"], ["Bob", "member"]]));
+    expect((await a.core.listMembers(g)).map((m) => m.user_id)).toEqual([A, B]);
+    await settled();
+    // What is written from now on is under the new key: Bob, who got it, reads it; Cleo does not.
+    const after = await post(a, g, "after Cleo left");
+    await syncAll(a, b);
+    expect((await b.core.readObject(g, after))?.body).toEqual({ type: "Post", fields: { text: "after Cleo left" } });
+    await c.core.sync().catch(() => {});
+    expect(await c.core.readObject(g, after)).toBeUndefined();
+    expect((await ofType(c, g, "Post")).map((o) => o.id)).not.toContain(after);
+
+    // One's own profile, and only one's own: the name the others see, a birthday, a picture.
+    expect(screen.getAllByRole("form")).toHaveLength(1);
+    const profile = within(screen.getByRole("form", { name: "Your profile" }));
+    expect(profile.getByLabelText("Name")).toHaveProperty("value", "Anna");
+    fireEvent.change(profile.getByLabelText("Name"), { target: { value: "Anna B" } });
+    fireEvent.change(profile.getByLabelText("Month of birth"), { target: { value: "5" } });
+    fireEvent.click(profile.getByRole("button", { name: "Save the profile" }));
+    expect(screen.getByRole("alert").textContent).toBe("A birthday is a month and a day; the year is optional.");
+    fireEvent.change(profile.getByLabelText("Day of birth"), { target: { value: "17" } });
+    fireEvent.change(profile.getByLabelText("Picture"), { target: { files: [fixedImage(800, 800)] } });
+    await screen.findByRole("img", { name: "Your picture" });
+    fireEvent.click(screen.getByRole("button", { name: "Save the profile" }));
+    await waitFor(() => expect(rows()[0]).toEqual(["Anna B", "admin"]));
+    await settled();
+    await b.core.sync();
+    const mine = fields<Fields["MemberProfile"]>(await b.core.readObject(g, a.core.memberProfileId(g, A)));
+    expect(mine).toMatchObject({ display_name: "Anna B", birthday: { month: 5, day: 17 } });
+    expect(mine.birthday!.year).toBeUndefined();
+    expect(mine.avatar.length).toBeGreaterThan(0);
+    expect(mine.avatar.length).toBeLessThanOrEqual(THUMBNAIL_MAX_BYTES);
+    expect(readEncoded(Uint8Array.from(mine.avatar))).toMatchObject({ width: 320, height: 320 });
+    expect(row("Anna B").getByRole("presentation", { hidden: true }).getAttribute("src")).toMatch(/^data:/);
+    expect((await ofType(b, g, "MemberProfile")).filter((p) => p.author === A)).toHaveLength(1);
+    expect(fields<Fields["MemberProfile"]>(await b.core.readObject(g, b.core.memberProfileId(g, B))).display_name).toBe("Bob");
+
+    // A member who is no admin sees the roles and changes none; their profile form is their own.
+    cleanup();
+    open(b, `/g/${g}/members`);
+    await screen.findByRole("list", { name: "Members" });
+    expect(rows()).toEqual([["Anna B", "admin"], ["Bob", "member"]]);
+    expect(row("Bob").getByText(/\(you\)/)).toBeDefined();
+    expect(members().queryByRole("combobox")).toBeNull();
+    expect(members().queryByRole("button")).toBeNull();
+    expect(within(screen.getByRole("form", { name: "Your profile" })).getByLabelText("Name")).toHaveProperty("value", "Bob");
+    expect(screen.getAllByRole("form")).toHaveLength(1);
+
+    // Leaving, asked twice, removes the group from the list.
+    fireEvent.click(screen.getByRole("button", { name: "Leave the group" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stay" }));
+    expect((await a.core.listMembers(g)).map((m) => m.user_id)).toEqual([A, B]);
+    fireEvent.click(screen.getByRole("button", { name: "Leave the group" }));
+    fireEvent.click(screen.getByRole("button", { name: "Leave for good" }));
+    await screen.findByText("No groups yet. Create one, or paste an invite link.");
+    expect(window.location.pathname).toBe("/");
+    expect(await b.core.listGroups()).toEqual([]);
+    expect((await a.core.listMembers(g)).map((m) => m.user_id)).toEqual([A]);
+    for (const x of [a, b, c]) x.dispose();
+  });
+
+  it("F86 invite: creating an invite shows the link and a QR that decodes to it", async () => {
+    const { A, B, C } = world.users();
+    const [a, b, c] = [await world.browser(A), await world.browser(B), await world.browser(C)];
+    const g = await newGroup(a, "Inviting");
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+
+    open(a, `/g/${g}`);
+    await screen.findByRole("heading", { name: "Inviting" });
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Group" })).getByRole("link", { name: "Invite" }));
+    expect(window.location.pathname).toBe(`/g/${g}/invite`);
+    expect(screen.getByRole("heading", { name: "Invite", level: 2 })).toBeDefined();
+    const form = within(screen.getByRole("form", { name: "A new invite" }));
+    expect(screen.queryByRole("img")).toBeNull();
+
+    // A viewer's invite that works once.
+    fireEvent.change(form.getByLabelText("They join as"), { target: { value: "viewer" } });
+    fireEvent.change(form.getByLabelText("The link stops working"), { target: { value: "7" } });
+    fireEvent.change(form.getByLabelText(/^How often it works/), { target: { value: "1" } });
+    fireEvent.click(form.getByRole("button", { name: "Create the invite" }));
+    const shown = await screen.findByText(new RegExp(`^${window.location.origin}/join/`), { selector: "code" });
+    const link = shown.textContent!;
+    expect(link).toMatch(new RegExp(`^${window.location.origin}/join/[^/#]+#[^#]+$`));
+
+    // The QR is the link: a camera reads exactly what is written beside it.
+    expect(scanQr(screen.getByRole("img", { name: "QR code of the invite link" }))).toBe(link);
+    await settled();
+
+    // And the link is an invite: Bob joins through it as a viewer, vouched for by its secret.
+    const joined = await b.core.join(link);
+    expect(joined.group_id).toBe(g);
+    expect((await b.core.listGroups()).find((x) => x.id === g)).toMatchObject({ role: "viewer", holds_keys: false });
+    expect((await a.core.pendingKeyRequests()).filter((r) => r.group_id === g).map((r) => r.invite_verified)).toEqual([true]);
+    // It worked once, as it said.
+    expect((await failure(c.core.join(link))).message).toMatch(/used up/);
+
+    // Handing it on: copied as it stands.
+    fireEvent.click(screen.getByRole("button", { name: "Copy the link" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copied."));
+    expect(copied).toEqual([link]);
+
+    // Another invite is another link, and the QR follows it.
+    fireEvent.change(form.getByLabelText("They join as"), { target: { value: "member" } });
+    fireEvent.change(form.getByLabelText("The link stops working"), { target: { value: "0" } });
+    fireEvent.change(form.getByLabelText(/^How often it works/), { target: { value: "" } });
+    await waitFor(() => expect(form.getByRole("button", { name: "Create the invite" })).toHaveProperty("disabled", false));
+    fireEvent.click(form.getByRole("button", { name: "Create the invite" }));
+    await waitFor(() => expect(screen.getByText(new RegExp(`^${window.location.origin}/join/`), { selector: "code" }).textContent).not.toBe(link));
+    const second = screen.getByText(new RegExp(`^${window.location.origin}/join/`), { selector: "code" }).textContent!;
+    expect(scanQr(screen.getByRole("img", { name: "QR code of the invite link" }))).toBe(second);
+    expect(screen.getByRole("status").textContent).toBe("");
+    await settled();
+    expect((await c.core.join(second)).group_id).toBe(g);
+    expect((await c.core.listGroups()).find((x) => x.id === g)?.role).toBe("member");
+    // Each invite's secret is an object of the group, sent, so every holder can vouch.
+    expect((await ofType(a, g, "InviteSecret")).map((o) => o.pending)).toEqual([false, false]);
+
+    // What is no number of times is refused in the form.
+    fireEvent.change(form.getByLabelText(/^How often it works/), { target: { value: "twice" } });
+    fireEvent.click(form.getByRole("button", { name: "Create the invite" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/whole number/);
+    expect(await ofType(a, g, "InviteSecret")).toHaveLength(2);
+    for (const x of [a, b, c]) x.dispose();
+  });
+
+  it("F87 settings: editing the group's name and retention shows after a sync on the other device; the device page shows the fingerprint and a QR; sign out returns to sign-in", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Old name");
+    await addMember(a, b, g);
+
+    open(a, `/g/${g}/settings`);
+    const form = () => within(screen.getByRole("form", { name: "The group" }));
+    await screen.findByRole("form", { name: "The group" });
+    expect(form().getByLabelText("Name")).toHaveProperty("value", "Old name");
+    // Twelve months unless the group says otherwise; a group that is no subgroup has no kind to choose.
+    expect(form().getByLabelText("Chat messages are kept")).toHaveProperty("value", "12");
+    expect(form().queryByLabelText("This subgroup is")).toBeNull();
+    fireEvent.change(form().getByLabelText("Name"), { target: { value: "" } });
+    fireEvent.click(form().getByRole("button", { name: "Save the group" }));
+    expect(screen.getByRole("alert").textContent).toBe("The group needs a name.");
+    fireEvent.change(form().getByLabelText("Name"), { target: { value: "New name" } });
+    fireEvent.change(form().getByLabelText("Description"), { target: { value: "Everyone from the old street" } });
+    fireEvent.change(form().getByLabelText("Chat messages are kept"), { target: { value: "3" } });
+    fireEvent.change(form().getByLabelText("Picture"), { target: { files: [fixedImage(640, 480)] } });
+    await screen.findByRole("img", { name: "The group's picture" });
+    fireEvent.click(form().getByRole("button", { name: "Save the group" }));
+    await screen.findByRole("heading", { name: "New name", level: 1 });
+    await settled();
+
+    // After a sync the other device has it, and shows it.
+    await b.core.sync();
+    const profile = fields<Fields["GroupProfile"]>(await b.core.readObject(g, b.core.groupProfileId(g)));
+    expect(profile).toMatchObject({ name: "New name", description: "Everyone from the old street", message_retention_months: 3, kind: "Group" });
+    expect(readEncoded(Uint8Array.from(profile.avatar))).toMatchObject({ width: 320, height: 240 });
+    expect(profile.avatar.length).toBeLessThanOrEqual(THUMBNAIL_MAX_BYTES);
+    cleanup();
+    open(b, `/g/${g}`);
+    await screen.findByRole("heading", { name: "New name", level: 1 });
+    go(`/g/${g}/settings`);
+    expect(form().getByLabelText("Name")).toHaveProperty("value", "New name");
+    expect(form().getByLabelText("Chat messages are kept")).toHaveProperty("value", "3");
+    expect(form().getByLabelText("Description")).toHaveProperty("value", "Everyone from the old street");
+    // An edit of another field from here keeps what the first device set.
+    fireEvent.change(form().getByLabelText("Chat messages are kept"), { target: { value: "0" } });
+    fireEvent.click(form().getByRole("button", { name: "Save the group" }));
+    await waitFor(async () => expect(fields<Fields["GroupProfile"]>(await b.core.readObject(g, b.core.groupProfileId(g))).message_retention_months).toBe(0));
+    await settled();
+    await a.core.sync();
+    expect(fields<Fields["GroupProfile"]>(await a.core.readObject(g, a.core.groupProfileId(g)))).toMatchObject({ name: "New name", message_retention_months: 0, avatar: profile.avatar });
+
+    // The upload quality for this group is this browser's own: nothing of it is written to the group.
+    const before = (await b.core.listObjects(g)).map((o) => [o.id, o.edited_at_ms]);
+    expect(uploadQuality(g)).toBe("medium");
+    fireEvent.change(screen.getByLabelText("Upload quality for this group"), { target: { value: "small" } });
+    expect(uploadQuality(g)).toBe("small");
+    expect(uploadQuality("another-group")).toBe("medium");
+    expect((await b.core.listObjects(g)).map((o) => [o.id, o.edited_at_ms])).toEqual(before);
+    cleanup();
+
+    // The device page, in the app itself: the fingerprint, and a QR that says the same.
+    const left: string[] = [];
+    const session = { client: a.client, identity: { id: A } };
+    const opened = async () => session;
+    window.history.replaceState(null, "", "/browser");
+    render(<App module={world.module} open={opened} leave={(url) => void left.push(url)} />);
+    await screen.findByRole("heading", { name: "This browser" });
+    const fingerprint = await a.core.fingerprint();
+    expect(fingerprint).toMatch(/^[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$/);
+    await waitFor(() => expect(document.querySelector(".fingerprint-large")!.textContent).toBe(fingerprint));
+    expect(scanQr(screen.getByRole("img", { name: "QR code of this browser's fingerprint" }))).toBe(fingerprint);
+    expect(screen.getByText(await a.core.deviceId())).toBeDefined();
+    // This browser's upload quality, for every group without one of its own.
+    expect(screen.getByLabelText("Upload quality")).toHaveProperty("value", "medium");
+    fireEvent.change(screen.getByLabelText("Upload quality"), { target: { value: "large" } });
+    expect(deviceQuality()).toBe("large");
+    expect(uploadQuality("another-group")).toBe("large");
+    expect(uploadQuality(g)).toBe("small");
+
+    // Sign out returns to sign-in: the core's session is over and the browser's is ended by Kratos.
+    expect(screen.getByRole("link", { name: "Groups" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("link", { name: "Sign in with Basable" });
+    expect(screen.queryByRole("link", { name: "Groups" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "This browser" })).toBeNull();
+    expect(left).toEqual([SIGN_OUT_URL]);
+    expect(window.location.pathname).toBe("/");
+    expect(await a.core.restoreSession()).toBeUndefined();
+    expect(await failure(post(a, g, "signed out"))).toMatchObject({ kind: "not_signed_in" });
+    b.dispose();
+  });
+});

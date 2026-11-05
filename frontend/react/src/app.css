@@ -111,6 +111,14 @@ textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; lin
 .tickets li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.35rem 0; border: none; }
 .tickets .row { flex-wrap: wrap; align-items: center; margin: 0.5rem 0 0; }
 .tickets .row input { flex: 0 1 auto; }
+.quality { display: flex; gap: 0.75rem; align-items: center; margin: 1rem 0; color: var(--muted); flex-wrap: wrap; }
+.fingerprint-large + .qr { margin: 0 auto 1.5rem; }
+/* Members, the invite, the settings. */
+.fields.plain { margin-top: 0; padding-top: 0; border-top: none; }
+.member { display: flex; gap: 0.75rem; align-items: center; }
+.avatar { display: inline-block; width: 2.5rem; height: 2.5rem; border-radius: 50%; object-fit: cover; background: rgba(255, 255, 255, 0.12); flex: none; }
+.qr { display: block; width: 14rem; max-width: 100%; height: auto; border-radius: 6px; margin: 1rem 0; }
+.group-head nav a[aria-current="page"] { color: var(--text); }
 /* A group: the sections beside the one that is open; under the title at a phone's width. */
 .panel:has(.group) { max-width: 64rem; }
 .group { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 0 2rem; }

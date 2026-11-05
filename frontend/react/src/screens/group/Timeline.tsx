@@ -19,7 +19,6 @@ export function Timeline(ctx: SectionProps) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [round, setRound] = useState(0);
-  const [invite, setInvite] = useState<string | undefined>();
   const busy = write.busy;
 
   const compose = async (e: FormEvent) => {
@@ -33,24 +32,8 @@ export function Timeline(ctx: SectionProps) {
     }
   };
 
-  const makeInvite = () =>
-    void write.run(async () => {
-      const link = await client.core.createInvite(groupId, "member", 0, 0);
-      setInvite(window.location.origin + link);
-    });
-
   return (
     <>
-      <p className="actions">
-        <button type="button" onClick={makeInvite} disabled={busy}>
-          Invite someone
-        </button>
-        {invite && (
-          <span className="invite">
-            <code>{invite}</code> (share it; the part after # never reaches the server)
-          </span>
-        )}
-      </p>
       <form className="compose" onSubmit={compose}>
         <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a post" aria-label="Write a post" rows={3} disabled={busy} />
         <span className="actions">

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Auth } from "./Auth";
-import { type Client, COOKIE_SESSION, type CoreModule, describeError, type Identity, isRemembered, openClient, setRemembered } from "./core";
+import { type Client, COOKIE_SESSION, type CoreModule, describeError, type Identity, isRemembered, openClient, setRemembered, SIGN_OUT_URL } from "./core";
 import { useLinkClick, useLocation, navigate } from "./router";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
@@ -24,7 +24,7 @@ const PENDING_JOIN = "deappje.pending-join";
  * marker and its transport sends the cookie (core/session.ts); a browser
  * that is signed in registers itself as a `web` device, a repeat refreshes.
  */
-async function open(module: CoreModule, remember: boolean): Promise<Session> {
+async function openBrowser(module: CoreModule, remember: boolean): Promise<Session> {
   const client = await openClient(module, { remember, origin: window.location.origin });
   await client.core.setSessionToken(COOKIE_SESSION);
   const identity = await client.core.restoreSession();
@@ -32,7 +32,12 @@ async function open(module: CoreModule, remember: boolean): Promise<Session> {
   return { client, identity };
 }
 
-export function App({ module }: { module: CoreModule }) {
+/**
+ * The app. `open` is how the core is opened and `leave` how the page goes
+ * to another one: this browser's own unless a test stands in for the
+ * server and for the navigation jsdom does not do.
+ */
+export function App({ module, open = openBrowser, leave = (url) => window.location.assign(url) }: { module: CoreModule; open?: (module: CoreModule, remember: boolean) => Promise<Session>; leave?: (url: string) => void }) {
   const [remember, setRemember] = useState(isRemembered);
   const [session, setSession] = useState<Session | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
@@ -64,7 +69,7 @@ export function App({ module }: { module: CoreModule }) {
       cancelled = true;
       opened?.dispose();
     };
-  }, [module, remember]);
+  }, [module, remember, open]);
 
   const signedIn = session?.identity !== undefined;
   const sync = useSync(session?.client, signedIn);
@@ -77,6 +82,23 @@ export function App({ module }: { module: CoreModule }) {
   const chooseRemember = (value: boolean) => {
     setRemembered(value);
     setRemember(value);
+  };
+
+  /**
+   * Signs out: the core ends its session, the sign-in screen shows at
+   * once, and Kratos, which holds the cookie the core cannot read, ends
+   * the browser's session and returns to the start.
+   */
+  const signOut = async () => {
+    if (!session) return;
+    try {
+      await session.client.core.logout();
+    } catch {
+      // Signed out here either way; Kratos ends what is left.
+    }
+    setSession({ client: session.client, identity: undefined });
+    navigate("/", true);
+    leave(SIGN_OUT_URL);
   };
 
   if (location.pathname.startsWith("/auth/")) {
@@ -111,7 +133,7 @@ export function App({ module }: { module: CoreModule }) {
 
   return (
     <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline}>
-      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} />
+      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} />
     </Shell>
   );
 }
@@ -123,13 +145,13 @@ const GROUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
  * and whatever of it follows, `/join/<code>#<secret>` an invite link
  * opened here; anything else is the list of groups.
  */
-export function Screens({ client, identity, sync, remember, onRemember }: { client: Client; identity: Identity; sync: SyncState; remember: boolean; onRemember: (remember: boolean) => void }) {
+export function Screens({ client, identity, sync, remember, onRemember, onSignOut }: { client: Client; identity: Identity; sync: SyncState; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void }) {
   const location = useLocation();
   const path = location.pathname.split("/").filter(Boolean);
   // Keyed by the group: another group is another screen, with nothing of the last one left on it.
   if (path[0] === "g" && GROUP_ID.test(path[1] ?? "")) return <Group key={path[1]} client={client} groupId={path[1]} userId={identity.id} sync={sync} path={path.slice(2)} />;
   if (location.pathname === "/approvals") return <Approvals client={client} sync={sync} />;
-  if (location.pathname === "/browser") return <ThisBrowser client={client} identity={identity} remember={remember} onRemember={onRemember} sync={sync} />;
+  if (location.pathname === "/browser") return <ThisBrowser client={client} identity={identity} remember={remember} onRemember={onRemember} onSignOut={onSignOut} sync={sync} />;
   if (path[0] === "join") return <Join client={client} link={location.pathname + location.hash} sync={sync} />;
   return <Groups client={client} sync={sync} />;
 }

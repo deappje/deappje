@@ -1,0 +1,200 @@
+import { type FormEvent, useState } from "react";
+import { body, type Fields } from "../../core/objects";
+import { thumbnail } from "../../media/image";
+import { useRaster } from "../../media/platform";
+import { inlineImage } from "../../media/show";
+import { navigate } from "../../router";
+import type { SectionProps } from "./data";
+
+const ROLES = ["admin", "member", "viewer"] as const;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/**
+ * A group's members with their roles. An admin changes a role and removes
+ * a member, after which the keys are rotated so what is written from then
+ * on is beyond the one removed. Everyone edits their own profile, and
+ * only their own, and can leave.
+ */
+export function Members(ctx: SectionProps) {
+  const { client, groupId, userId, data, write } = ctx;
+  const [confirming, setConfirming] = useState<string | undefined>();
+  const admin = data.group?.role === "admin";
+  const members = data.members;
+
+  const remove = (user: string) =>
+    void write.run(async () => {
+      setConfirming(undefined);
+      await client.core.removeMember(groupId, user);
+      // The next key generation, for the holders that remain.
+      await client.core.rotateKeys(groupId);
+    });
+
+  const leave = async () => {
+    setConfirming(undefined);
+    if (await write.run(() => client.core.leaveGroup(groupId))) navigate("/", true);
+  };
+
+  return (
+    <>
+      {members === undefined ? (
+        <p className="notice">The members are listed by the server, which could not be asked.</p>
+      ) : (
+        <ul className="list members" aria-label="Members">
+          {members.map((m) => {
+            const name = data.nameOf(m.user_id);
+            const avatar = inlineImage(data.memberProfile(m.user_id)?.body.fields.avatar ?? []);
+            const me = m.user_id === userId;
+            return (
+              <li key={m.user_id}>
+                <span className="member">
+                  {avatar ? <img src={avatar} alt="" className="avatar" /> : <span className="avatar" aria-hidden="true" />}
+                  <span>
+                    <strong>{name}</strong>
+                    {me && " (you)"}
+                    <br />
+                    <span className="meta">
+                      {m.role} · joined {new Date(m.joined_at_ms).toLocaleDateString()}
+                    </span>
+                  </span>
+                </span>
+                {admin && !me && (
+                  <span className="actions">
+                    <select value={m.role} onChange={(e) => void write.run(() => client.core.setMemberRole(groupId, m.user_id, e.target.value))} aria-label={`Role of ${name}`} disabled={write.busy}>
+                      {ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                    {confirming === m.user_id ? (
+                      <>
+                        <button type="button" onClick={() => remove(m.user_id)} disabled={write.busy}>
+                          Remove {name} for good
+                        </button>
+                        <button type="button" className="link" onClick={() => setConfirming(undefined)}>
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="link" onClick={() => setConfirming(m.user_id)} aria-label={`Remove ${name}`} disabled={write.busy}>
+                        Remove
+                      </button>
+                    )}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {/* Keyed by the profile as it stands: one that arrives from another device fills the form. */}
+      <ProfileForm key={data.memberProfile(userId)?.edited_at_ms ?? 0} {...ctx} />
+      <p className="actions">
+        {confirming === "leave" ? (
+          <>
+            <button type="button" onClick={() => void leave()} disabled={write.busy}>
+              Leave for good
+            </button>
+            <button type="button" className="link" onClick={() => setConfirming(undefined)}>
+              Stay
+            </button>
+          </>
+        ) : (
+          <button type="button" className="link" onClick={() => setConfirming("leave")} disabled={write.busy}>
+            Leave the group
+          </button>
+        )}
+      </p>
+    </>
+  );
+}
+
+/** One's own profile in this group: the name the others see, a picture, a birthday. */
+function ProfileForm({ client, groupId, userId, data, write }: SectionProps) {
+  const raster = useRaster();
+  const was = data.memberProfile(userId)?.body.fields;
+  const [name, setName] = useState(was?.display_name ?? "");
+  const [avatar, setAvatar] = useState<number[]>(was?.avatar ?? []);
+  const [month, setMonth] = useState(was?.birthday ? String(was.birthday.month) : "");
+  const [day, setDay] = useState(was?.birthday ? String(was.birthday.day) : "");
+  const [year, setYear] = useState(was?.birthday?.year ? String(was.birthday.year) : "");
+  const [problem, setProblem] = useState<string | undefined>();
+  const [round, setRound] = useState(0);
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      // A picture inside the value: the thumbnail's size and budget (06-object-types.md, type 2).
+      const picture = await raster.decode(file);
+      try {
+        setAvatar(Array.from(await thumbnail(picture)));
+        setProblem(undefined);
+      } finally {
+        picture.close();
+      }
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return setProblem("The profile needs a name.");
+    let birthday: Fields["MemberProfile"]["birthday"];
+    if (month || day || year) {
+      if (!month || !day) return setProblem("A birthday is a month and a day; the year is optional.");
+      birthday = { month: Number(month), day: Number(day), year: year ? Number(year) : undefined };
+    }
+    setProblem(undefined);
+    // One profile per member: made again, it is edited.
+    if (await write.run(() => client.core.createObject(groupId, undefined, body("MemberProfile", { display_name: name.trim(), avatar, birthday })))) setRound(round + 1);
+  };
+
+  const picture = inlineImage(avatar);
+  return (
+    <form className="fields" onSubmit={save} aria-label="Your profile">
+      <h3>Your profile in this group</h3>
+      <label>
+        Name
+        <input value={name} onChange={(e) => setName(e.target.value)} disabled={write.busy} />
+      </label>
+      <span className="actions">
+        {picture && <img src={picture} alt="Your picture" className="avatar" />}
+        <label className="pick">
+          Picture
+          <input key={round} type="file" accept="image/*" onChange={(e) => void pick(e.target.files?.[0])} disabled={write.busy} />
+        </label>
+        {avatar.length > 0 && (
+          <button type="button" className="link" onClick={() => setAvatar([])}>
+            No picture
+          </button>
+        )}
+      </span>
+      <fieldset disabled={write.busy}>
+        <legend>Birthday</legend>
+        <span className="actions">
+          <select value={month} onChange={(e) => setMonth(e.target.value)} aria-label="Month of birth">
+            <option value="">Month</option>
+            {MONTHS.map((m, i) => (
+              <option key={m} value={i + 1}>
+                {m}
+              </option>
+            ))}
+          </select>
+          <input value={day} onChange={(e) => setDay(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Day" aria-label="Day of birth" size={4} />
+          <input value={year} onChange={(e) => setYear(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Year (optional)" aria-label="Year of birth" size={12} />
+        </span>
+      </fieldset>
+      {problem && (
+        <p className="notice-error" role="alert">
+          {problem}
+        </p>
+      )}
+      <span className="actions">
+        <button type="submit" disabled={write.busy}>
+          Save the profile
+        </button>
+      </span>
+    </form>
+  );
+}

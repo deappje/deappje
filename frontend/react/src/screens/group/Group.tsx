@@ -5,12 +5,15 @@ import type { SyncState } from "../../sync";
 import { Calendar } from "./Calendar";
 import { Chat } from "./Chat";
 import { type SectionProps, useGroup } from "./data";
+import { Invite } from "./Invite";
 import { Lists } from "./Lists";
+import { Members } from "./Members";
 import { Money } from "./Money";
 import { Notes } from "./Notes";
 import { Photos } from "./Photos";
 import { Places } from "./Places";
 import { Polls } from "./Polls";
+import { Settings } from "./Settings";
 import { Timeline } from "./Timeline";
 
 interface Page {
@@ -35,6 +38,13 @@ export const SECTIONS: Page[] = [
   { path: "polls", title: "Polls", screen: Polls },
   { path: "money", title: "Money", screen: Money },
   { path: "places", title: "Places", screen: Places },
+];
+
+/** What a group has beside its sections: who is in it, how someone joins, how it is set up. */
+export const PAGES: Page[] = [
+  { path: "members", title: "Members", screen: Members },
+  { path: "invite", title: "Invite", screen: Invite },
+  { path: "settings", title: "Settings", screen: Settings },
 ];
 
 /**
@@ -80,7 +90,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
     );
   }
 
-  const page = SECTIONS.find((s) => s.path === (path[0] ?? ""));
+  const page = [...SECTIONS, ...PAGES].find((s) => s.path === (path[0] ?? ""));
   const Section = page?.screen;
   const href = (p: Page) => (p.path ? `${base}/${p.path}` : base);
 
@@ -88,6 +98,13 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
     <div className="group">
       <header className="group-head">
         <h1>{data.profile?.name ?? "Unnamed group"}</h1>
+        <nav aria-label="Group">
+          {PAGES.map((p) => (
+            <a key={p.path} href={href(p)} onClick={onLink} aria-current={p === page ? "page" : undefined}>
+              {p.title}
+            </a>
+          ))}
+        </nav>
       </header>
       <nav className="sections" aria-label="Sections">
         {SECTIONS.map((s) => (

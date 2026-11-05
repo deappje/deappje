@@ -1,0 +1,146 @@
+import { type FormEvent, useState } from "react";
+import { body, type GroupKind } from "../../core/objects";
+import { isQuality, QUALITIES, thumbnail } from "../../media/image";
+import { useRaster } from "../../media/platform";
+import { deviceQuality, groupQuality, setGroupQuality } from "../../media/quality";
+import { inlineImage } from "../../media/show";
+import type { SectionProps } from "./data";
+
+/** The months a chat message is kept; the profile's own default is twelve. */
+const RETENTION = [
+  { months: 0, label: "Never deleted" },
+  { months: 1, label: "A month" },
+  { months: 3, label: "3 months" },
+  { months: 6, label: "6 months" },
+  { months: 12, label: "A year" },
+  { months: 24, label: "2 years" },
+];
+
+/**
+ * A group's settings: what every member sees of it (its name, its
+ * description, its picture, how long chat messages are kept; for a
+ * subgroup, whether it is a side chat), which is the group's profile, and
+ * what is this browser's alone, the upload quality for this group.
+ */
+export function Settings(ctx: SectionProps) {
+  const { groupId, data } = ctx;
+  const [quality, setQuality] = useState(() => groupQuality(groupId) ?? "");
+
+  const chooseQuality = (value: string) => {
+    setGroupQuality(groupId, isQuality(value) ? value : undefined);
+    setQuality(value);
+  };
+
+  return (
+    <>
+      {/* Keyed by the profile as it stands: an edit from another device fills the form. */}
+      <ProfileForm key={data.objects.find((o) => o.body.type === "GroupProfile")?.edited_at_ms ?? 0} {...ctx} />
+      <div className="fields">
+        <h3>On this browser</h3>
+        <label>
+          Upload quality for this group
+          <select value={quality} onChange={(e) => chooseQuality(e.target.value)}>
+            <option value="">As this browser's: {QUALITIES[deviceQuality()].label}</option>
+            {Object.entries(QUALITIES).map(([key, q]) => (
+              <option key={key} value={key}>
+                {q.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="meta">A photo is resized before it is encrypted, so this sets what every member gets of the photos you add here.</p>
+      </div>
+    </>
+  );
+}
+
+function ProfileForm({ client, groupId, data, write }: SectionProps) {
+  const raster = useRaster();
+  const was = data.profile;
+  const [name, setName] = useState(was?.name ?? "");
+  const [description, setDescription] = useState(was?.description ?? "");
+  const [avatar, setAvatar] = useState<number[]>(was?.avatar ?? []);
+  const [kind, setKind] = useState<GroupKind>(was?.kind ?? "Group");
+  const [retention, setRetention] = useState(was?.message_retention_months ?? 12);
+  const [problem, setProblem] = useState<string | undefined>();
+  const [round, setRound] = useState(0);
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const picture = await raster.decode(file);
+      try {
+        setAvatar(Array.from(await thumbnail(picture)));
+        setProblem(undefined);
+      } finally {
+        picture.close();
+      }
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return setProblem("The group needs a name.");
+    setProblem(undefined);
+    // One profile per group: made again, it is edited, field by field against what others changed.
+    if (await write.run(() => client.core.createObject(groupId, undefined, body("GroupProfile", { name: name.trim(), description: description.trim(), avatar, kind, message_retention_months: retention })))) setRound(round + 1);
+  };
+
+  const picture = inlineImage(avatar);
+  return (
+    <form className="fields plain" onSubmit={save} aria-label="The group">
+      <label>
+        Name
+        <input value={name} onChange={(e) => setName(e.target.value)} disabled={write.busy} />
+      </label>
+      <label>
+        Description
+        <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} disabled={write.busy} />
+      </label>
+      <span className="actions">
+        {picture && <img src={picture} alt="The group's picture" className="avatar" />}
+        <label className="pick">
+          Picture
+          <input key={round} type="file" accept="image/*" onChange={(e) => void pick(e.target.files?.[0])} disabled={write.busy} />
+        </label>
+        {avatar.length > 0 && (
+          <button type="button" className="link" onClick={() => setAvatar([])}>
+            No picture
+          </button>
+        )}
+      </span>
+      {data.group?.parent_group_id && (
+        <label>
+          This subgroup is
+          <select value={kind} onChange={(e) => setKind(e.target.value as GroupKind)} disabled={write.busy}>
+            <option value="Group">A group of its own, with everything a group has</option>
+            <option value="Chat">A side chat of the group it belongs to</option>
+          </select>
+        </label>
+      )}
+      <label>
+        Chat messages are kept
+        <select value={retention} onChange={(e) => setRetention(Number(e.target.value))} disabled={write.busy}>
+          {!RETENTION.some((r) => r.months === retention) && <option value={retention}>{retention} months</option>}
+          {RETENTION.map((r) => (
+            <option key={r.months} value={r.months}>
+              {r.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {problem && (
+        <p className="notice-error" role="alert">
+          {problem}
+        </p>
+      )}
+      <span className="actions">
+        <button type="submit" disabled={write.busy}>
+          Save the group
+        </button>
+      </span>
+    </form>
+  );
+}
