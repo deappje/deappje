@@ -23,11 +23,12 @@ function webLink(url: string): string | undefined {
 }
 
 /**
- * A group's places: its venues by category, each with its comments and
- * reactions. A list, and nothing else: no shell embeds a map of a third
- * party, since whoever serves the tiles sees where a device looks
- * (docs/01-deappje/07-shells.md). A venue's position is kept as it was
- * written, for the map of the project's own tiles.
+ * A group's Map section, as far as it goes without a map: the group's
+ * recommendations, its venues by category, each with its comments and
+ * reactions. No shell embeds a map of a third party, since whoever serves
+ * the tiles sees where a device looks (docs/01-deappje/07-shells.md); the
+ * map comes on tiles the project serves itself (08-map.md). A venue's
+ * position is kept as it was written, for that map.
  */
 export function Places(ctx: SectionProps) {
   const { client, groupId, data, write, reads } = ctx;
@@ -37,12 +38,14 @@ export function Places(ctx: SectionProps) {
 
   return (
     <>
+      <p className="notice">The map itself comes later, on tiles of the project's own. Until then, the list.</p>
+      <h3>Recommendations</h3>
       {venues.length === 0 ? (
-        <p className="notice">No places yet.</p>
+        <p className="notice">No recommendations yet.</p>
       ) : (
         CATEGORIES.filter(({ category }) => venues.some((v) => v.body.fields.category === category)).map(({ category, title }) => (
           <section key={category} className="day" aria-labelledby={`places-${category}`}>
-            <h3 id={`places-${category}`}>{title}</h3>
+            <h4 id={`places-${category}`}>{title}</h4>
             <ul className="posts">
               {venues
                 .filter((v) => v.body.fields.category === category)

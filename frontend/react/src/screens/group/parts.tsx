@@ -29,12 +29,18 @@ export function Byline({ of, data, children }: { of: { author: string; authored_
 /**
  * A text with its byline. Its author may change it and delete it; nobody
  * else is offered either (the core refuses another member's edit of a
- * post, a comment or a message anyway).
+ * post, a comment or a message anyway). Where deleting it takes more than
+ * the text along, `takes` says what, and the delete asks first.
  */
-export function Text({ of, text, label, ctx, onSave, children }: { of: Typed<"Post" | "Comment" | "Message">; text: string; label: string; ctx: Context; onSave: (text: string) => Promise<unknown>; children?: ReactNode }) {
+export function Text({ of, text, label, ctx, onSave, takes, children }: { of: Typed<"Post" | "Comment" | "Message">; text: string; label: string; ctx: Context; onSave: (text: string) => Promise<unknown>; takes?: { warning: string; confirm: string }; children?: ReactNode }) {
   const { client, groupId, userId, data, write } = ctx;
   const [draft, setDraft] = useState<string | undefined>();
+  const [asking, setAsking] = useState(false);
   const mine = of.author === userId && !ctx.reads;
+  const remove = () => {
+    setAsking(false);
+    void write.run(() => client.core.deleteObject(groupId, of.id));
+  };
 
   if (draft !== undefined) {
     const save = async (e: FormEvent) => {
@@ -67,12 +73,23 @@ export function Text({ of, text, label, ctx, onSave, children }: { of: Typed<"Po
               Edit
             </button>
             {" · "}
-            <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, of.id))} disabled={write.busy}>
+            <button type="button" className="link" onClick={() => (takes ? setAsking(true) : remove())} disabled={write.busy}>
               Delete
             </button>
           </>
         )}
       </Byline>
+      {asking && takes && (
+        <p className="actions" role="alert">
+          {takes.warning}
+          <button type="button" onClick={remove} disabled={write.busy}>
+            {takes.confirm}
+          </button>
+          <button type="button" className="link" onClick={() => setAsking(false)}>
+            Keep
+          </button>
+        </p>
+      )}
     </>
   );
 }

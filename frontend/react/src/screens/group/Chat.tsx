@@ -18,7 +18,8 @@ function excerpt(text: string): string {
  * of the message it answers; photos; edit and delete on one's own. A reply
  * belongs to the thread of the message it answers: its parent is the
  * thread's first message, `reply_to` the message quoted
- * (06-object-types.md, type 70).
+ * (06-object-types.md, type 70). So deleting a thread's first message
+ * deletes its replies, and the screen says so first.
  */
 export function Chat(ctx: SectionProps) {
   const { client, groupId, data, write } = ctx;
@@ -60,7 +61,15 @@ export function Chat(ctx: SectionProps) {
           {messages.map((m) => (
             <li key={m.id} className={m.pending ? "pending" : ""}>
               {quoted(m)}
-              <Text of={m} text={m.body.fields.text} label="Edit the message" ctx={ctx} onSave={(changed) => client.core.editObject(groupId, m.id, body("Message", { ...m.body.fields, text: changed }))}>
+              <Text
+                of={m}
+                text={m.body.fields.text}
+                label="Edit the message"
+                ctx={ctx}
+                onSave={(changed) => client.core.editObject(groupId, m.id, body("Message", { ...m.body.fields, text: changed }))}
+                // The replies in a thread hang under its first message and go with it.
+                takes={data.children(m.id, "Message").length > 0 ? { warning: "The replies to this message are deleted with it.", confirm: "Delete it and its replies" } : undefined}
+              >
                 <Photos of={m.id} ctx={ctx} />
               </Text>
               {!ctx.reads && (

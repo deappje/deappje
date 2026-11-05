@@ -37,7 +37,8 @@ export const SECTIONS: Page[] = [
   { path: "calendar", title: "Calendar", screen: Calendar },
   { path: "polls", title: "Polls", screen: Polls },
   { path: "money", title: "Money", screen: Money },
-  { path: "places", title: "Places", screen: Places },
+  // The ninth section is the Map (round 26); until it has its tiles it is the list of recommendations.
+  { path: "places", title: "Map", screen: Places },
 ];
 
 /** What a group has beside its sections: who is in it, how someone joins, how it is set up. */

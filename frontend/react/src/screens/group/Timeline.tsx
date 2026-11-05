@@ -22,7 +22,7 @@ const FILTERS: { key: string; label: string; kinds: TimelineKind[] }[] = [
   { key: "calendar", label: "Calendar", kinds: ["event_created"] },
   { key: "polls", label: "Polls", kinds: ["poll_started", "voted"] },
   { key: "money", label: "Money", kinds: ["pool_created", "expense_added", "settled"] },
-  { key: "places", label: "Places", kinds: ["venue_added"] },
+  { key: "places", label: "Recommendations", kinds: ["venue_added"] },
   { key: "talk", label: "Comments and reactions", kinds: ["commented", "reacted"] },
 ];
 

@@ -192,7 +192,7 @@ describe("screens", () => {
     a.dispose();
   });
 
-  it("F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls, Money, Places in that order; each opens its list", async () => {
+  it("F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls, Money, Map in that order; each opens its list", async () => {
     const { A } = world.users();
     const a = await world.browser(A);
     const g = await newGroup(a, "Everything");
@@ -211,7 +211,7 @@ describe("screens", () => {
     open(a, `/g/${g}`);
     await screen.findByRole("heading", { name: "Everything" });
     const sections = within(screen.getByRole("navigation", { name: "Sections" }));
-    const titles = ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"];
+    const titles = ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Map"];
     expect(sections.getAllByRole("link").map((l) => l.textContent)).toEqual(titles);
     const paths = ["", "/chat", "/photos", "/lists", "/notes", "/calendar", "/polls", "/money", "/places"];
     expect(sections.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(paths.map((p) => `/g/${g}${p}`));

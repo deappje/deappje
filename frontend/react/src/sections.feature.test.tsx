@@ -122,6 +122,24 @@ describe("sections", () => {
     focus();
     await waitFor(() => expect(texts()).toEqual(["hello, all", "hi back", "fourth", "sure", "from Bob, last"]));
     expect(message("from Bob, last").getByText(/^Bob · /)).toBeDefined();
+
+    // A thread's first message takes its replies along: the screen says so first, and only then deletes.
+    fireEvent.click(message("fourth").getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(texts()).toEqual(["hello, all", "hi back", "sure", "from Bob, last"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await settled();
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/^The replies to this message are deleted with it\./);
+    expect(texts()).toEqual(["hello, all", "hi back", "sure", "from Bob, last"]);
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Keep" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((await ofType(a, g, "Message")).map((m) => m.id)).toContain(m1);
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Delete" }));
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Delete it and its replies" }));
+    await waitFor(() => expect(texts()).toEqual(["from Bob, last"]));
+    await settled();
+    await b.core.sync();
+    expect((await ofType(b, g, "Message")).map((m) => fields<Fields["Message"]>(m).text)).toEqual(["from Bob, last"]);
     done();
   });
 
@@ -944,7 +962,7 @@ describe("sections", () => {
     done();
   });
 
-  it("F84 places: venues by category; adding one shows it; a comment and a reaction under it", async () => {
+  it("F84 map, the list: the group's recommendations (venues) by category; adding one shows it; a comment and a reaction under it", async () => {
     const { a, b, g, done } = await pair("Places");
     const venue = (name: string, category: Fields["Venue"]["category"], more: Partial<Fields["Venue"]> = {}) => a.core.createObject(g, undefined, body("Venue", { name, category, address: "", url: "", notes: "", ...more }));
     const crown = await venue("The Crown", "Pub", { address: "1 High Street", geo: { lat: 52.37, lng: 4.9 }, url: "javascript:alert(1)" });
@@ -956,7 +974,10 @@ describe("sections", () => {
     open(a, `/g/${g}/places`);
     await screen.findByRole("article", { name: "The Crown" });
     /** The list as it reads: each category with the venues under it. */
-    const places = () => [...document.querySelectorAll("section.day")].map((c) => [c.querySelector("h3")!.textContent, ...[...c.querySelectorAll("article")].map((v) => v.getAttribute("aria-label"))]);
+    const places = () => [...document.querySelectorAll("section.day")].map((c) => [c.querySelector("h4")!.textContent, ...[...c.querySelectorAll("article")].map((v) => v.getAttribute("aria-label"))]);
+    // The section is the Map; what it has until its tiles is the list, headed Recommendations.
+    expect(screen.getByRole("heading", { name: "Map", level: 2 })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Recommendations", level: 3 })).toBeDefined();
     expect(places()).toEqual([
       ["Bars", "Alibi"],
       ["Pubs", "Anchor", "The Crown"],
