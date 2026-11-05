@@ -1,34 +1,64 @@
 import DeappjeCore
 import SwiftUI
 
-/// A group's events by date; a new one and an edit go through the form,
-/// which refuses an end before its start.
+/// A group's calendar for one month, as the core derives it: events, a
+/// yearly one on each of its years, members' birthdays. A new event and an
+/// edit go through the form, which refuses an end before its start. The
+/// switch at the top copies the group's calendar into the phone's own.
 struct CalendarView: View {
     @Bindable var calendar: CalendarModel
     @State private var creating = false
     @State private var editing: ObjectView?
+    @Environment(AppModel.self) private var app: AppModel?
+
+    private var monthTitle: String {
+        var style = Date.FormatStyle.dateTime.month(.wide).year()
+        style.timeZone = calendar.calendar.timeZone
+        return calendar.month.formatted(style)
+    }
 
     var body: some View {
         List {
+            Section {
+                HStack {
+                    Button("Previous month", systemImage: "chevron.left") {
+                        Task { await calendar.step(months: -1) }
+                    }
+                    .labelStyle(.iconOnly)
+                    Spacer()
+                    Text(monthTitle)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Next month", systemImage: "chevron.right") {
+                        Task { await calendar.step(months: 1) }
+                    }
+                    .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                if let app {
+                    MirrorSwitch(app: app, calendar: calendar)
+                }
+            }
             if calendar.days.isEmpty {
-                Text("No events yet")
+                Text("Nothing this month")
                     .foregroundStyle(.secondary)
             }
             ForEach(calendar.days) { day in
                 Section {
-                    ForEach(day.events, id: \.id) { event in
-                        EventRow(calendar: calendar, event: event)
+                    ForEach(day.entries, id: \.key) { entry in
+                        EntryRow(calendar: calendar, entry: entry)
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                if calendar.context.canWrite {
+                                if calendar.context.canWrite, let event = calendar.event(of: entry) {
                                     editing = event
                                 }
                             }
-                            .accessibilityAddTraits(calendar.context.canWrite ? .isButton : [])
+                            .accessibilityAddTraits(calendar.context.canWrite && entry.kind == .event ? .isButton : [])
                             .swipeActions {
-                                if calendar.context.canWrite {
+                                if calendar.context.canWrite, entry.kind == .event {
                                     Button("Delete", systemImage: "trash", role: .destructive) {
-                                        Task { try? await calendar.delete(event.id) }
+                                        Task { try? await calendar.delete(entry.objectId) }
                                     }
                                 }
                             }
@@ -55,57 +85,105 @@ struct CalendarView: View {
     }
 
     private func title(of day: CalendarModel.Day) -> String {
-        let parts = DateComponents(year: day.year, month: day.month, day: day.day)
-        guard let date = calendar.calendar.date(from: parts) else { return day.id }
-        return date.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+        guard let date = Days.localDate(named: day.name, in: calendar.calendar) else { return day.name }
+        var style = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
+        style.timeZone = calendar.calendar.timeZone
+        return date.formatted(style)
     }
 }
 
-/// One event in the list: when, what, where.
-private struct EventRow: View {
+/// "Mirror into this phone's calendar": the switch, and why it did not go
+/// when it did not.
+private struct MirrorSwitch: View {
+    let app: AppModel
     let calendar: CalendarModel
-    let event: ObjectView
+    @State private var busy = false
 
     var body: some View {
-        if let body = event.body.event {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(body.title)
-                HStack(spacing: 8) {
-                    Text(when(body))
-                    if body.yearly {
-                        Text("Every year")
+        let groupId = calendar.groupId
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Mirror into this phone's calendar", isOn: Binding(
+                get: { app.calendarMirror.isOn(groupId) },
+                set: { on in
+                    busy = true
+                    Task {
+                        if on {
+                            await app.calendarMirror.turnOn(groupId, title: app.groupNames[groupId] ?? "deappje")
+                        } else {
+                            await app.calendarMirror.turnOff(groupId)
+                        }
+                        busy = false
                     }
-                    if event.pending {
-                        Image(systemName: "clock")
-                            .accessibilityLabel("Not sent yet")
-                    }
+                }
+            ))
+            .disabled(busy)
+            if let problem = app.calendarMirror.lastError {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else {
+                Text("The group's events and birthdays, in a calendar of their own on this phone. Other apps on this phone that may read your calendar can then read them.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// One entry in the list: what, when, and what the core says of it (a
+/// birthday and the age it brings, a yearly event's years).
+private struct EntryRow: View {
+    let calendar: CalendarModel
+    let entry: CalendarEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                if entry.kind == .birthday {
+                    Image(systemName: "gift")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                Text(entry.title)
+            }
+            HStack(spacing: 8) {
+                Text(when)
+                if let note = calendar.note(for: entry) {
+                    Text(note)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if !entry.location.isEmpty {
+                HStack(spacing: 3) {
+                    Image(systemName: "mappin")
+                        .accessibilityHidden(true)
+                    Text(entry.location)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                if !body.location.isEmpty {
-                    HStack(spacing: 3) {
-                        Image(systemName: "mappin")
-                            .accessibilityHidden(true)
-                        Text(body.location)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
             }
-            .accessibilityElement(children: .combine)
         }
+        .accessibilityElement(children: .combine)
     }
 
-    private func when(_ event: Event) -> String {
-        let draft = calendar.draft(of: event)
-        if event.allDay {
-            if calendar.calendar.isDate(draft.starts, inSameDayAs: draft.ends) { return "All day" }
-            return "All day, until \(draft.ends.formatted(.dateTime.day().month()))"
+    private var when: String {
+        let zone = calendar.calendar.timeZone
+        if entry.allDay {
+            guard entry.lastDay != entry.firstDay, let last = Days.localDate(named: entry.lastDay, in: calendar.calendar) else { return "All day" }
+            var style = Date.FormatStyle.dateTime.day().month()
+            style.timeZone = zone
+            return "All day, until \(last.formatted(style))"
         }
-        if calendar.calendar.isDate(draft.starts, inSameDayAs: draft.ends) {
-            return "\(draft.starts.formatted(date: .omitted, time: .shortened)) to \(draft.ends.formatted(date: .omitted, time: .shortened))"
+        let (starts, ends) = (Date(timeIntervalSince1970: Double(entry.startsMs) / 1000), Date(timeIntervalSince1970: Double(entry.endsMs) / 1000))
+        var time = Date.FormatStyle.dateTime.hour().minute()
+        time.timeZone = zone
+        if calendar.calendar.isDate(starts, inSameDayAs: ends) {
+            return "\(starts.formatted(time)) to \(ends.formatted(time))"
         }
-        return "\(draft.starts.formatted(date: .omitted, time: .shortened)), until \(draft.ends.formatted(date: .abbreviated, time: .shortened))"
+        var long = Date.FormatStyle.dateTime.day().month().hour().minute()
+        long.timeZone = zone
+        return "\(starts.formatted(time)), until \(ends.formatted(long))"
     }
 }
 

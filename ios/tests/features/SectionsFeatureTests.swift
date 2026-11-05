@@ -495,8 +495,11 @@ final class SectionsFeatureTests: XCTestCase {
             try XCTUnwrap(amsterdam.date(from: DateComponents(year: 2027, month: 3, day: day, hour: hour, minute: minute)))
         }
         func titles(_ calendar: CalendarModel) -> [[String]] {
-            calendar.days.map { $0.events.compactMap { $0.body.event?.title } }
+            calendar.days.map { $0.entries.map(\.title) }
         }
+        // The month shown is March 2027.
+        await calendarA.show(month: try at(1, 12))
+        await calendarB.show(month: try at(1, 12))
 
         // Events by date: the days in order, a day's events by their start,
         // whatever order they were made in.
@@ -505,7 +508,7 @@ final class SectionsFeatureTests: XCTestCase {
         _ = try await calendarA.create(EventDraft(title: "Market", starts: try at(6, 9), ends: try at(6, 10)))
         let trip = try await calendarA.create(EventDraft(title: "Trip", starts: try at(12, 0), ends: try at(14, 0), allDay: true))
         _ = try await calendarA.create(EventDraft(title: "Late show", starts: try at(20, 23, 30), ends: try at(21, 1)))
-        XCTAssertEqual(calendarA.days.map { [$0.year, $0.month, $0.day] }, [[2027, 3, 6], [2027, 3, 12], [2027, 3, 20]])
+        XCTAssertEqual(calendarA.days.map(\.name), ["2027-03-06", "2027-03-12", "2027-03-20"])
         XCTAssertEqual(titles(calendarA), [["Market"], ["Trip", "Brunch", "Dinner"], ["Late show"]])
         await calendarB.settle()
         XCTAssertEqual(titles(calendarB), titles(calendarA))
@@ -566,12 +569,17 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(titles(calendarB), titles(calendarA))
         XCTAssertEqual(calendarB.snapshot[dinner]?.body.event?.location, "The Pub")
 
-        // A yearly event stands on the day it was made for; its other
-        // years, like the members' birthdays, are the core's to derive.
+        // A yearly event is on its day in the month shown, and on the same
+        // day a year on: its years are the core's to derive (F71).
         _ = try await calendarB.create(EventDraft(title: "Mum", starts: try at(6, 0), ends: try at(6, 0), allDay: true, yearly: true))
         await calendarA.settle()
         XCTAssertEqual(titles(calendarA)[0], ["Mum", "Market"])
-        XCTAssertEqual(calendarA.days[0].events[0].body.event?.yearly, true)
+        XCTAssertEqual(calendarA.days[0].entries[0].yearly, true)
+        XCTAssertEqual(calendarA.note(for: calendarA.days[0].entries[0]), "Every year")
+        await calendarA.step(months: 12)
+        XCTAssertEqual(calendarA.days.map(\.name), ["2028-03-06"])
+        XCTAssertEqual(calendarA.note(for: calendarA.days[0].entries[0]), "Every year, for 1 year now")
+        await calendarA.step(months: -12)
 
         // A deleted event leaves its day.
         try await calendarB.delete(trip)

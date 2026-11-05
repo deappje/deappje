@@ -47,6 +47,9 @@ public final class AppModel: WakeUpTarget {
     public let preferences: Preferences
     /// Where this device keeps the tickets its person holds.
     public let pinned: Storage
+    /// The groups' calendars copied into the phone's own, where its
+    /// person turned that on.
+    public let calendarMirror: CalendarMirror
     public private(set) var state: State = .starting
     /// The groups, as the last `listGroups` had them.
     public private(set) var groups: [GroupView] = []
@@ -88,11 +91,13 @@ public final class AppModel: WakeUpTarget {
     private var syncLoop: Task<Void, Never>?
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
-    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil) {
+    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil, deviceCalendar: DeviceCalendar? = nil) {
+        let preferences = preferences ?? Preferences()
         self.core = core
         self.browser = browser
-        self.preferences = preferences ?? Preferences()
+        self.preferences = preferences
         self.pinned = pinned ?? MemoryFiles()
+        calendarMirror = CalendarMirror(core: core, device: deviceCalendar ?? MemoryDeviceCalendar(), preferences: preferences)
     }
 
     // MARK: Session
@@ -227,6 +232,9 @@ public final class AppModel: WakeUpTarget {
                 let money = MoneyModel(context: context(for: groupId))
                 await money.load()
                 await money.pinOwnTickets()
+                // And the phone's own calendar follows the group's, where
+                // its person turned the mirror on.
+                await calendarMirror.refresh(groupId, title: groupNames[groupId] ?? "deappje")
             }
         } catch {
             if ErrorText.isOutage(error) {

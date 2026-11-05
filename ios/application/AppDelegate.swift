@@ -12,7 +12,7 @@ public final class AppDelegate: NSObject, UIApplicationDelegate {
     /// The app's model: over the production seams, unless a test gave one.
     public private(set) lazy var model: AppModel = AppModel(
         core: AppCore.open(), browser: WebAuthenticationBrowser(), preferences: Preferences(store: DefaultsPreferenceStore()),
-        pinned: try? FileStorage.applicationSupport(name: "tickets")
+        pinned: try? FileStorage.applicationSupport(name: "tickets"), deviceCalendar: EventKitCalendar(preferences: DefaultsPreferenceStore())
     )
     /// The launch's restore of the kept session; a push that arrives
     /// before it is through waits for it.

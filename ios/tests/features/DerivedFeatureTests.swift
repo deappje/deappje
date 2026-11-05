@@ -145,4 +145,187 @@ final class DerivedFeatureTests: XCTestCase {
         await timelineA.settle()
         XCTAssertEqual(timelineA.entries.map(\.kind), [.post, .post])
     }
+
+    private var amsterdam: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Amsterdam") ?? .gmt
+        return calendar
+    }
+
+    private func moment(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) throws -> Date {
+        try XCTUnwrap(amsterdam.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute)))
+    }
+
+    func testF71Calendar() async throws {
+        let (a, b, g) = try await pair("Calendar")
+        let calendarA = CalendarModel(context: context(a, g, role: "admin"))
+        let calendarB = CalendarModel(context: context(b, g))
+        calendarA.calendar = amsterdam
+        calendarB.calendar = amsterdam
+        let membersA = MembersModel(context: context(a, g, role: "admin"))
+        let membersB = MembersModel(context: context(b, g))
+
+        // A timed event, an all-day event over four days, a yearly all-day
+        // event from 1950, and two birthdays: one with a year, one on 29
+        // February without.
+        let dinner = try await calendarA.create(EventDraft(title: "Dinner", starts: try moment(2026, 11, 10, 19), ends: try moment(2026, 11, 10, 21), location: "The Pub"))
+        let trip = try await calendarA.create(EventDraft(title: "Trip", starts: try moment(2026, 11, 12), ends: try moment(2026, 11, 15), allDay: true))
+        let founding = try await calendarA.create(EventDraft(title: "Founding day", starts: try moment(1950, 11, 20), ends: try moment(1950, 11, 20), allDay: true, yearly: true))
+        try await membersA.saveProfile(displayName: "Anna", birthday: Birthday(month: 11, day: 5, year: 1990), avatar: nil)
+        try await membersB.saveProfile(displayName: "Bob", birthday: Birthday(month: 2, day: 29, year: nil), avatar: nil)
+        await calendarA.settle()
+        await calendarA.show(month: try moment(2026, 11, 1))
+        await calendarB.show(month: try moment(2026, 11, 1))
+
+        // November is what the core answers for it, the same on both.
+        let range = calendarA.shownRange
+        XCTAssertEqual([range.firstDay, range.lastDay], ["2026-11-01", "2026-11-30"])
+        XCTAssertEqual(range.fromMs, Int64(try moment(2026, 11, 1).timeIntervalSince1970 * 1000))
+        XCTAssertEqual(range.toMs, Int64(try moment(2026, 12, 1).timeIntervalSince1970 * 1000))
+        let fromCore = try await a.core.calendar(groupId: g, firstDay: range.firstDay, lastDay: range.lastDay, fromMs: range.fromMs, toMs: range.toMs)
+        XCTAssertEqual(calendarA.entries, fromCore)
+        XCTAssertEqual(calendarB.entries, calendarA.entries)
+        XCTAssertEqual(calendarA.entries.map(\.title), ["Anna", "Dinner", "Trip", "Founding day"])
+
+        // The birthday, with the age it brings; the event with its
+        // instants; the all-day one with its days; the yearly occurrence
+        // with its years. Every number is the core's.
+        let (birthday, timed, days, yearly) = (calendarA.entries[0], calendarA.entries[1], calendarA.entries[2], calendarA.entries[3])
+        let profileOfA = a.core.memberProfileId(groupId: g, userId: a.userId)
+        XCTAssertEqual(birthday.kind, .birthday)
+        XCTAssertEqual(birthday.key, "\(profileOfA)@2026")
+        XCTAssertEqual(birthday.userId, a.userId)
+        XCTAssertEqual(birthday.years, 36)
+        XCTAssertEqual(calendarA.note(for: birthday), "Birthday, turns \(birthday.years ?? 0)")
+        XCTAssertNil(calendarA.event(of: birthday), "a birthday is its member's profile, not an event to edit")
+        XCTAssertEqual(timed.key, dinner)
+        XCTAssertEqual(timed.startsMs, Int64(try moment(2026, 11, 10, 19).timeIntervalSince1970 * 1000))
+        XCTAssertEqual(calendarA.event(of: timed)?.id, dinner)
+        XCTAssertNil(calendarA.note(for: timed))
+        XCTAssertEqual([days.firstDay, days.lastDay], ["2026-11-12", "2026-11-15"])
+        XCTAssertEqual(days.key, trip)
+        XCTAssertEqual(yearly.key, "\(founding)@2026")
+        XCTAssertEqual(yearly.years, 76)
+        XCTAssertEqual(calendarA.note(for: yearly), "Every year, for 76 years now")
+        // Under their days: an all-day entry under its first, a timed one
+        // under the person's day it starts on.
+        XCTAssertEqual(calendarA.days.map(\.name), ["2026-11-05", "2026-11-10", "2026-11-12", "2026-11-20"])
+        XCTAssertEqual(calendarA.days.map { $0.entries.map(\.title) }, [["Anna"], ["Dinner"], ["Trip"], ["Founding day"]])
+
+        // The 29 February falls on the 28th in 2027 and on the 29th in 2028.
+        await calendarA.show(month: try moment(2027, 2, 10))
+        XCTAssertEqual(calendarA.days.map(\.name), ["2027-02-28"])
+        XCTAssertEqual(calendarA.entries.map(\.title), ["Bob"])
+        XCTAssertEqual(calendarA.note(for: calendarA.entries[0]), "Birthday", "no year, no age")
+        await calendarA.show(month: try moment(2028, 2, 10))
+        XCTAssertEqual(calendarA.days.map(\.name), ["2028-02-29"])
+        // An all-day entry that began before the month is under its first day.
+        try await calendarA.update(trip, EventDraft(title: "Trip", starts: try moment(2026, 10, 30), ends: try moment(2026, 11, 2), allDay: true))
+        await calendarA.show(month: try moment(2026, 11, 1))
+        XCTAssertEqual(calendarA.days.first?.name, "2026-11-01")
+        XCTAssertEqual(calendarA.days.first?.entries.map(\.title), ["Trip"])
+
+        // An edit moves the entry on the other phone, a delete takes it away.
+        var later = calendarA.draft(of: try XCTUnwrap(calendarA.snapshot[dinner]?.body.event))
+        later.starts = try moment(2026, 11, 24, 19)
+        later.ends = try moment(2026, 11, 24, 21)
+        try await calendarA.update(dinner, later)
+        await calendarB.settle()
+        XCTAssertEqual(calendarB.days.last?.name, "2026-11-24")
+        XCTAssertEqual(calendarB.days.last?.entries.map(\.title), ["Dinner"])
+        try await calendarA.delete(dinner)
+        await calendarB.settle()
+        XCTAssertFalse(calendarB.entries.contains { $0.key == dinner })
+    }
+
+    func testF89CalendarMirror() async throws {
+        let (a, _, g) = try await pair("Mirror")
+        let phoneCalendar = MemoryDeviceCalendar()
+        let preferences = Preferences()
+        let mirror = CalendarMirror(core: a.core, device: phoneCalendar, preferences: preferences)
+        let calendarA = CalendarModel(context: context(a, g, role: "admin"))
+        calendarA.calendar = amsterdam
+        let now = try moment(2026, 11, 10, 12)
+        let dinner = try await calendarA.create(EventDraft(title: "Dinner", starts: try moment(2026, 11, 20, 19), ends: try moment(2026, 11, 20, 21), location: "The Pub"))
+        let trip = try await calendarA.create(EventDraft(title: "Trip", starts: try moment(2026, 12, 12), ends: try moment(2026, 12, 15), allDay: true))
+        try await MembersModel(context: context(a, g, role: "admin")).saveProfile(displayName: "Anna", birthday: Birthday(month: 11, day: 5, year: 1990), avatar: nil)
+        let profileOfA = a.core.memberProfileId(groupId: g, userId: a.userId)
+
+        // Off, nothing is asked and nothing is written.
+        XCTAssertFalse(mirror.isOn(g))
+        await mirror.refresh(g, title: "Mirror", now: now, calendar: amsterdam)
+        XCTAssertEqual(phoneCalendar.asked, 0)
+        XCTAssertTrue(phoneCalendar.calendars.isEmpty)
+
+        // The person says no: it stays off, nothing is written, and the
+        // screen says why.
+        phoneCalendar.grants = false
+        var on = await mirror.turnOn(g, title: "Mirror", now: now, calendar: amsterdam)
+        XCTAssertFalse(on)
+        XCTAssertFalse(mirror.isOn(g))
+        XCTAssertTrue(phoneCalendar.calendars.isEmpty)
+        XCTAssertNotNil(mirror.lastError)
+
+        // The person says yes: one calendar for the group, holding what the
+        // core derives for last month up to a year ahead, each copy keyed
+        // by the entry's key.
+        phoneCalendar.grants = true
+        on = await mirror.turnOn(g, title: "Mirror", now: now, calendar: amsterdam)
+        XCTAssertTrue(on)
+        XCTAssertTrue(mirror.isOn(g))
+        XCTAssertNil(mirror.lastError)
+        XCTAssertEqual(Array(phoneCalendar.calendars.keys), [g])
+        XCTAssertEqual(phoneCalendar.calendars[g]?.title, "Mirror")
+        let range = calendarA.range(from: try moment(2026, 10, 1), through: try moment(2027, 11, 30))
+        let derived = try await a.core.calendar(groupId: g, firstDay: range.firstDay, lastDay: range.lastDay, fromMs: range.fromMs, toMs: range.toMs)
+        var copies = await phoneCalendar.events(of: g)
+        XCTAssertEqual(Set(copies.map(\.key)), Set(derived.map(\.key)))
+        XCTAssertEqual(Set(copies.map(\.key)), [dinner, trip, "\(profileOfA)@2026", "\(profileOfA)@2027"])
+        // A timed copy has the entry's instants; an all-day one the
+        // person's first and last day; a birthday says it is one.
+        let timed = try XCTUnwrap(copies.first { $0.key == dinner })
+        XCTAssertEqual(timed, MirroredEvent(key: dinner, title: "Dinner", allDay: false, start: try moment(2026, 11, 20, 19), end: try moment(2026, 11, 20, 21), location: "The Pub"))
+        let days = try XCTUnwrap(copies.first { $0.key == trip })
+        XCTAssertEqual(days, MirroredEvent(key: trip, title: "Trip", allDay: true, start: try moment(2026, 12, 12), end: try moment(2026, 12, 15), location: ""))
+        XCTAssertEqual(copies.first { $0.key == "\(profileOfA)@2026" }?.title, "Birthday: Anna")
+
+        // An edit replaces the copy under the same key; nothing is doubled.
+        var moved = calendarA.draft(of: try XCTUnwrap(calendarA.snapshot[dinner]?.body.event))
+        moved.title = "Dinner, moved"
+        moved.starts = try moment(2026, 11, 21, 19)
+        moved.ends = try moment(2026, 11, 21, 22)
+        try await calendarA.update(dinner, moved)
+        await mirror.refresh(g, title: "Mirror", now: now, calendar: amsterdam)
+        copies = await phoneCalendar.events(of: g)
+        XCTAssertEqual(copies.count, 4)
+        XCTAssertEqual(copies.first { $0.key == dinner }?.title, "Dinner, moved")
+        XCTAssertEqual(copies.first { $0.key == dinner }?.start, try moment(2026, 11, 21, 19))
+
+        // What left the derived calendar leaves the phone's: a deleted
+        // event, and what time moved out of the window.
+        try await calendarA.delete(trip)
+        await mirror.refresh(g, title: "Mirror", now: now, calendar: amsterdam)
+        copies = await phoneCalendar.events(of: g)
+        XCTAssertEqual(Set(copies.map(\.key)), [dinner, "\(profileOfA)@2026", "\(profileOfA)@2027"])
+        await mirror.refresh(g, title: "Mirror", now: try moment(2027, 1, 10), calendar: amsterdam)
+        copies = await phoneCalendar.events(of: g)
+        XCTAssertEqual(Set(copies.map(\.key)), ["\(profileOfA)@2027"], "November 2026 is more than a month back; the birthday of 2028 is more than a year ahead")
+
+        // The app keeps the mirror up after a sync that changed the group.
+        let appCalendar = MemoryDeviceCalendar()
+        let model = AppModel(core: a.core, browser: NoBrowser(), deviceCalendar: appCalendar)
+        await model.start()
+        model.deactivated()
+        let turned = await model.calendarMirror.turnOn(g, title: "Mirror")
+        XCTAssertTrue(turned)
+        let tomorrow = Date().addingTimeInterval(24 * 3600)
+        let soon = try await CalendarModel(context: model.context(for: g)).create(EventDraft(title: "Tomorrow", starts: tomorrow, ends: tomorrow.addingTimeInterval(3600)))
+        let mirrored = await appCalendar.events(of: g)
+        XCTAssertTrue(mirrored.contains { $0.key == soon }, "the write's own sync changed the group, and the mirror followed")
+
+        // Off: the group's calendar leaves the phone.
+        await mirror.turnOff(g)
+        XCTAssertFalse(mirror.isOn(g))
+        XCTAssertTrue(phoneCalendar.calendars.isEmpty)
+    }
 }

@@ -46,7 +46,8 @@ public final class MemoryPreferenceStore: PreferenceStore {
 
 /// What a person set on this device, never synced: the upload quality,
 /// for the device and, where they chose one, for a group
-/// (docs/01-deappje/07-shells.md: "This device", "Group settings").
+/// (docs/01-deappje/07-shells.md: "This device", "Group settings"), and
+/// which groups' calendars are mirrored into the phone's own.
 @MainActor
 @Observable
 public final class Preferences {
@@ -80,6 +81,18 @@ public final class Preferences {
     /// Chooses a quality for one group; nil goes back to the device's.
     public func setGroupUploadQuality(_ quality: UploadQuality?, for groupId: Uuid) {
         store.set(quality?.rawValue, forKey: "\(Preferences.qualityKey).\(groupId)")
+        changes += 1
+    }
+
+    /// Whether a group's calendar is mirrored into this phone's own.
+    public func mirrorsCalendar(_ groupId: Uuid) -> Bool {
+        _ = changes
+        return store.string(forKey: "calendar-mirror.\(groupId)") == "on"
+    }
+
+    /// Turns a group's calendar mirror on or off.
+    public func setMirrorsCalendar(_ on: Bool, for groupId: Uuid) {
+        store.set(on ? "on" : nil, forKey: "calendar-mirror.\(groupId)")
         changes += 1
     }
 

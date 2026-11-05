@@ -37,6 +37,11 @@
 	     library needs no permission: PhotosPicker hands over what was picked. -->
 	<key>NSCameraUsageDescription</key>
 	<string>deappje opens the camera when you choose to take a photo for a group.</string>
+	<!-- Asked only when a person turns on "Mirror into this phone's calendar"
+	     for a group: the mirror reads its own copies back to replace and
+	     remove them, which is full access. -->
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>deappje copies a group's events and birthdays into a calendar of its own on this phone when you turn that on, and keeps it up to date.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
