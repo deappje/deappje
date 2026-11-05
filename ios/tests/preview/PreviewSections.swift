@@ -102,5 +102,13 @@ extension PreviewSeed {
         _ = try await moneyA.addShare(to: concert, holder: me.userId, file: Data("%PDF-1.4\n".utf8))
         _ = try await moneyA.addShare(to: concert, holder: other.userId)
         _ = try await moneyA.addShare(to: concert, holder: nil, name: "Bob's cousin")
+
+        // Places.
+        let placesA = PlacesModel(context: mine)
+        let corner = try await placesA.addVenue(name: "The place on the corner", category: .restaurant, address: "Hoofdstraat 1", url: "https://corner.example", notes: "Book ahead on Fridays. The back room fits ten.")
+        _ = try await placesA.addVenue(name: "De Kroeg", category: .pub, address: "Marktplein 4")
+        _ = try await placesA.addVenue(name: "Bar Alto", category: .bar)
+        _ = try await placesA.comment(on: corner, text: "Get the fish")
+        _ = try await placesA.react(to: corner, emoji: "👍")
     }
 }

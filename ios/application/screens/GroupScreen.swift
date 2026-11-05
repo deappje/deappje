@@ -95,7 +95,7 @@ public struct GroupScreen: View {
         case .money:
             MoneyView(money: screen.money)
         case .places:
-            TitleList(titles: screen.places.venues.map { $0.body.venue?.name ?? "" }, empty: "No places yet")
+            PlacesView(places: screen.places)
         }
     }
 }
@@ -137,24 +137,5 @@ struct SectionBar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sections")
-    }
-}
-
-/// A section's list by title alone, until the section has its own screen.
-struct TitleList: View {
-    let titles: [String]
-    let empty: String
-
-    var body: some View {
-        List {
-            if titles.isEmpty {
-                Text(empty)
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(Array(titles.enumerated()), id: \.offset) { _, title in
-                Text(title)
-            }
-        }
-        .listStyle(.plain)
     }
 }

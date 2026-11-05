@@ -232,4 +232,73 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(MoneyText.plain(1250, "EUR", locale: dutch), "12,50")
         XCTAssertEqual(MoneyText.format(3600, "EUR", locale: Locale(identifier: "en_US")), "€36.00")
     }
+
+    func testF84Places() async throws {
+        let (a, b, g) = try await pair("Places")
+        let placesA = PlacesModel(context: context(a, g))
+        let placesB = PlacesModel(context: context(b, g))
+        func names(_ places: PlacesModel) -> [[String]] { places.byCategory.map { $0.venues.compactMap { $0.body.venue?.name } } }
+
+        // Venues by category: the categories in their fixed order, only
+        // those with a venue, each category's venues by name.
+        let pub = try await placesA.addVenue(name: "The Pub", category: .pub, address: "1 High Street", url: "https://pub.example", notes: "Quiet on Mondays")
+        _ = try await placesA.addVenue(name: "Zebra", category: .bar)
+        _ = try await placesA.addVenue(name: "alto", category: .bar)
+        _ = try await placesA.addVenue(name: "The bakery", category: .other)
+        XCTAssertEqual(placesA.byCategory.map(\.category), [.bar, .pub, .other])
+        XCTAssertEqual(placesA.byCategory.map { PlacesModel.title(of: $0.category) }, ["Bars", "Pubs", "Other places"])
+        XCTAssertEqual(names(placesA), [["alto", "Zebra"], ["The Pub"], ["The bakery"]])
+        await placesB.settle()
+        XCTAssertEqual(names(placesB), names(placesA))
+        XCTAssertEqual(placesB.snapshot[pub]?.body.venue, Venue(name: "The Pub", category: .pub, address: "1 High Street", geo: nil, url: "https://pub.example", notes: "Quiet on Mondays"))
+
+        // Adding one shows it, in its category, on both phones.
+        let noodles = try await placesB.addVenue(name: "Noodles", category: .restaurant, notes: "Cash only")
+        XCTAssertEqual(placesB.byCategory.map(\.category), [.bar, .pub, .restaurant, .other])
+        XCTAssertEqual(names(placesB)[2], ["Noodles"])
+        await placesA.settle()
+        XCTAssertEqual(names(placesA), [["alto", "Zebra"], ["The Pub"], ["Noodles"], ["The bakery"]])
+        // A venue needs a name: the core says so and nothing is added.
+        do {
+            _ = try await placesA.addVenue(name: "", category: .club)
+            XCTFail("a venue without a name was added")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.kind, "invalid")
+        }
+        XCTAssertEqual(placesA.lastError, "The venue needs a name.")
+        XCTAssertEqual(placesA.venues.count, 5)
+
+        // A comment and a reaction under it.
+        _ = try await placesA.comment(on: noodles, text: "The dumplings!")
+        _ = try await placesA.react(to: noodles, emoji: "🍜")
+        _ = try await placesB.react(to: noodles, emoji: "👍")
+        await placesA.settle()
+        await placesB.settle()
+        for places in [placesA, placesB] {
+            XCTAssertEqual(places.comments(of: noodles).map { $0.body.comment?.text }, ["The dumplings!"])
+            XCTAssertEqual(Set(places.reactions(of: noodles).compactMap { $0.body.reaction?.emoji }), ["🍜", "👍"])
+            XCTAssertEqual(places.comments(of: pub), [])
+        }
+        XCTAssertEqual(placesA.myReaction(on: noodles)?.body.reaction?.emoji, "🍜")
+        XCTAssertEqual(placesB.myReaction(on: noodles)?.body.reaction?.emoji, "👍")
+
+        // An edit moves a venue to its new category; a position another
+        // shell gave it is kept, though this one shows no map.
+        var onTheMap = try XCTUnwrap(placesA.snapshot[pub]?.body.venue)
+        onTheMap.geo = Geo(lat: 52.37, lng: 4.9)
+        try await a.core.editObject(groupId: g, id: pub, body: .venue(onTheMap))
+        await placesA.settle()
+        try await placesA.update(pub, name: "The Pub", category: .bar, address: "1 High Street", url: "https://pub.example", notes: "Loud on Fridays")
+        await placesB.settle()
+        XCTAssertEqual(names(placesB), [["alto", "The Pub", "Zebra"], ["Noodles"], ["The bakery"]])
+        XCTAssertEqual(placesB.snapshot[pub]?.body.venue?.geo, Geo(lat: 52.37, lng: 4.9))
+        XCTAssertEqual(placesB.snapshot[pub]?.body.venue?.notes, "Loud on Fridays")
+
+        // A venue's delete takes what was said under it.
+        try await placesB.delete(noodles)
+        await placesA.settle()
+        XCTAssertEqual(placesA.byCategory.map(\.category), [.bar, .other])
+        XCTAssertEqual(placesA.snapshot.all(.comment), [])
+        XCTAssertEqual(placesA.snapshot.all(.reaction), [])
+    }
 }
