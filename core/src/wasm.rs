@@ -23,7 +23,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::Membership;
-use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, PendingRequestView, SyncReport};
+use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, NoteSession, PendingRequestView, SyncReport};
 use crate::harness::ModelServer;
 use crate::kratos::{Identity, LoginStart};
 use crate::shell::{Clock, DeviceKey, Random, Secrets, SoftwareDeviceKey, Storage};
@@ -231,6 +231,21 @@ export interface RetentionSweep {
     group_id: string;
     /** How many messages went, thread replies under them included. */
     messages: number;
+}
+
+/**
+ * A note open in an editor (`openNote`, `saveNoteSession`): the session to continue from and the text the
+ * editor shows from here on.
+ */
+export interface NoteSession {
+    /** What the text stands on, kept by the core while the page lives: hand it to the next `saveNoteSession`. */
+    session_id: string;
+    /** The note with everything this device holds merged in. */
+    text: string;
+    /** Whether the save wrote a `note_update`; false from `openNote`. */
+    saved: boolean;
+    /** Whether `text` differs from the text handed in: someone else's change is in it. */
+    merged: boolean;
 }
 
 /** A file in the bucket, inside its object's value. Byte fields cross as number arrays. */
@@ -766,6 +781,10 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .done())
 }
 
+fn note_session_to_js(n: &NoteSession) -> JsValue {
+    Obj::new().id("session_id", n.session_id).set("text", n.text.as_str()).set("saved", n.saved).set("merged", n.merged).done()
+}
+
 fn export_to_js(e: &crate::export::ExportBundle) -> JsValue {
     Obj::new().set("file_name", e.file_name.as_str()).set("mime_type", e.mime_type.as_str()).set("bytes", Uint8Array::from(e.bytes.as_slice())).set("groups", f64::from(e.groups)).set("objects", f64::from(e.objects)).done()
 }
@@ -1286,6 +1305,31 @@ impl WasmCore {
     #[wasm_bindgen(js_name = saveNote, unchecked_return_type = "boolean")]
     pub async fn save_note(&self, group_id: String, note_id: String, text: String) -> Result<JsValue, JsValue> {
         Ok(JsValue::from_bool(self.inner.save_note(id(&group_id, "groupId")?, id(&note_id, "noteId")?, text).await.map_err(js_error)?))
+    }
+
+    /// Opens a note for an editor that may stay open across syncs: its
+    /// text now, and a session that remembers what that text stands on.
+    #[wasm_bindgen(js_name = openNote, unchecked_return_type = "NoteSession")]
+    pub async fn open_note(&self, group_id: String, note_id: String) -> Result<JsValue, JsValue> {
+        Ok(note_session_to_js(&self.inner.open_note(id(&group_id, "groupId")?, id(&note_id, "noteId")?).await.map_err(js_error)?))
+    }
+
+    /// Saves what the editor holds as an update against what its session
+    /// stands on, never against what a sync brought since. Answers the
+    /// note as it is now as a session to continue from: show its `text`
+    /// and hand its `session_id` to the next save. The session handed in
+    /// stays good, standing on what it just saved: an editor whose person
+    /// typed on while the call ran keeps it and saves again.
+    #[wasm_bindgen(js_name = saveNoteSession, unchecked_return_type = "NoteSession")]
+    pub async fn save_note_session(&self, session_id: String, text: String) -> Result<JsValue, JsValue> {
+        Ok(note_session_to_js(&self.inner.save_note_session(id(&session_id, "sessionId")?, text).await.map_err(js_error)?))
+    }
+
+    /// Ends a note session.
+    #[wasm_bindgen(js_name = closeNoteSession, unchecked_return_type = "undefined")]
+    pub async fn close_note_session(&self, session_id: String) -> Result<JsValue, JsValue> {
+        self.inner.close_note_session(id(&session_id, "sessionId")?).await;
+        Ok(done())
     }
 
     // ---- Files ----

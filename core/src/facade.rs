@@ -373,6 +373,40 @@ pub struct RefusedWrite {
     pub body: Option<ObjectBody>,
 }
 
+/// A note open in an editor (`open_note`, `save_note_session`): the
+/// session an editor continues from and the text it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct NoteSession {
+    /// The session: what the text stands on, kept by the core while the
+    /// app runs. Hand it to the next `save_note_session`.
+    pub session_id: Uuid,
+    /// The note's text with everything this device holds merged in: what
+    /// the editor shows from here on.
+    pub text: String,
+    /// Whether the save wrote a `note_update` (false from `open_note`, and
+    /// when the text handed in changed nothing).
+    pub saved: bool,
+    /// Whether `text` differs from the text handed in: someone else's
+    /// change, pulled by a sync since the editor began, is in it.
+    pub merged: bool,
+}
+
+/// How many note sessions the core keeps; opening one more closes the
+/// oldest.
+pub const NOTE_SESSIONS: usize = 64;
+
+/// What an open editor's text stands on.
+struct NoteBase {
+    group_id: Uuid,
+    note_id: Uuid,
+    /// The `note_update` children the text was read from, and the ones
+    /// this session wrote since.
+    updates: std::collections::BTreeSet<Uuid>,
+    /// The order sessions were opened in, for closing the oldest.
+    opened: u64,
+}
+
 /// A known device offering another public key: shown, never adopted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -488,6 +522,10 @@ struct Inner {
     /// whether they were deleted: asked about once, not at every sync, and
     /// what `forget_group` may drop.
     gone: std::collections::BTreeMap<Uuid, bool>,
+    /// The notes open in editors, by session: memory only, an editor does
+    /// not outlive the app.
+    note_sessions: std::collections::BTreeMap<Uuid, NoteBase>,
+    note_sessions_opened: u64,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -636,6 +674,7 @@ impl Inner {
 
     /// Everything the device keeps of a group beside its rows and keys.
     fn forget_local(&mut self, group_id: Uuid) {
+        self.note_sessions.retain(|_, s| s.group_id != group_id);
         self.roles.remove(&group_id);
         if self.parents.remove(&group_id).is_some() {
             self.storage.delete(parent_path(group_id));
@@ -709,6 +748,21 @@ impl Inner {
         Ok(self.syncer().sweep_messages(group_id, cutoff)?)
     }
 
+    /// A new note session on everything the device holds of the note now;
+    /// answers its id and the note's text.
+    fn note_session(&mut self, group_id: Uuid, note_id: Uuid) -> Result<(Uuid, String), CoreError> {
+        let updates = self.syncer().note_updates(group_id, note_id).into_iter().collect();
+        let text = self.syncer().open_note_on(group_id, note_id, Some(&updates))?.text();
+        let session_id = ids::random(&mut self.rng);
+        self.note_sessions_opened += 1;
+        self.note_sessions.insert(session_id, NoteBase { group_id, note_id, updates, opened: self.note_sessions_opened });
+        while self.note_sessions.len() > NOTE_SESSIONS {
+            let Some(oldest) = self.note_sessions.iter().min_by_key(|(_, s)| s.opened).map(|(id, _)| *id) else { break };
+            self.note_sessions.remove(&oldest);
+        }
+        Ok((session_id, text))
+    }
+
     /// A viewer reads only: its write is refused here, before the outbox,
     /// with the answer the server would give at the push. A role the server
     /// has not told (an older server) refuses nothing.
@@ -776,7 +830,7 @@ impl Core {
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
         let parents = Inner::load_parents(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen, gone: std::collections::BTreeMap::new() };
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0 };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -1329,6 +1383,60 @@ impl Core {
         let mut doc = inner.syncer().open_note(group_id, note_id)?;
         doc.set_text(&text);
         Ok(inner.syncer().save_note_session(group_id, note_id, &mut doc, user, now)?.is_some())
+    }
+
+    /// Opens a note for an editor that may stay open across syncs: the
+    /// text as the device holds it now, and a session that remembers what
+    /// that text stands on. `save_note` diffs the editor's text against
+    /// the note as it is when it is called, so text typed while a sync
+    /// pulled someone else's change would delete that change; a session's
+    /// save diffs against what the editor started from, and the two merge.
+    /// `Unknown` for a note the device does not hold. Close it with
+    /// `close_note_session`; the core keeps the newest `NOTE_SESSIONS`.
+    pub async fn open_note(&self, group_id: Uuid, note_id: Uuid) -> Result<NoteSession, CoreError> {
+        let mut inner = self.inner.lock().await;
+        if !matches!(inner.view(group_id, note_id).map(|v| v.body), Some(ObjectBody::Note(_))) {
+            return Err(CoreError::Unknown { id: note_id });
+        }
+        let (session_id, text) = inner.note_session(group_id, note_id)?;
+        Ok(NoteSession { session_id, text, saved: false, merged: false })
+    }
+
+    /// Saves what an editor holds as an update against what its session
+    /// stands on, never against what a sync brought since: one
+    /// `note_update` child when `text` differs from the session's own.
+    /// Answers the note as it is now, with everyone's changes merged in,
+    /// as a session of its own to continue from: show its `text` (it
+    /// differs from the text handed in when `merged`) and hand its
+    /// `session_id` to the next save. The session handed in stays good,
+    /// now standing on what it just saved: an editor whose person typed
+    /// on while the call ran keeps it, saves again, and closes the one
+    /// answered. Refused for a viewer; `Invalid` for a session the core
+    /// does not hold (closed, or older than the newest `NOTE_SESSIONS`):
+    /// open the note again; `Unknown` when the note is gone.
+    pub async fn save_note_session(&self, session_id: Uuid, text: String) -> Result<NoteSession, CoreError> {
+        let mut inner = self.inner.lock().await;
+        let user = inner.user()?;
+        let Some(base) = inner.note_sessions.get(&session_id) else { return Err(CoreError::Invalid { reason: "no such note session: open the note again".into() }) };
+        let (group_id, note_id, updates) = (base.group_id, base.note_id, base.updates.clone());
+        inner.may_write(group_id)?;
+        if !matches!(inner.view(group_id, note_id).map(|v| v.body), Some(ObjectBody::Note(_))) {
+            return Err(CoreError::Unknown { id: note_id });
+        }
+        let now = inner.now();
+        let mut doc = inner.syncer().open_note_on(group_id, note_id, Some(&updates))?;
+        doc.set_text(&text);
+        let written = inner.syncer().save_note_session(group_id, note_id, &mut doc, user, now)?;
+        if let (Some(id), Some(base)) = (written, inner.note_sessions.get_mut(&session_id)) {
+            base.updates.insert(id);
+        }
+        let (next, merged) = inner.note_session(group_id, note_id)?;
+        Ok(NoteSession { session_id: next, merged: merged != text, text: merged, saved: written.is_some() })
+    }
+
+    /// Ends a note session; one the core does not hold is nothing.
+    pub async fn close_note_session(&self, session_id: Uuid) {
+        self.inner.lock().await.note_sessions.remove(&session_id);
     }
 
     // ---- Files ----

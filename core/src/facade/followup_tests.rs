@@ -58,6 +58,96 @@ fn f36_a_viewers_upload_is_refused_before_anything_is_sent() {
     assert_eq!(api_code(block_on(c.core.download_file(g, photo, FileRef { slot: "full".into(), ..Default::default() }))), "permission_denied");
 }
 
+// ---- F38: a note open across a sync ----
+
+#[test]
+fn f38_a_note_session_saves_against_what_the_editor_started_from() {
+    let (_server, a, b, g) = two_in_a_group();
+    let note = a.create(g, None, ObjectBody::Note(Note { title: "List".into() }));
+    assert!(block_on(a.core.save_note(g, note, "milk\n".into())).unwrap());
+    a.sync();
+    b.sync();
+
+    // Bob opens the note and types above the first line while Anna adds a
+    // line below it; Bob's sync pulls hers under his open editor.
+    let open = block_on(b.core.open_note(g, note)).unwrap();
+    assert_eq!((open.text.as_str(), open.saved, open.merged), ("milk\n", false, false));
+    assert!(block_on(a.core.save_note(g, note, "milk\nbread\n".into())).unwrap());
+    a.sync();
+    b.sync();
+    assert_eq!(block_on(b.core.read_note(g, note)).unwrap(), "milk\nbread\n");
+
+    // The session's save is an update against what the editor started
+    // from: both changes stand, and the answer is what the editor shows
+    // now. (`save_note` with the same text would have deleted Anna's
+    // line: it diffs against the note as it is.)
+    let saved = block_on(b.core.save_note_session(open.session_id, "eggs\nmilk\n".into())).unwrap();
+    assert_eq!((saved.text.as_str(), saved.saved, saved.merged), ("eggs\nmilk\nbread\n", true, true));
+    assert_ne!(saved.session_id, open.session_id);
+    assert_eq!(block_on(b.core.read_note(g, note)).unwrap(), "eggs\nmilk\nbread\n");
+
+    // Continuing from the answer: the next save adds only what was typed
+    // since, and one with nothing new writes nothing.
+    let next = block_on(b.core.save_note_session(saved.session_id, "eggs\nmilk\nbread\ntea\n".into())).unwrap();
+    assert_eq!((next.text.as_str(), next.saved, next.merged), ("eggs\nmilk\nbread\ntea\n", true, false));
+    let idle = block_on(b.core.save_note_session(next.session_id, "eggs\nmilk\nbread\ntea\n".into())).unwrap();
+    assert_eq!((idle.saved, idle.merged), (false, false));
+    b.sync();
+    a.sync();
+    assert_eq!(block_on(a.core.read_note(g, note)).unwrap(), "eggs\nmilk\nbread\ntea\n");
+
+    // The person typed on while a save ran: the editor keeps the session
+    // it saved from, which now stands on that save, so the second save
+    // adds only the rest and nothing is written twice.
+    let session = block_on(a.core.open_note(g, note)).unwrap();
+    assert!(block_on(b.core.save_note(g, note, "eggs\nmilk\nbread\ntea\nsalt\n".into())).unwrap());
+    b.sync();
+    a.sync();
+    let first = block_on(a.core.save_note_session(session.session_id, "CAKE\neggs\nmilk\nbread\ntea\n".into())).unwrap();
+    assert_eq!(first.text, "CAKE\neggs\nmilk\nbread\ntea\nsalt\n");
+    let second = block_on(a.core.save_note_session(session.session_id, "CAKE\njam\neggs\nmilk\nbread\ntea\n".into())).unwrap();
+    assert_eq!(second.text, "CAKE\njam\neggs\nmilk\nbread\ntea\nsalt\n");
+    block_on(a.core.close_note_session(first.session_id));
+    block_on(a.core.close_note_session(session.session_id));
+    a.sync();
+    b.sync();
+    assert_eq!(block_on(b.core.read_note(g, note)).unwrap(), "CAKE\njam\neggs\nmilk\nbread\ntea\nsalt\n");
+
+    // Two editors open offline at once merge like two `save_note`s (F26).
+    let (sa, sb) = (block_on(a.core.open_note(g, note)).unwrap(), block_on(b.core.open_note(g, note)).unwrap());
+    block_on(a.core.save_note_session(sa.session_id, format!("{}a\n", sa.text))).unwrap();
+    block_on(b.core.save_note_session(sb.session_id, format!("top\n{}", sb.text))).unwrap();
+    a.sync();
+    b.sync();
+    a.sync();
+    let merged = block_on(a.core.read_note(g, note)).unwrap();
+    assert_eq!(merged, format!("top\n{}a\n", sa.text));
+    assert_eq!(block_on(b.core.read_note(g, note)).unwrap(), merged);
+
+    // A closed session, one that never was, a post that is no note, a
+    // viewer's save and a note that is gone.
+    assert!(matches!(block_on(a.core.save_note_session(session.session_id, "x".into())), Err(CoreError::Invalid { .. })));
+    assert!(matches!(block_on(a.core.save_note_session(Uuid::from_u128(5), "x".into())), Err(CoreError::Invalid { .. })));
+    let other = a.create(g, None, post("no note"));
+    assert!(matches!(block_on(a.core.open_note(g, other)), Err(CoreError::Unknown { .. })));
+    let viewer = block_on(b.core.open_note(g, note)).unwrap();
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    b.sync();
+    assert!(matches!(block_on(b.core.save_note_session(viewer.session_id, "no".into())), Err(CoreError::Forbidden { .. })));
+    assert_eq!(block_on(b.core.open_note(g, note)).unwrap().text, merged, "a viewer reads");
+    let last = block_on(a.core.open_note(g, note)).unwrap();
+    block_on(a.core.delete_object(g, note)).unwrap();
+    assert!(matches!(block_on(a.core.save_note_session(last.session_id, "late".into())), Err(CoreError::Unknown { .. })));
+
+    // The core keeps the newest sessions only.
+    let note = a.create(g, None, ObjectBody::Note(Note { title: "Many".into() }));
+    let first = block_on(a.core.open_note(g, note)).unwrap();
+    for _ in 0..NOTE_SESSIONS {
+        block_on(a.core.open_note(g, note)).unwrap();
+    }
+    assert!(matches!(block_on(a.core.save_note_session(first.session_id, "x".into())), Err(CoreError::Invalid { .. })));
+}
+
 // ---- F44: a write the server refuses for good ----
 
 #[test]
