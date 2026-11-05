@@ -4,12 +4,14 @@
 # loads the SDK or the Maven graphs. The kt_jvm_tests run against the host
 # build of the core on JNA's library path (docs/01-deappje/03-testing.md,
 # "App shells"); `bazel test --//:apps //android/...` is the run.
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_android//android:rules.bzl", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
 load(":environment.bzl", "environment_source", "join_host")
+load(":firebase.bzl", "firebase_config")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -123,9 +125,38 @@ write_file(
     }),
 )
 
+# The Firebase project the build registers for push with (firebase.bzl):
+# four flags, empty by default, which is a build without push. There is no
+# google-services.json: `--//android:firebase_project_id=...` and its
+# siblings carry what that file would (README.md, "Push").
+[
+    string_flag(
+        name = "firebase_" + value,
+        build_setting_default = "",
+    )
+    for value in [
+        "project_id",
+        "application_id",
+        "api_key",
+        "sender_id",
+    ]
+]
+
+firebase_config(
+    name = "firebase_kt",
+    out = "FirebaseConfig.kt",
+    api_key = ":firebase_api_key",
+    application_id = ":firebase_application_id",
+    project_id = ":firebase_project_id",
+    sender_id = ":firebase_sender_id",
+)
+
 kt_android_library(
     name = "app_lib",
-    srcs = glob(["src/main/kotlin/**/*.kt"]) + [":environment_kt"],
+    srcs = glob(["src/main/kotlin/**/*.kt"]) + [
+        ":environment_kt",
+        ":firebase_kt",
+    ],
     custom_package = "com.deappje.android",
     plugins = [":compose_plugin"],
     target_compatible_with = APPS,
@@ -140,6 +171,8 @@ kt_android_library(
         "@maven_app//:androidx_core_core_ktx",
         "@maven_app//:androidx_lifecycle_lifecycle_runtime_compose",
         "@maven_app//:androidx_lifecycle_lifecycle_viewmodel_compose",
+        "@maven_app//:com_google_firebase_firebase_common",
+        "@maven_app//:com_google_firebase_firebase_messaging",
         "@maven_app//:com_google_zxing_core",
         "@maven_app//:com_squareup_okhttp3_okhttp",
         "@maven_app//:org_jetbrains_kotlinx_kotlinx_coroutines_android",

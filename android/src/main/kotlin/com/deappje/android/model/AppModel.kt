@@ -1,5 +1,6 @@
 package com.deappje.android.model
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -121,6 +122,9 @@ class AppModel(
 
     private val gate = Mutex()
 
+    /** Done once [start] has run: a wake-up that starts the process waits for the session before it acts. */
+    private val started = CompletableDeferred<Unit>()
+
     /** The sign-in the browser is out on, kept until it returns with the code. */
     private var loginStart: LoginStart? = null
 
@@ -139,16 +143,20 @@ class AppModel(
     // ---- Signing in ----
 
     /** What the app does first: the device's own facts, then the kept session if it still signs in. */
-    suspend fun start() = quiet {
-        val fingerprint = core.fingerprint()
-        val deviceId = core.deviceId()
-        mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId) }
-        try {
-            val identity = core.restoreSession()
-            if (identity != null) signedIn(identity.email)
-        } finally {
-            mutable.update { it.copy(restoring = false) }
+    suspend fun start() = try {
+        quiet {
+            val fingerprint = core.fingerprint()
+            val deviceId = core.deviceId()
+            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId) }
+            try {
+                val identity = core.restoreSession()
+                if (identity != null) signedIn(identity.email)
+            } finally {
+                mutable.update { it.copy(restoring = false) }
+            }
         }
+    } finally {
+        started.complete(Unit)
     }
 
     /** Starts the native sign-in; the answer is the URL the app opens in the system browser. */
@@ -335,14 +343,19 @@ class AppModel(
 
     // ---- Wake-ups (core/AGENTS.md, "Wake-ups") ----
 
-    override suspend fun sync() = refresh()
+    override suspend fun sync() {
+        started.await()
+        refresh()
+    }
 
     override suspend fun pendingKeyRequests() {
+        started.await()
         if (!mutable.value.signedIn) return
         quiet { if (reaching { reloadLists() }) mutable.update { it.copy(offline = false) } }
     }
 
     override suspend fun historyReady(requestId: Uuid, throughSeq: Long, complete: Boolean) {
+        started.await()
         if (!mutable.value.signedIn) return
         quiet { core.historyReady(requestId, throughSeq, complete) }
     }

@@ -5,11 +5,22 @@
      to the core; the https join filter takes an invite link. No backup: the store and the secrets belong to this device,
      whose key never changes (docs/01-deappje/02-device.md). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     package="com.deappje.android">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- What Firebase Cloud Messaging needs to hand a wake-up to the app. Bazel
+         merges a library's components into this manifest but never its
+         uses-permission entries, so they are named here. No POST_NOTIFICATIONS:
+         a push is a silent hurry-up and the app shows no notification. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+    <!-- androidx.core's own, for a receiver registered as not exported before
+         Android 13; declared by its library manifest, used here for the same reason. -->
+    <uses-permission android:name="com.deappje.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
 
     <application
         android:name=".DeappjeApplication"
@@ -44,6 +55,28 @@
                 <data android:scheme="https" android:host="${joinHost}" android:pathPrefix="/join/" />
             </intent-filter>
         </activity>
+
+        <!-- A push is a hurry-up, never a message (core/AGENTS.md, "Wake-ups"):
+             Firebase Cloud Messaging hands a data message to this service, which
+             hands its string map to the shell's dispatcher. -->
+        <service
+            android:name=".push.PushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Firebase starts only when the build was given a project (push/FirebasePush.kt,
+             from the build's flags, never a google-services.json): nothing starts by itself,
+             and no token is asked for until the app asks. -->
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="com.deappje.android.firebaseinitprovider"
+            tools:node="remove" />
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
 
         <!-- Lends single files under the cache to the camera and to viewers
              (res/xml/file_paths.xml); never exported, one grant per file. -->

@@ -9,7 +9,7 @@ import com.deappje.android.media.BitmapCodec
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.Preferences
 import com.deappje.android.model.WakeUps
-import com.deappje.android.push.NoPush
+import com.deappje.android.push.FirebasePush
 import com.deappje.android.push.PushTokenSource
 import com.deappje.android.shell.EncryptedFileSecrets
 import com.deappje.android.shell.FilePreferences
@@ -81,7 +81,7 @@ class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushToken
             val device = DeviceKeys.open(secrets, random)
             val storage = FileStorage(File(context.noBackupFilesDir, "store"))
             val core = Core(OkHttpTransport(), storage, secrets, device.key, random, SystemClock(), Environment.BASE_URL)
-            return AppGraph(core, device.backend, NoPush, FilePreferences(File(context.noBackupFilesDir, "preferences")))
+            return AppGraph(core, device.backend, FirebasePush.orNone(context), FilePreferences(File(context.noBackupFilesDir, "preferences")))
         }
     }
 }

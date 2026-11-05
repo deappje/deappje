@@ -13,10 +13,13 @@ import com.deappje.android.ofType
 import com.deappje.android.post
 import com.deappje.android.profile
 import com.deappje.android.syncAll
+import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
 import com.deappje.android.model.WakeUpTarget
 import com.deappje.android.model.WakeUps
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -126,6 +129,19 @@ class WakeUpsFeatureTest : HostCoreTest() {
         assertTrue(app.state.value.pending.isEmpty())
         assertTrue(wakeUps.dispatch(mapOf("reason" to "key_request", "group_id" to g, "request_id" to request)))
         assertEquals(listOf(b2.core.fingerprint()), app.state.value.pending.map { it.request.fingerprint })
+
+        // A push that starts the app arrives before the session is back: it waits for the start, then syncs.
+        post(a, g, "while the app was closed")
+        a.core.sync()
+        val cold = AppModel(b.core, ORIGIN, "test", "software X25519")
+        val coldWakeUps = WakeUps(cold)
+        val woken = async { coldWakeUps.dispatch(mapOf("reason" to "head", "group_id" to g, "head_seq" to "5")) }
+        yield()
+        assertFalse(woken.isCompleted)
+        cold.start()
+        assertTrue(woken.await())
+        cold.open(Screen.Group(g))
+        assertEquals(listOf("while the app was closed", "wake up"), cold.state.value.group!!.timeline.map { it.text })
 
         // Signed out, a wake-up does nothing at all.
         app.logout()
