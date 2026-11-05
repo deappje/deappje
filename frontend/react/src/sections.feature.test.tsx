@@ -450,6 +450,43 @@ describe("sections", () => {
     b.dispose();
   });
 
+  it("F80 notes, a save that fails: the text stays in the editor, unsaved, and is saved when it can be", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    const g = await newGroup(a, "Signed out");
+    const n = await a.core.createObject(g, undefined, body("Note", { title: "Plan" }));
+    await a.core.saveNote(g, n, "milk\n");
+    await a.core.sync();
+
+    open(a, `/g/${g}/notes/${n}`);
+    const editor = () => screen.getByRole("textbox", { name: "The note" }) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor().value).toBe("milk\n"));
+    await settled();
+    // The session ends under the editor: the core refuses the save.
+    await a.core.logout();
+    fireEvent.change(editor(), { target: { value: "milk\neggs\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(section().getByText(/not signed in/i)).toBeDefined());
+    expect(editor().value).toBe("milk\neggs\n");
+    expect(screen.getByRole("status").textContent).toBe("Not saved yet");
+    expect(await a.core.readNote(g, n)).toBe("milk\n");
+    // A sync that comes by does not take the text for saved either.
+    focus();
+    await waitFor(() => expect(indicator().textContent).not.toBe("syncing…"));
+    expect(screen.getByRole("status").textContent).toBe("Not saved yet");
+    expect(editor().value).toBe("milk\neggs\n");
+    // Signed in again, the same text is saved as it stands.
+    world.server.signIn("tok-again", A);
+    await a.core.setSessionToken("tok-again");
+    expect((await a.core.restoreSession())?.id).toBe(A);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
+    expect(await a.core.readNote(g, n)).toBe("milk\neggs\n");
+    expect(editor().value).toBe("milk\neggs\n");
+    a.dispose();
+  });
+
   it("F81 calendar: events by date; a form whose end is before its start is refused before anything is written", async () => {
     const { a, b, g, done } = await pair("Calendar");
     const at = (local: string) => new Date(local).getTime();
