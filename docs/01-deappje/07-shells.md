@@ -42,6 +42,28 @@ Media (F88) is not a screen: wherever a photo or a file is attached, the shell o
 platform's picker or camera, resizes to the upload quality before the core encrypts,
 makes the thumbnail (at most 64 KiB, fixed size) and hands both to the core.
 
+## What every shell writes the same
+
+A value one shell writes is read by the other two, so these are not a shell's to choose
+(set from the web client's first pass, 2026-11-05, and the core's calendar):
+
+- **Upload quality**: small 1280, medium 2048 (the default), large 4096 pixels on the
+  longest edge, re-encoded as JPEG, before the core gets the bytes.
+- **Thumbnail**: 320 pixels on the longest edge, JPEG, the quality lowered and then the
+  size until it is within 64 KiB. An avatar is made the same way.
+- **Days**: an all-day event's `starts` and `ends` are midnight UTC of its first and its
+  last day, both inclusive (one day: `ends` equals `starts`); a todo's due date and an
+  expense's date are that day's midnight UTC. A timed event is its two instants.
+- **The general pool** is written on first use at `generalPoolId` with the title
+  "General".
+- **A ticket transfer** changes the share's holder and, when the old holder took part in
+  the expense and the new one did not, swaps that participant on the expense.
+- **A poll past `closes_at`** takes no more answers in the screen; the core counts what
+  arrives all the same.
+- **A viewer** is offered no write: the forms and the edit and delete actions are not
+  shown. The core's refusal is the backstop, not the screen.
+- **QR**: an invite's QR is its link; the device page's QR is the core's `pairingCode()`.
+
 ## Order
 
 1. **The core's derivations** (`core/`, one branch): the timeline projection, the
