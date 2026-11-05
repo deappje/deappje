@@ -38,10 +38,13 @@ interface ImageCodec {
 
     /** The image upright, scaled to exactly [size], as a JPEG at [quality] (1 to 100). */
     fun jpeg(image: ByteArray, size: PixelSize, quality: Int): ByteArray
+
+    /** When the picture was taken, as the camera wrote it into the file; null when the file does not say. */
+    fun takenAt(image: ByteArray): Long? = null
 }
 
 /** A photo ready for the core: the file for the `full` slot, and the thumbnail that travels in the object. */
-class PreparedImage(val full: ByteArray, val size: PixelSize, val thumbnail: ByteArray)
+class PreparedImage(val full: ByteArray, val size: PixelSize, val thumbnail: ByteArray, val takenAtMs: Long? = null)
 
 /**
  * Media (docs/01-deappje/07-shells.md, "Media"): wherever a photo is
@@ -103,7 +106,8 @@ object Media {
             val target = fit(size, edge)
             codec.jpeg(image, target, quality.jpegQuality) to target
         }
-        return PreparedImage(full, fullSize, thumbnail(codec, image, size))
+        // When it was taken goes into the photo's value, read here: a re-encoded file no longer says.
+        return PreparedImage(full, fullSize, thumbnail(codec, image, size), codec.takenAt(image))
     }
 }
 

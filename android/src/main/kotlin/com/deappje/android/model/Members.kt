@@ -89,3 +89,59 @@ suspend fun AppModel.leaveGroup() = act {
     mutable.update { it.copy(screen = Screen.Groups, group = null) }
     refreshNow()
 }
+
+/** A device that holds the group's keys. */
+data class DeviceRow(
+    val deviceId: Uuid,
+    val userId: Uuid,
+    /** Whose it is, as the screens name them. */
+    val userName: String,
+    /** `android`, `ios` or `web`. */
+    val platform: String,
+    /** The code its screen shows. */
+    val fingerprint: String,
+    /** Whether it is the phone in hand. */
+    val thisDevice: Boolean,
+    /** Whether removing it is offered: a device of one's own that is not this one (this one signs out instead); the server refuses anyone else's. */
+    val removable: Boolean,
+)
+
+/**
+ * Removes a device of one's own from every group: it gets no more keys,
+ * and each group it held a key of gets its next key at once, so what is
+ * written from now on is not that device's to read.
+ */
+suspend fun AppModel.removeDevice(deviceId: Uuid) = act {
+    val groups = core.removeDevice(deviceId)
+    for (group in groups) core.rotateKeys(group)
+    refreshNow()
+}
+
+/**
+ * Adds a member of the parent group to the open subgroup, as a member or
+ * a viewer; the server refuses anyone who is not in the parent. Their
+ * devices ask for the subgroup's keys at their next sync and show up
+ * under Approvals.
+ */
+suspend fun AppModel.addMember(user: Uuid, role: String = "member") = act {
+    val g = mutable.value.group?.id ?: return@act
+    core.addMember(g, user, role)
+    refreshNow()
+}
+
+/**
+ * Deletes the open group for everyone, with its subgroups: an admin's to
+ * do, and the server refuses anyone else. Nothing of it is left on the
+ * server or on this phone; the other members' phones keep their copy
+ * until each forgets it.
+ */
+suspend fun AppModel.deleteGroup() = act {
+    val g = mutable.value.group?.id ?: return@act
+    val gone = mutable.value.groups.filter { it.view.id == g || it.view.parentGroupId == g }.map { it.view.id }
+    core.deleteGroup(g)
+    gone.forEach(::unmirror)
+    noteDraft = null
+    noteKnown = null
+    mutable.update { it.copy(screen = Screen.Groups, group = null) }
+    refreshNow()
+}

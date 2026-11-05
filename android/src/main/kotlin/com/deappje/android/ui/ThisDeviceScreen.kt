@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -17,6 +18,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.deappje.android.model.Screen
@@ -33,6 +38,22 @@ import com.deappje.android.model.setUploadQuality
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThisDeviceScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
+    var deleting by remember { mutableStateOf(false) }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete your account?") },
+            text = {
+                Text(
+                    "You leave every group you are in. A group you are alone in is deleted; one you are the only admin of gets its longest-standing member as admin. " +
+                        "Your devices get no more keys, and this phone holds nothing afterwards: no group, no key, no session. What you wrote stays with the groups you leave. " +
+                        "There is no way back. Export everything first if you want a copy.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { run { deleteAccount() }; deleting = false }) { Text("Delete my account") } },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -65,6 +86,9 @@ fun ThisDeviceScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Button(onClick = { run { logout() } }, enabled = !state.busy) { Text("Sign out") }
             Text("Signing out keeps this device's key and what it holds; signing in again goes on where it was.", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            TextButton(onClick = { deleting = true }, enabled = !state.busy) { Text("Delete my account") }
+            Text("For good: you leave every group, and this phone and your other devices hold nothing afterwards.", style = MaterialTheme.typography.bodySmall)
         }
     }
 }

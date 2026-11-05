@@ -12,12 +12,14 @@ import com.deappje.android.model.AppModel
 import com.deappje.android.model.PostRow
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
+import com.deappje.android.model.Stage
 import com.deappje.android.model.TIMELINE_PAGE
 import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.GroupPage
 import com.deappje.android.model.MemoryPreferences
 import com.deappje.android.model.PollForm
 import com.deappje.android.model.addItem
+import com.deappje.android.model.addMember
 import com.deappje.android.model.addSettlement
 import com.deappje.android.model.approvePairing
 import com.deappje.android.model.archivePool
@@ -25,6 +27,7 @@ import com.deappje.android.model.comment
 import com.deappje.android.model.createAlbum
 import com.deappje.android.model.createList
 import com.deappje.android.model.deleteAlbum
+import com.deappje.android.model.deleteGroup
 import com.deappje.android.model.createPoll
 import com.deappje.android.model.createPool
 import com.deappje.android.model.exportAll
@@ -36,6 +39,7 @@ import com.deappje.android.model.openPool
 import com.deappje.android.model.post
 import com.deappje.android.model.react
 import com.deappje.android.model.readQr
+import com.deappje.android.model.removeDevice
 import com.deappje.android.model.saveExpense
 import com.deappje.android.model.saveProfile
 import com.deappje.android.model.sendMessage
@@ -570,6 +574,121 @@ class DerivedFeatureTest : HostCoreTest() {
         assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("That device has nothing waiting here"))
         // (The mismatch, a server offering another key than the screen shows, is the core's F77; the in-memory
         // server's way to stage it, `swap_public_key`, is not in the bindings.)
+    }
+
+    @Test
+    fun `F78 devices - a group's devices, removing one of one's own, after which the keys are rotated`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val a2 = world.phone(userA)
+        val b = world.phone(userB)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        com.deappje.android.addOwnDevice(a, a2, g)
+        val appA = app(a)
+        val appB = app(b)
+        for (app in listOf(appA, appB)) {
+            app.open(Screen.Group(g))
+            app.showPage(GroupPage.Members)
+        }
+        fun devices(app: AppModel) = app.state.value.group!!.devices
+
+        // Every holder, with whose it is, its platform and the code its screen shows; the phone in hand is marked.
+        assertEquals(a.core.listDevices(g).map { listOf(it.deviceId, it.userId, it.platform, it.fingerprint, it.thisDevice) }, devices(appA).map { listOf(it.deviceId, it.userId, it.platform, it.fingerprint, it.thisDevice) })
+        assertEquals(setOf(a.core.deviceId(), a2.core.deviceId(), b.core.deviceId()), devices(appA).map { it.deviceId }.toSet())
+        assertEquals(listOf(a.core.deviceId()), devices(appA).filter { it.thisDevice }.map { it.deviceId })
+        assertEquals(a2.core.fingerprint(), devices(appA).first { it.deviceId == a2.core.deviceId() }.fingerprint)
+        // Removing is offered on one's own other devices only: not on this one (it signs out), not on anyone else's.
+        assertEquals(listOf(a2.core.deviceId()), devices(appA).filter { it.removable }.map { it.deviceId })
+        assertTrue(devices(appB).none { it.removable })
+        // Anyone else's is refused by the server all the same.
+        appB.removeDevice(a2.core.deviceId())
+        assertTrue(appB.state.value.notice, appB.state.value.notice!!.contains("permission_denied"))
+        assertEquals(3, devices(appB).size)
+
+        // A removes the second phone: it is gone from the list, and the group has its next key.
+        assertEquals(listOf("k/$g/1"), a.storage.keys("k/$g/"))
+        appA.removeDevice(a2.core.deviceId())
+        assertEquals(setOf(a.core.deviceId(), b.core.deviceId()), devices(appA).map { it.deviceId }.toSet())
+        assertEquals(listOf("k/$g/1", "k/$g/2"), a.storage.keys("k/$g/"))
+        // What is written from now on is B's to read and not the removed phone's.
+        appA.showPage(GroupPage.Sections)
+        appA.post("after")
+        appB.refresh()
+        appB.showPage(GroupPage.Sections)
+        assertEquals(listOf("after"), appB.state.value.group!!.posts.map { it.text })
+        assertTrue(runCatching { a2.core.sync() }.let { it.isFailure || it.getOrNull()!!.keysReceived.isEmpty() })
+        assertTrue(a2.core.listObjects(g).none { (it.body as? ObjectBody.Post)?.v1?.text == "after" })
+    }
+
+    @Test
+    fun `F79 deleting - a parent's member added to a subgroup, a group deleted by its admin, an account deleted`() = runBlocking {
+        val (userA, userB, userC) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val c = world.phone(userC)
+        val g = newGroup(a, "Family")
+        addMember(a, b, g)
+        addMember(a, c, g)
+        val appA = app(a)
+        val appB = app(b)
+        appA.open(Screen.Group(g))
+        appB.saveProfileIn(g, "Bob")
+
+        // A subgroup takes its members from its parent: its members page offers who of the parent is not in it yet, by name.
+        appA.createGroup("Just us", parent = g)
+        val sub = appA.state.value.groups.first { it.view.parentGroupId == g }.view.id
+        appA.open(Screen.Group(sub))
+        appA.showPage(GroupPage.Members)
+        assertEquals(setOf(userB to "Bob", userC to userC.take(8)), appA.state.value.group!!.addable.map { it.userId to it.name }.toSet())
+        appA.addMember(userB)
+        assertEquals(listOf(userA, userB), appA.state.value.group!!.members.map { it.userId })
+        assertEquals(listOf(userC), appA.state.value.group!!.addable.map { it.userId })
+        // The added member's phone asks for the subgroup's keys at its sync; approved, it holds the subgroup.
+        appB.refresh()
+        appA.refresh()
+        appA.state.value.pending.filter { it.request.groupId == sub }.forEach { appA.approve(it.request.requestId) }
+        appB.refresh()
+        assertTrue(appB.state.value.groups.first { it.view.id == sub }.view.holdsKeys)
+        // The top-level group has no parent to add from.
+        appA.open(Screen.Group(g))
+        appA.showPage(GroupPage.Members)
+        assertTrue(appA.state.value.group!!.addable.isEmpty())
+
+        // Deleting the group is the admin's: a member is refused by the server, and nothing goes.
+        appB.open(Screen.Group(g))
+        appB.deleteGroup()
+        assertTrue(appB.state.value.notice, appB.state.value.notice!!.contains("permission_denied"))
+        assertEquals(2, appB.state.value.groups.size)
+        appB.dismissNotice()
+        // The admin deletes it: the group and its subgroup are gone from the admin's list and phone.
+        appA.deleteGroup()
+        assertEquals(Screen.Groups, appA.state.value.screen)
+        assertTrue(appA.state.value.groups.isEmpty())
+        assertTrue(a.storage.keys("k/$g/").isEmpty() && a.storage.keys("k/$sub/").isEmpty())
+        assertTrue(a.core.listObjects(g).isEmpty())
+        // The member is told, once, and keeps both until forgetting them.
+        appB.refresh()
+        assertEquals(setOf(g to true, sub to true), appB.state.value.gone.map { it.groupId to it.deleted }.toSet())
+        assertEquals(setOf("Family", "Just us"), appB.state.value.gone.map { it.name }.toSet())
+
+        // Deleting the account leaves the person signed out with nothing on the phone.
+        val solo = newGroup(c, "Mine alone")
+        val appC = app(c)
+        assertEquals(listOf(solo), appC.state.value.groups.map { it.view.id })
+        appC.deleteAccount()
+        assertEquals(Stage.SignIn, appC.state.value.stage)
+        assertTrue(appC.state.value.groups.isEmpty() && appC.state.value.gone.isEmpty())
+        assertEquals("Your account is deleted. This phone holds nothing of it any more.", appC.state.value.notice)
+        assertNull(c.core.restoreSession())
+        assertTrue(c.storage.keys("k/").isEmpty())
+        assertTrue(c.core.listObjects(solo).isEmpty())
+    }
+
+    /** Opens a group, writes the reader's profile in it, and syncs. */
+    private suspend fun AppModel.saveProfileIn(group: String, name: String) {
+        open(Screen.Group(group))
+        saveProfile(name, null)
     }
 
     /** A QR's side in pixels as [picture] draws it. */

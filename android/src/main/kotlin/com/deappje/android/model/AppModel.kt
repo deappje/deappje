@@ -232,6 +232,22 @@ class AppModel(
         signedOut()
     }
 
+    /**
+     * Deletes the person's account: the server takes them out of every
+     * group (a group they were alone in goes with them, one they were the
+     * only admin of gets another), forgets their devices, and this phone
+     * holds nothing afterwards. The way back is a new account.
+     */
+    suspend fun deleteAccount() = act {
+        val mirrored = preferences.keys(MIRROR_PREFIX).map { it.removePrefix(MIRROR_PREFIX) }
+        core.deleteAccount()
+        mirrored.forEach(::unmirror)
+        for (key in preferences.keys("gone/")) preferences.set(key, null)
+        signedOut()
+        mutable.update { it.copy(gone = emptyList()) }
+        notice("Your account is deleted. This phone holds nothing of it any more.")
+    }
+
     /** Back to the sign-in: nothing of the session stays on the screen. */
     private fun signedOut() {
         noteDraft = null

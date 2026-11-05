@@ -84,6 +84,10 @@ data class GroupState(
     val uploadQuality: UploadQuality? = null,
     /** The members as the server lists them, with the names they gave themselves. */
     val members: List<MemberRow> = emptyList(),
+    /** The devices that hold the group's keys, as the server lists them. */
+    val devices: List<DeviceRow> = emptyList(),
+    /** For a subgroup: the parent's members who are not in it yet, whom an admin can add. */
+    val addable: List<MemberRow> = emptyList(),
     /** The album whose photos are shown, if one is open. */
     val openAlbum: Uuid? = null,
     /** The photo shown full size, if one is open, wherever it hangs. */
@@ -192,6 +196,7 @@ internal suspend fun AppModel.reloadGroup() {
             parentGroupId = row?.view?.parentGroupId ?: group.parentGroupId,
             settings = profile?.v1?.let { GroupSettings(it.name, it.description, it.avatar, it.messageRetentionMonths?.toInt() ?: DEFAULT_RETENTION_MONTHS, it.kind) },
             members = group.members.map { it.with(held) },
+            devices = group.devices.map { it.copy(userName = held.name(it.userId)) },
             timeline = timeline,
             chat = chat(held),
             albums = albums(held),
@@ -227,7 +232,16 @@ internal suspend fun AppModel.reloadMembers() {
     val id = mutable.value.group?.id ?: return
     val me = mutable.value.userId
     val members = core.listMembers(id)
-    inGroup { g -> if (g.id == id) g.copy(members = members.map { MemberRow(it.userId, it.role, it.joinedAtMs, it.userId.take(8), it.userId == me) }) else g }
+    val devices = core.listDevices(id).map { DeviceRow(it.deviceId, it.userId, it.userId.take(8), it.platform, it.fingerprint, it.thisDevice, it.userId == me && !it.thisDevice) }
+    // A subgroup's members come from its parent: who of the parent is not in it yet, by the names they go by there.
+    val parent = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.parentGroupId
+    val addable = if (parent == null) emptyList() else {
+        val names = Held(core.listObjects(parent), me)
+        core.listMembers(parent).filter { m -> members.none { it.userId == m.userId } }.map { MemberRow(it.userId, it.role, it.joinedAtMs, names.name(it.userId), false) }
+    }
+    inGroup { g ->
+        if (g.id == id) g.copy(members = members.map { MemberRow(it.userId, it.role, it.joinedAtMs, it.userId.take(8), it.userId == me) }, devices = devices, addable = addable) else g
+    }
 }
 
 /**

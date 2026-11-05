@@ -127,7 +127,8 @@ class MediaFeatureTest : HostCoreTest() {
         val picked = ImageIoCodec.fixedImage(2800, 2100)
         assertTrue(picked.size > 1_000_000)
 
-        // A post with the picked image: one photo under it.
+        // A post with the picked image: one photo under it, with when it was taken as the file said.
+        codec.taken = 1_600_000_000_000
         appA.post("look", listOf(picked))
         assertNull(appA.state.value.notice)
         val row = group().posts.single().photos.single()
@@ -147,6 +148,8 @@ class MediaFeatureTest : HostCoreTest() {
         b.core.sync()
         val seen = body<ObjectBody.Photo>(b.core.readObject(g, row.id)).v1
         assertArrayEquals(row.thumbnail, seen.thumbnail)
+        assertEquals(1_600_000_000_000, seen.takenAt)
+        assertEquals(1_600_000_000_000, row.takenAtMs)
         assertEquals(1600u to 1200u, seen.width to seen.height)
         val downloaded = ImageIoCodec.decode(b.core.downloadFile(g, row.id, seen.full!!))!!
         assertEquals(1600 to 1200, downloaded.width to downloaded.height)

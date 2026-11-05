@@ -49,6 +49,8 @@ class PhotoRow(
     val reactions: List<ReactionRow>,
     /** Whether the caption and the delete are offered: on one's own, and to a viewer never. */
     val editable: Boolean = own,
+    /** When it was taken, if the file said. */
+    val takenAtMs: Long? = null,
 )
 
 /** The comments under [parent], oldest first. */
@@ -74,7 +76,7 @@ internal fun Held.photos(parent: Uuid): List<PhotoRow> = under(parent)
         val photo = (o.body as ObjectBody.Photo).v1
         PhotoRow(
             o.id, o.parentId, photo.caption, photo.width.toInt(), photo.height.toInt(), photo.thumbnail, photo.full,
-            o.author, name(o.author), own(o), o.authoredAtMs, o.pending, comments(o.id), reactions(o.id), editable(o),
+            o.author, name(o.author), own(o), o.authoredAtMs, o.pending, comments(o.id), reactions(o.id), editable(o), photo.takenAt,
         )
     }
 
@@ -113,7 +115,7 @@ internal suspend fun AppModel.attach(groupId: Uuid, parent: Uuid, picked: List<B
     for (image in picked) {
         val prepared = Media.prepare(codec, image, quality) ?: throw Refusal("That file is not an image this phone can read.")
         fun photo(full: FileRef?) = ObjectBody.Photo(
-            Photo(prepared.size.width.toUInt(), prepared.size.height.toUInt(), null, "", prepared.thumbnail, full),
+            Photo(prepared.size.width.toUInt(), prepared.size.height.toUInt(), prepared.takenAtMs, "", prepared.thumbnail, full),
         )
         val id = core.createObject(groupId, parent, photo(null))
         try {

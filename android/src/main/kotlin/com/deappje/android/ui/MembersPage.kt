@@ -21,11 +21,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.deappje.android.media.rememberPhotoSources
+import com.deappje.android.model.DeviceRow
 import com.deappje.android.model.GroupState
 import com.deappje.android.model.MemberRow
 import com.deappje.android.model.ROLES
 import com.deappje.android.model.UiState
+import com.deappje.android.model.addMember
+import com.deappje.android.model.deleteGroup
 import com.deappje.android.model.leaveGroup
+import com.deappje.android.model.removeDevice
 import com.deappje.android.model.removeMember
 import com.deappje.android.model.saveProfile
 import com.deappje.android.model.setProfilePicture
@@ -45,6 +49,8 @@ fun MembersPage(state: UiState, group: GroupState, run: Run) {
     var removing by remember { mutableStateOf<MemberRow?>(null) }
     var profile by remember { mutableStateOf<MemberRow?>(null) }
     var leaving by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var removingDevice by remember { mutableStateOf<DeviceRow?>(null) }
     Column(Modifier.fillMaxSize()) {
         Text("Members", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         if (group.members.isEmpty()) Empty("The member list comes from the server; it is not here yet.")
@@ -67,8 +73,44 @@ fun MembersPage(state: UiState, group: GroupState, run: Run) {
                     },
                 )
             }
+            // The devices that hold the group's keys: every one of them can read what is written here.
+            if (group.devices.isNotEmpty()) {
+                item(key = "devices") { Text("Devices", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp)) }
+            }
+            items(group.devices, key = { "device/${it.deviceId}" }) { device ->
+                ListItem(
+                    headlineContent = { Text(if (device.thisDevice) "This device" else "${device.userName}'s ${device.platform} device") },
+                    supportingContent = { Text(listOfNotNull("code ${device.fingerprint}", if (device.thisDevice) device.platform else null).joinToString(" · ")) },
+                    trailingContent = if (device.removable) ({ TextButton(onClick = { removingDevice = device }) { Text("Remove") } }) else null,
+                )
+            }
         }
-        TextButton(onClick = { leaving = true }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Leave this group") }
+        Row(Modifier.padding(horizontal = 8.dp)) {
+            // A subgroup takes its members from its parent.
+            if (group.isAdmin && group.addable.isNotEmpty()) {
+                Pick("Add a member", group.addable.map { it.userId to it.name }) { user -> run { addMember(user) } }
+            }
+            TextButton(onClick = { leaving = true }) { Text("Leave") }
+            if (group.isAdmin) TextButton(onClick = { deleting = true }) { Text("Delete this group") }
+        }
+    }
+    removingDevice?.let { device ->
+        AlertDialog(
+            onDismissRequest = { removingDevice = null },
+            title = { Text("Remove this device?") },
+            text = { Text("Your ${device.platform} device with the code ${device.fingerprint} gets no more keys, in any of your groups, and each of those groups gets a new key. What it already holds stays on it.") },
+            confirmButton = { TextButton(onClick = { run { removeDevice(device.deviceId) }; removingDevice = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removingDevice = null }) { Text("Cancel") } },
+        )
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete ${group.name ?: "this group"} for everyone?") },
+            text = { Text("The group and its subgroups go from the server and from this phone: every post, photo, list, note and file, for every member, and there is no way back. The other members' phones keep what they hold until each of them forgets it. Export it first if anyone wants a copy.") },
+            confirmButton = { TextButton(onClick = { run { deleteGroup() }; deleting = false }) { Text("Delete for everyone") } },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
+        )
     }
     removing?.let { member ->
         AlertDialog(

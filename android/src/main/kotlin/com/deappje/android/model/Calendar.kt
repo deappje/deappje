@@ -232,7 +232,9 @@ interface PhoneCalendar {
 const val MIRROR_DAYS_BACK = 31L
 const val MIRROR_DAYS_AHEAD = 366L
 
-internal fun mirrorKey(groupId: Uuid) = "calendar_mirror/$groupId"
+internal const val MIRROR_PREFIX = "calendar_mirror/"
+
+internal fun mirrorKey(groupId: Uuid) = MIRROR_PREFIX + groupId
 
 /** Whether the group is mirrored into this phone's calendar. */
 internal fun AppModel.mirrored(groupId: Uuid): Boolean = phoneCalendar != null && preferences.get(mirrorKey(groupId)) == "on"
