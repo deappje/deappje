@@ -533,3 +533,108 @@ fn f75_the_first_device_to_notice_an_old_message_deletes_it_with_its_children() 
     b.sync();
     assert!(!held(&a, fresh) && !held(&b, fresh) && held(&a, post) && held(&b, post));
 }
+
+// ---- F76: export ----
+
+/// A 1x1 PNG's first bytes are enough to be told a PNG.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-an-image-";
+
+#[test]
+fn f76_the_export_is_an_archive_a_person_reads_without_the_app() {
+    let (server, a, b, g) = two_in_a_group();
+    let me = a.create(g, None, ObjectBody::MemberProfile(MemberProfile { display_name: "Anna <3".into(), avatar: PNG.to_vec(), birthday: Some(Birthday { month: 11, day: 5, year: Some(1990) }) }));
+    b.create(g, None, ObjectBody::MemberProfile(MemberProfile { display_name: "Bob".into(), ..Default::default() }));
+    let post = a.create(g, None, ObjectBody::Post(Post { text: "Hello & <welcome>".into() }));
+    let picture = a.create(g, Some(post), ObjectBody::Photo(Photo { width: 4, height: 3, caption: "the view".into(), thumbnail: vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3], ..Default::default() }));
+    let file = block_on(a.core.upload_file(g, picture, "full".into(), vec![9; 64])).unwrap();
+    a.edit(g, picture, ObjectBody::Photo(Photo { width: 4, height: 3, caption: "the view".into(), thumbnail: vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3], full: Some(file.clone()), ..Default::default() }));
+    a.create(g, None, ObjectBody::Message(Message { text: "a message".into(), reply_to: None }));
+    let note = a.create(g, None, ObjectBody::Note(Note { title: "Packing".into() }));
+    block_on(a.core.save_note(g, note, "socks\npassport\n".into())).unwrap();
+    let list = a.create(g, None, ObjectBody::TodoList(TodoList { title: "Shop".into() }));
+    a.create(g, Some(list), ObjectBody::TodoItem(TodoItem { text: "milk".into(), done: true, pos: 2.0, ..Default::default() }));
+    a.create(g, Some(list), ObjectBody::TodoItem(TodoItem { text: "eggs".into(), pos: 1.0, ..Default::default() }));
+    a.create(g, None, ObjectBody::Event(Event { title: "Dinner".into(), starts: at(2026, 11, 20, 18), ends: at(2026, 11, 20, 22), ..Default::default() }));
+    let poll = a.create(g, None, ObjectBody::Poll(Poll { question: "Pizza?".into(), options: vec![PollOption { id: Uuid::from_u128(1), text: "Yes".into(), slot: None, pos: 1.0 }], ..Default::default() }));
+    let pool = a.create(g, None, ObjectBody::ExpensePool(ExpensePool { title: "Ski".into(), archived: false }));
+    a.create(g, Some(pool), expense(10_001, ANNA, Split::Equal, &[(ANNA, 0), (BOB, 0)], "lift"));
+    a.create(g, None, ObjectBody::Venue(Venue { name: "Café".into(), category: VenueCategory::Bar, url: "https://cafe.example/".into(), ..Default::default() }));
+    b.sync();
+    a.sync();
+    b.sync();
+    b.create(g, Some(post), ObjectBody::Comment(Comment { text: "nice".into() }));
+    b.create(g, Some(poll), answers(&[(Uuid::from_u128(1), AnswerKind::Yes)]));
+    b.sync();
+    a.sync();
+
+    // Offline: the export asks the server nothing.
+    server.set_outage(true);
+    let bundle = block_on(a.core.export_group(g)).unwrap();
+    assert_eq!((bundle.file_name.as_str(), bundle.mime_type.as_str(), bundle.groups), ("deappje-us-2026-11-05.zip", "application/zip", 1));
+    let files: std::collections::BTreeMap<String, Vec<u8>> = crate::zip::read_stored(&bundle.bytes).expect("a ZIP archive").into_iter().collect();
+    let dir = format!("us-{}", &g.simple().to_string()[..8]);
+    let text = |name: &str| String::from_utf8(files.get(name).unwrap_or_else(|| panic!("{name} in {:?}", files.keys().collect::<Vec<_>>())).clone()).unwrap();
+    assert!(text("README.txt").contains("Open index.html in any browser"));
+    assert!(text("index.html").contains(&format!(r#"<a href="{dir}/index.html">Us</a>"#)));
+
+    // The page: every section a person would look for, names for ids,
+    // text escaped, images by path.
+    let page = text(&format!("{dir}/index.html"));
+    for needle in [
+        "<h1>Us</h1>", "<h2>Members</h2>", "<h2>Timeline</h2>", "<h2>Chat</h2>", "<h2>Lists</h2>", "<h2>Notes</h2>", "<h2>Calendar</h2>", "<h2>Polls</h2>", "<h2>Money</h2>", "<h2>Places</h2>",
+        "Anna &lt;3", "birthday 11-05 (1990)", "Hello &amp; &lt;welcome&gt;", "the view", "<b>Bob</b>", "nice", "a message", "socks\npassport", "☐ eggs</li><li>☑ milk", "2026-11-20 18:00 UTC to 2026-11-20 22:00 UTC", "Pizza?", "Yes: yes 1 (Bob)", "<td>2026-11-05</td><td>lift</td><td>100.01 EUR</td>", "Anna &lt;3 50.00 EUR, Bob 50.01 EUR", "To settle: Bob pays Anna &lt;3 50.01 EUR", "Café", r#"<a href="https://cafe.example/">"#,
+    ] {
+        assert!(page.contains(needle), "{needle} in the page");
+    }
+    assert!(page.contains(&format!(r#"src="media/{picture}.jpg""#)) && page.contains(&format!(r#"src="media/{me}.png""#)));
+    assert!(!page.contains("<welcome>"), "nothing a member wrote is markup");
+    assert_eq!(files.get(&format!("{dir}/media/{picture}.jpg")), Some(&vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]));
+    assert_eq!(files.get(&format!("{dir}/media/{me}.png")).map(Vec::as_slice), Some(PNG));
+
+    // data.json: every object the device holds but the invite's secret,
+    // typed, bytes as a path or hexadecimal, the note's text.
+    let data: serde_json::Value = serde_json::from_str(&text(&format!("{dir}/data.json"))).unwrap();
+    assert_eq!((data["format"].as_str(), data["version"].as_u64(), data["exported_at"].as_str()), (Some("deappje-export"), Some(1), Some("2026-11-05T12:00:00Z")));
+    assert_eq!((data["exported_by"].as_str(), data["group"]["name"].as_str()), (Some(ANNA.to_string().as_str()), Some("Us")));
+    let objects = data["objects"].as_array().unwrap();
+    let held = block_on(a.core.list_objects(g));
+    assert_eq!(objects.len(), held.iter().filter(|o| !matches!(o.body, ObjectBody::InviteSecret(_))).count());
+    assert_eq!(objects.len() as u32, bundle.objects);
+    assert!(held.iter().any(|o| matches!(o.body, ObjectBody::InviteSecret(_))) && objects.iter().all(|o| o["type"] != "invite_secret"));
+    let of = |id: Uuid| objects.iter().find(|o| o["id"] == id.to_string()).unwrap_or_else(|| panic!("{id} in data.json"));
+    let photo_json = of(picture);
+    assert_eq!((photo_json["type"].as_str(), photo_json["parent_id"].as_str(), photo_json["author"].as_str()), (Some("photo"), Some(post.to_string().as_str()), Some(ANNA.to_string().as_str())));
+    assert_eq!(photo_json["fields"]["thumbnail"], format!("media/{picture}.jpg"));
+    assert_eq!(photo_json["fields"]["full"]["content_key"].as_str().map(str::len), Some(64), "hexadecimal");
+    assert_eq!(photo_json["fields"]["full"]["sha256"].as_str(), Some(file.sha256.iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()));
+    assert_eq!(of(post)["fields"]["text"], "Hello & <welcome>");
+    assert_eq!((of(post)["authored_at"].as_str(), of(post)["authored_at_ms"].as_i64(), of(post)["parent_id"].is_null()), (Some("2026-11-05T12:00:00Z"), Some(NOON), true));
+    assert_eq!(of(me)["fields"]["birthday"]["year"], 1990);
+    assert_eq!(data["notes"][note.to_string()], "socks\npassport\n");
+    assert!(objects.iter().any(|o| o["type"] == "note_update" && o["fields"]["update"].is_string()));
+
+    // The same on the other device, apart from who exported.
+    let other: std::collections::BTreeMap<String, Vec<u8>> = crate::zip::read_stored(&block_on(b.core.export_group(g)).unwrap().bytes).unwrap().into_iter().collect();
+    let other_data: serde_json::Value = serde_json::from_slice(&other[&format!("{dir}/data.json")]).unwrap();
+    assert_eq!(other_data["objects"], data["objects"]);
+    assert_eq!(other_data["exported_by"].as_str(), Some(BOB.to_string().as_str()));
+    server.set_outage(false);
+
+    // Everything: every group the device holds a key of, a subgroup named
+    // under its parent; a group it holds nothing of is refused.
+    let sub = block_on(a.core.create_group(Some(g))).unwrap();
+    a.create(sub, None, ObjectBody::GroupProfile(GroupProfile { name: "Side chat".into(), kind: GroupKind::Chat, ..Default::default() }));
+    a.sync();
+    let all = block_on(a.core.export_all());
+    // To look at one: run the test with DEAPPJE_EXPORT_DUMP=<path>.zip.
+    if let Ok(path) = std::env::var("DEAPPJE_EXPORT_DUMP") {
+        std::fs::write(path, &all.bytes).unwrap();
+    }
+    assert_eq!((all.file_name.as_str(), all.groups, all.objects), ("deappje-export-2026-11-05.zip", 2, bundle.objects + 1));
+    let files: std::collections::BTreeMap<String, Vec<u8>> = crate::zip::read_stored(&all.bytes).unwrap().into_iter().collect();
+    let sub_dir = format!("side-chat-{}", &sub.simple().to_string()[..8]);
+    assert!(files.contains_key(&format!("{sub_dir}/data.json")) && files.contains_key(&format!("{dir}/data.json")));
+    assert!(String::from_utf8_lossy(&files["index.html"]).contains("Side chat</a> <small>in Us</small>"));
+    assert_eq!(block_on(b.core.export_all()).groups, 1, "Bob is not in the subgroup");
+    assert!(matches!(block_on(b.core.export_group(sub)), Err(CoreError::NoKey { .. })));
+}

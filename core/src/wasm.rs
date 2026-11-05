@@ -425,6 +425,20 @@ export interface GroupUnread {
     sections: SectionUnread[];
 }
 
+/**
+ * An export: a ZIP archive a person reads without the app (`index.html` per group, the objects as `data.json`,
+ * avatars and thumbnails as image files; `README.txt` in it says what is where).
+ */
+export interface ExportBundle {
+    /** `deappje-<group>-<date>.zip`. */
+    file_name: string;
+    /** `application/zip`. */
+    mime_type: string;
+    bytes: Uint8Array;
+    groups: number;
+    objects: number;
+}
+
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
     kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
@@ -687,6 +701,10 @@ fn report_to_js(r: &SyncReport) -> JsValue {
         .set("edits_dropped", dropped)
         .set("retention_swept", swept)
         .done()
+}
+
+fn export_to_js(e: &crate::export::ExportBundle) -> JsValue {
+    Obj::new().set("file_name", e.file_name.as_str()).set("mime_type", e.mime_type.as_str()).set("bytes", Uint8Array::from(e.bytes.as_slice())).set("groups", f64::from(e.groups)).set("objects", f64::from(e.objects)).done()
 }
 
 fn list<T>(items: &[T], one: impl Fn(&T) -> JsValue) -> JsValue {
@@ -1086,6 +1104,19 @@ impl WasmCore {
         let section = if section.is_undefined() || section.is_null() { None } else { Some(deserialize(section, "section")?) };
         self.inner.mark_seen(id(&group_id, "groupId")?, section).await;
         Ok(done())
+    }
+
+    /// Everything this device holds of one group, as a ZIP archive a
+    /// person can read without the app. Asks the server nothing.
+    #[wasm_bindgen(js_name = exportGroup, unchecked_return_type = "ExportBundle")]
+    pub async fn export_group(&self, group_id: String) -> Result<JsValue, JsValue> {
+        Ok(export_to_js(&self.inner.export_group(id(&group_id, "groupId")?).await.map_err(js_error)?))
+    }
+
+    /// Everything this device holds, every group in one archive.
+    #[wasm_bindgen(js_name = exportAll, unchecked_return_type = "ExportBundle")]
+    pub async fn export_all(&self) -> Result<JsValue, JsValue> {
+        Ok(export_to_js(&self.inner.export_all().await))
     }
 
     // ---- Notes ----

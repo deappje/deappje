@@ -125,6 +125,12 @@ pub fn stamp(ms: i64) -> String {
     format!("{} {:02}:{:02} UTC", Date::of_ms(ms).iso(), minutes / 60, minutes % 60)
 }
 
+/// `YYYY-MM-DDTHH:MM:SSZ` (ISO 8601), for a program to read.
+pub fn iso_instant(ms: i64) -> String {
+    let seconds = ms.rem_euclid(DAY_MS) / 1000;
+    format!("{}T{:02}:{:02}:{:02}Z", Date::of_ms(ms).iso(), seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +185,6 @@ mod tests {
         assert_eq!(months_before(at(2026, 1, 15, 0), 2), at(2025, 11, 15, 0));
         assert_eq!(months_before(at(2026, 1, 15, 0), 0), at(2026, 1, 15, 0));
         assert_eq!(stamp(at(2026, 11, 5, 14) + 7 * 60_000), "2026-11-05 14:07 UTC");
+        assert_eq!(iso_instant(at(2026, 11, 5, 14) + 7 * 60_000 + 9_999), "2026-11-05T14:07:09Z");
     }
 }

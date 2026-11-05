@@ -23,7 +23,8 @@
 //! device holds that every shell shows and none computes: [`civil`]
 //! (dates), [`timeline`], [`calendar`], [`money`] (shares, balances,
 //! settle up), [`polls`] (tallies), [`unread`] (counts against this
-//! device's markers).
+//! device's markers), [`export`] (the bundle a person reads without the
+//! app, a [`zip`] written by hand).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -34,6 +35,7 @@ pub mod civil;
 pub mod connect;
 pub mod crypto;
 pub mod envelope;
+pub mod export;
 pub mod facade;
 pub mod harness;
 pub mod ids;
@@ -59,6 +61,7 @@ pub mod types;
 pub mod unread;
 pub mod wasm;
 pub mod wire;
+pub mod zip;
 
 #[cfg(not(target_arch = "wasm32"))]
 uniffi::setup_scaffolding!();

@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::{Core, CoreError, Inner, ObjectView};
 use crate::calendar::CalendarEntry;
 use crate::civil::{DAY_MS, Date};
+use crate::export::{ExportBundle, GroupData, Origin};
 use crate::money::{ExpenseShare, PoolBalances};
 use crate::polls::PollTally;
 use crate::shell::Storage;
@@ -109,6 +110,23 @@ impl Inner {
             }
         }
         ids.into_iter().filter_map(|id| self.view(group_id, id)).collect()
+    }
+
+    /// A group as the export takes it: every object the device can open
+    /// and every note's text.
+    fn export_data(&mut self, group_id: Uuid) -> GroupData {
+        let objects = self.views(group_id);
+        let mut notes = std::collections::BTreeMap::new();
+        for note in objects.iter().filter(|o| matches!(o.body, super::ObjectBody::Note(_))) {
+            if let Ok(doc) = self.syncer().open_note(group_id, note.id) {
+                notes.insert(note.id, doc.text());
+            }
+        }
+        GroupData { group_id, parent_group_id: self.parents.get(&group_id).copied(), objects, notes }
+    }
+
+    fn export_origin(&self) -> Origin {
+        Origin { exported_at_ms: self.now(), user_id: self.user_id, device_id: self.device_id, fingerprint: crate::trust::fingerprint(&crate::shell::DeviceKeyExt::public_key(&*self.device_key)) }
     }
 
     fn unread_of(&self, group_id: Uuid) -> GroupUnread {
@@ -231,5 +249,31 @@ impl Core {
             seen.mark(section, head);
             inner.save_seen(group_id);
         }
+    }
+
+    // ---- Export ----
+
+    /// Everything this device holds of one group, as a file a person can
+    /// read without the app ([`crate::export`]): a ZIP archive with a page
+    /// to read in any browser, the group's objects as JSON and its avatars
+    /// and thumbnails as image files. Its subgroups are groups of their
+    /// own and not in it. Asks the server nothing. `NoKey` when the device
+    /// holds no key of the group.
+    pub async fn export_group(&self, group_id: Uuid) -> Result<ExportBundle, CoreError> {
+        let mut inner = self.inner.lock().await;
+        if !inner.keyring.holds(group_id) || inner.store.group(group_id).is_none() {
+            return Err(CoreError::NoKey { group_id });
+        }
+        let group = inner.export_data(group_id);
+        Ok(crate::export::bundle(&[group], &inner.export_origin(), false))
+    }
+
+    /// Everything this device holds, every group it has a key of in one
+    /// archive: the backup, since the server keeps nothing for long.
+    pub async fn export_all(&self) -> ExportBundle {
+        let mut inner = self.inner.lock().await;
+        let ids: Vec<Uuid> = inner.store.groups().into_iter().filter(|g| inner.keyring.holds(*g)).collect();
+        let groups: Vec<GroupData> = ids.into_iter().map(|g| inner.export_data(g)).collect();
+        crate::export::bundle(&groups, &inner.export_origin(), true)
     }
 }
