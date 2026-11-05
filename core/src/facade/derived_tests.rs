@@ -705,3 +705,161 @@ fn f77_a_scan_approves_the_requests_whose_key_hashes_to_the_code() {
     assert_eq!(block_on(a.core.approve_pairing(code3)).unwrap().len(), 2);
     assert_eq!(a3.sync().keys_received.len(), 2);
 }
+
+// ---- F78: devices; F79: deleting a group and an account ----
+
+fn api_code<T: std::fmt::Debug>(result: Result<T, CoreError>) -> String {
+    match result {
+        Err(CoreError::Api { code, .. }) => code,
+        other => panic!("an api refusal, not {other:?}"),
+    }
+}
+
+/// `device` asks for the keys of the groups it has none of, and `holder`
+/// approves everything pending.
+fn pair(holder: &Device, device: &Device) {
+    device.sync();
+    for request in block_on(holder.core.pending_key_requests()).unwrap() {
+        block_on(holder.core.approve_key_request(request.request_id)).unwrap();
+    }
+    device.sync();
+    holder.sync();
+    device.sync();
+}
+
+#[test]
+fn f78_listing_and_removing_devices() {
+    let (server, a, b, g) = two_in_a_group();
+    let a2 = Device::new(&server, 3, ANNA, NOON);
+    pair(&a, &a2);
+    let (id_a, id_a2, id_b) = (block_on(a.core.device_id()), block_on(a2.core.device_id()), block_on(b.core.device_id()));
+
+    // Every holder of the group's keys, with what its screen shows.
+    let mut devices = block_on(a.core.list_devices(g)).unwrap();
+    devices.sort_by_key(|d| [id_a, id_a2, id_b].iter().position(|id| *id == d.device_id));
+    assert_eq!(devices.iter().map(|d| (d.device_id, d.user_id, d.this_device)).collect::<Vec<_>>(), vec![(id_a, ANNA, true), (id_a2, ANNA, false), (id_b, BOB, false)]);
+    assert_eq!(devices.iter().map(|d| d.fingerprint.clone()).collect::<Vec<_>>(), [&a, &a2, &b].map(|d| block_on(d.core.fingerprint())).to_vec());
+    assert_eq!(devices[0].platform, "ios");
+
+    // Only its owner removes a device.
+    assert_eq!(api_code(block_on(b.core.remove_device(id_a2))), "permission_denied");
+    assert_eq!(api_code(block_on(a.core.remove_device(Uuid::from_u128(404)))), "not_found");
+
+    // Anna's second phone is lost: she removes it, is told which groups it
+    // held, and rotates them. It gets nothing that is written after.
+    assert_eq!(block_on(a.core.remove_device(id_a2)).unwrap(), vec![g]);
+    assert_eq!(block_on(a.core.list_devices(g)).unwrap().len(), 2);
+    block_on(a.core.rotate_keys(g)).unwrap();
+    let after = a.create(g, None, ObjectBody::Post(Post { text: "after".into() }));
+    a.sync();
+    b.sync();
+    assert!(block_on(b.core.read_object(g, after)).is_some());
+    assert!(block_on(a2.core.sync()).is_err(), "the server knows no such device");
+    assert!(block_on(a2.core.read_object(g, after)).is_none());
+
+    // A browser that is not remembered removes itself before it signs out:
+    // it forgets every group and key, and comes back as a new device.
+    let w = Device::new(&server, 4, ANNA, NOON);
+    pair(&a, &w);
+    let id_w = block_on(w.core.device_id());
+    assert!(block_on(w.core.read_object(g, after)).is_some());
+    assert_eq!(block_on(w.core.remove_device(id_w)).unwrap(), Vec::<Uuid>::new());
+    assert!(block_on(w.core.list_objects(g)).is_empty());
+    assert!(w.storage.keys("g/".to_owned()).is_empty() && w.storage.keys("k/".to_owned()).is_empty() && w.storage.keys("u/".to_owned()).is_empty());
+    assert!(block_on(a.core.list_devices(g)).unwrap().iter().all(|d| d.device_id != id_w));
+    block_on(w.core.logout()).unwrap();
+    assert!(block_on(w.core.restore_session()).unwrap().is_none());
+}
+
+#[test]
+fn f79_deleting_a_group_and_an_account() {
+    let (server, a, b, g) = two_in_a_group();
+    let carol = Uuid::from_u128(0xCA401);
+    let c = Device::new(&server, 5, carol, NOON);
+
+    // A subgroup, and Bob added to it without an invite: his phone asks for
+    // its keys like for any group.
+    let sub = block_on(a.core.create_group(Some(g))).unwrap();
+    a.create(sub, None, ObjectBody::GroupProfile(GroupProfile { name: "Side".into(), ..Default::default() }));
+    a.sync();
+    assert_eq!(api_code(block_on(a.core.add_member(g, BOB, "member".into()))), "failed_precondition", "a group is joined by invite");
+    assert_eq!(api_code(block_on(a.core.add_member(sub, carol, "member".into()))), "failed_precondition", "not in the parent");
+    assert_eq!(api_code(block_on(a.core.add_member(sub, BOB, "admin".into()))), "invalid_argument");
+    assert_eq!(api_code(block_on(b.core.add_member(sub, BOB, "member".into()))), "permission_denied");
+    let membership = block_on(a.core.add_member(sub, BOB, "viewer".into())).unwrap();
+    assert_eq!((membership.group_id, membership.user_id, membership.role.as_str()), (sub, BOB, "viewer"));
+    assert_eq!(block_on(a.core.add_member(sub, BOB, "member".into())).unwrap().role, "viewer", "a member already: as they are");
+    pair(&a, &b);
+    assert_eq!(block_on(b.core.list_objects(sub)).len(), 1);
+
+    // Only an admin deletes a group. Deleted, it and its subgroup are gone
+    // for everyone: from the list, from the server, from the bucket, and
+    // from this device at once.
+    let picture = a.create(g, None, ObjectBody::Post(Post { text: "with a file".into() }));
+    block_on(a.core.upload_file(g, picture, "file".into(), vec![1; 16])).unwrap();
+    a.sync();
+    b.sync();
+    assert_eq!(api_code(block_on(b.core.delete_group(g))), "permission_denied");
+    assert_eq!(api_code(block_on(a.core.delete_group(Uuid::from_u128(404)))), "not_found");
+    block_on(a.core.delete_group(g)).unwrap();
+    assert!(block_on(a.core.list_groups()).unwrap().is_empty());
+    assert!(block_on(a.core.list_objects(g)).is_empty() && block_on(a.core.list_objects(sub)).is_empty());
+    assert!(a.storage.keys("g/".to_owned()).is_empty() && a.storage.keys("k/".to_owned()).is_empty() && a.storage.keys("t/".to_owned()).is_empty());
+    assert!(!server.bucket_has(&blob_key(g, picture, "file")));
+    assert!(server.relay.log(g).is_empty() && server.devices.holders(g).is_empty() && server.devices.holders(sub).is_empty());
+    // Bob's phone learns of it at its next sync and forgets both too.
+    assert!(!block_on(b.core.list_objects(g)).is_empty());
+    let report = b.sync();
+    let mut deleted = report.groups_deleted.clone();
+    deleted.sort();
+    let mut expected = vec![g, sub];
+    expected.sort();
+    assert_eq!(deleted, expected, "{report:?}");
+    assert!(block_on(b.core.list_objects(g)).is_empty() && b.storage.keys("g/".to_owned()).is_empty() && b.storage.keys("k/".to_owned()).is_empty());
+    assert!(b.sync().groups_deleted.is_empty(), "once");
+
+    // A group one was removed from is not deleted: what the device held stays.
+    let kept = block_on(a.core.create_group(None)).unwrap();
+    a.create(kept, None, ObjectBody::GroupProfile(GroupProfile { name: "Kept".into(), ..Default::default() }));
+    a.sync();
+    join(&a, &b, kept);
+    block_on(a.core.remove_member(kept, BOB)).unwrap();
+    let report = b.sync();
+    assert!(report.groups_deleted.is_empty() && !block_on(b.core.list_objects(kept)).is_empty(), "{report:?}");
+
+    // Account deletion. Anna is the only admin of `kept` (Carol a member,
+    // Bob back as a viewer), the only member of `alone`, and a plain member
+    // of Carol's group.
+    join(&a, &c, kept);
+    join(&a, &b, kept);
+    block_on(a.core.set_member_role(kept, BOB, "viewer".into())).unwrap();
+    let alone = block_on(a.core.create_group(None)).unwrap();
+    let carols = block_on(c.core.create_group(None)).unwrap();
+    c.create(carols, None, ObjectBody::GroupProfile(GroupProfile { name: "Carol's".into(), ..Default::default() }));
+    c.sync();
+    join(&c, &a, carols);
+    a.sync();
+    let purge = block_on(a.core.delete_account()).unwrap();
+    assert!(purge.starts_with("upr_"), "{purge}");
+    // This device: signed out, nothing held.
+    assert_eq!(block_on(a.core.user_id()), None);
+    assert!(block_on(a.core.restore_session()).unwrap().is_none());
+    assert!(a.secrets.get_secret(SECRET_SESSION_TOKEN.to_owned()).is_none());
+    assert!(a.storage.keys("g/".to_owned()).is_empty() && a.storage.keys("k/".to_owned()).is_empty());
+    assert!(matches!(block_on(a.core.create_object(kept, None, ObjectBody::Post(Post { text: "no".into() }))), Err(CoreError::NotSignedIn)));
+    // The server: the earliest member is the admin now, the group she was
+    // alone in is gone, she is in nobody's list, her device holds no key.
+    let mut members = block_on(c.core.list_members(kept)).unwrap();
+    members.sort_by_key(|m| m.user_id);
+    assert_eq!(members.iter().map(|m| (m.user_id, m.role.as_str())).collect::<Vec<_>>(), vec![(BOB, "viewer"), (carol, "admin")]);
+    assert_eq!(block_on(c.core.list_members(carols)).unwrap().iter().map(|m| m.user_id).collect::<Vec<_>>(), vec![carol]);
+    assert!(server.devices.holders(alone).is_empty());
+    assert!(block_on(c.core.list_devices(kept)).unwrap().iter().all(|d| d.user_id != ANNA));
+    // The others go on, and are told to rotate.
+    assert!(server.devices.take_wakeups(block_on(c.core.device_id())).iter().any(|w| matches!(w, crate::harness::DeviceWakeup::Rotate { group_id } if *group_id == kept)));
+    block_on(c.core.rotate_keys(kept)).unwrap();
+    let post = c.create(kept, None, ObjectBody::Post(Post { text: "we go on".into() }));
+    c.sync();
+    b.sync();
+    assert!(block_on(b.core.read_object(kept, post)).is_some());
+}

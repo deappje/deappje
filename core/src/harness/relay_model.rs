@@ -261,6 +261,26 @@ impl RelayModel {
         }
     }
 
+    /// `DeviceLeftGroup` for every group: a removed device's rows go, and
+    /// the relay no longer knows it.
+    pub fn remove_device(&self, device_id: Uuid) {
+        let mut inner = self.inner.lock().expect("no poison");
+        inner.devices.retain(|(_, d), _| *d != device_id);
+        inner.device_user.remove(&device_id);
+        inner.wakeups.remove(&device_id);
+    }
+
+    /// `PurgeGroupObjectsRequest`: every row, the head, every device row
+    /// and history request of the group go, and its members with them.
+    pub fn purge_group(&self, group_id: Uuid) {
+        let mut inner = self.inner.lock().expect("no poison");
+        inner.objects.retain(|_, o| o.group_id != group_id);
+        inner.heads.remove(&group_id);
+        inner.devices.retain(|(g, _), _| *g != group_id);
+        inner.requests.retain(|_, r| r.group_id != group_id);
+        inner.members.retain(|(g, _), _| *g != group_id);
+    }
+
     /// The clock.
     pub fn now_ms(&self) -> i64 {
         self.inner.lock().expect("no poison").now_ms

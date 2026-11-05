@@ -177,6 +177,79 @@ impl ModelServer {
         g.members.get(&(group_id, user_id)).map(|(id, role, joined)| proto::Membership { id: id.to_string(), group_id: group_id.to_string(), user_id: user_id.to_string(), role: role_name(*role).to_owned(), joined_at_ms: *joined })
     }
 
+    /// The group and every subgroup under it, the deepest last.
+    fn subtree(&self, group_id: Uuid) -> Vec<Uuid> {
+        let groups = self.groups.lock().unwrap();
+        let mut out = vec![group_id];
+        let mut at = 0;
+        while at < out.len() {
+            let parent = out[at];
+            out.extend(groups.groups.iter().filter(|(_, g)| g.parent == Some(parent)).map(|(id, _)| *id));
+            at += 1;
+        }
+        out
+    }
+
+    /// `DeleteGroupRequest` and its purge, all at once (the real one is a
+    /// processing object that drains over passes, `02-group.md`): the
+    /// group and its subgroups stop answering any membership, and their
+    /// rows, files, keys and invites go.
+    fn purge_group(&self, group_id: Uuid) {
+        for id in self.subtree(group_id) {
+            {
+                let mut g = self.groups.lock().unwrap();
+                g.groups.remove(&id);
+                g.members.retain(|(gid, _), _| *gid != id);
+                g.invites.retain(|_, i| i.group_id != id);
+            }
+            self.relay.purge_group(id);
+            self.devices.purge_group(id);
+            let prefix = format!("g/{id}/");
+            self.bucket.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+        }
+    }
+
+    /// `DeleteAccountRequest` and its purge, all at once (`02-group.md`,
+    /// `user_purge`): the user leaves every group, the deepest subgroup
+    /// first; a group they were the only member of is deleted, one they
+    /// were the only admin of gets its earliest member (or, with none, its
+    /// earliest viewer) as admin; their devices go, and their sessions
+    /// with the identity.
+    fn purge_user(&self, user: Uuid) {
+        let depth = |groups: &Groups, mut id: Uuid| {
+            let mut depth = 0;
+            while let Some(parent) = groups.groups.get(&id).and_then(|g| g.parent) {
+                depth += 1;
+                id = parent;
+            }
+            depth
+        };
+        loop {
+            let next = {
+                let g = self.groups.lock().unwrap();
+                g.members.keys().filter(|(_, u)| *u == user).map(|(gid, _)| *gid).max_by_key(|gid| (depth(&g, *gid), *gid))
+            };
+            let Some(group_id) = next else { break };
+            let others: Vec<(Uuid, Role, i64)> = self.groups.lock().unwrap().members.iter().filter(|((gid, u), _)| *gid == group_id && *u != user).map(|((_, u), (_, role, joined))| (*u, *role, *joined)).collect();
+            if others.is_empty() {
+                self.purge_group(group_id);
+                continue;
+            }
+            let only_admin = self.groups.lock().unwrap().members.get(&(group_id, user)).is_some_and(|m| m.1 == Role::Admin) && !others.iter().any(|(_, role, _)| *role == Role::Admin);
+            if only_admin {
+                let earliest = |role: Role| others.iter().filter(|(_, r, _)| *r == role).min_by_key(|(u, _, joined)| (*joined, *u)).map(|(u, _, joined)| (*u, *joined));
+                if let Some((heir, joined)) = earliest(Role::Member).or_else(|| earliest(Role::Viewer)) {
+                    self.set_member(group_id, heir, Role::Admin, joined);
+                }
+            }
+            self.drop_member(group_id, user);
+        }
+        for device in self.devices.purge_user(user) {
+            self.relay.remove_device(device);
+        }
+        self.sessions.lock().unwrap().retain(|_, u| *u != user);
+    }
+
     fn require_role(&self, group_id: Uuid, user_id: Uuid) -> Result<Role, ApiError> {
         self.groups.lock().unwrap().members.get(&(group_id, user_id)).map(|m| m.1).ok_or_else(|| err(Code::PermissionDenied, "not a member of this group"))
     }
@@ -229,12 +302,11 @@ impl ModelServer {
             "GetGroup" => {
                 let r = proto::GetGroupRequest::decode(body).map_err(decode)?;
                 let id = uuid(&r.group_id, "group_id")?;
-                self.require_role(id, user)?;
-                let (g, role) = {
-                    let groups = self.groups.lock().unwrap();
-                    (groups.groups.get(&id).cloned().ok_or_else(|| err(Code::NotFound, "group not found"))?, groups.members.get(&(id, user)).map(|m| m.1))
-                };
-                proto::GetGroupResponse { group: Some(self.group_msg(id, &g, role)) }.encode()
+                // As the handler: a group that is gone is `not_found` to
+                // anyone, a live one `permission_denied` to a stranger.
+                let g = self.groups.lock().unwrap().groups.get(&id).cloned().ok_or_else(|| err(Code::NotFound, "group not found"))?;
+                let role = self.require_role(id, user)?;
+                proto::GetGroupResponse { group: Some(self.group_msg(id, &g, Some(role))) }.encode()
             }
             "CreateInvite" => {
                 let r = proto::CreateInviteRequest::decode(body).map_err(decode)?;
@@ -305,6 +377,40 @@ impl ModelServer {
                 let joined = self.membership(group_id, target).ok_or_else(|| err(Code::NotFound, "not a member"))?.joined_at_ms;
                 self.set_member(group_id, target, role, joined);
                 proto::SetMemberRoleResponse { membership: self.membership(group_id, target) }.encode()
+            }
+            "AddMember" => {
+                let r = proto::AddMemberRequest::decode(body).map_err(decode)?;
+                let (group_id, target) = (uuid(&r.group_id, "group_id")?, uuid(&r.user_id, "user_id")?);
+                let role = match role_of(&r.role)? {
+                    Role::Admin => return Err(err(Code::InvalidArgument, "a joiner is a member or a viewer; promote with SetMemberRole")),
+                    role => role,
+                };
+                let parent = self.groups.lock().unwrap().groups.get(&group_id).ok_or_else(|| err(Code::NotFound, "group not found"))?.parent;
+                let parent = parent.ok_or_else(|| err(Code::FailedPrecondition, "members are added to a subgroup only; a group is joined by invite"))?;
+                if self.require_role(group_id, user)? == Role::Viewer {
+                    return Err(err(Code::PermissionDenied, "only an admin or member of the subgroup adds members"));
+                }
+                if self.membership(parent, target).is_none() {
+                    return Err(err(Code::FailedPrecondition, "the user is not a member of the parent group"));
+                }
+                if self.membership(group_id, target).is_none() {
+                    self.set_member(group_id, target, role, now);
+                }
+                proto::AddMemberResponse { membership: self.membership(group_id, target) }.encode()
+            }
+            "DeleteGroup" => {
+                let r = proto::DeleteGroupRequest::decode(body).map_err(decode)?;
+                let id = uuid(&r.group_id, "group_id")?;
+                let g = self.groups.lock().unwrap().groups.get(&id).cloned().ok_or_else(|| err(Code::NotFound, "group not found"))?;
+                if self.require_role(id, user)? != Role::Admin {
+                    return Err(err(Code::PermissionDenied, "only an admin may do this"));
+                }
+                self.purge_group(id);
+                proto::DeleteGroupResponse { group: Some(proto::Group { deleted_at_ms: now, ..self.group_msg(id, &g, None) }) }.encode()
+            }
+            "DeleteAccount" => {
+                self.purge_user(user);
+                proto::DeleteAccountResponse { purge_id: format!("upr_{}", user.simple()) }.encode()
             }
             "LeaveGroup" => {
                 let r = proto::LeaveGroupRequest::decode(body).map_err(decode)?;
@@ -444,6 +550,20 @@ impl ModelServer {
                 let r = proto::GetWrappedKeysRequest::decode(body).map_err(decode)?;
                 let keys = self.devices.get_wrapped_keys(uuid(&r.device_id, "device_id")?, uuid_opt(&r.group_id, "group_id")?).await?;
                 proto::GetWrappedKeysResponse { keys: keys.into_iter().map(wrapped_key_to).collect() }.encode()
+            }
+            "RemoveDevice" => {
+                // The owner drops one of their devices, not only the one
+                // calling: its keys and requests go, and `relay` stops
+                // waiting for its acks (`DeviceLeftGroup`).
+                let r = proto::RemoveDeviceRequest::decode(body).map_err(decode)?;
+                let device_id = uuid(&r.device_id, "device_id")?;
+                let device = self.devices.device(device_id).ok_or_else(|| err(Code::NotFound, "device not registered"))?;
+                if device.user_id != user {
+                    return Err(err(Code::PermissionDenied, "not your device"));
+                }
+                self.devices.remove_device(device_id);
+                self.relay.remove_device(device_id);
+                proto::RemoveDeviceResponse { device: Some(proto::Device { id: r.device_id, user_id: user.to_string(), public_key: device.public_key, platform: device.platform, ..Default::default() }) }.encode()
             }
             other => return Err(err(Code::NotFound, format!("device.v1.DeviceService/{other}"))),
         })

@@ -23,7 +23,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::Membership;
-use crate::facade::{Core, CoreError, GroupView, JoinResult, PendingRequestView, SyncReport};
+use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, PendingRequestView, SyncReport};
 use crate::harness::ModelServer;
 use crate::kratos::{Identity, LoginStart};
 use crate::shell::{Clock, DeviceKey, Random, Secrets, SoftwareDeviceKey, Storage};
@@ -134,6 +134,17 @@ export interface Membership {
     joined_at_ms: number;
 }
 
+/** A device that holds a group's keys. */
+export interface DeviceView {
+    device_id: string;
+    user_id: string;
+    platform: string;
+    /** The fingerprint of its public key, what its own screen shows. */
+    fingerprint: string;
+    /** Whether it is the device asking. */
+    this_device: boolean;
+}
+
 /** What joining through a link did: the key request waits for a holder's approval. */
 export interface JoinResult {
     group_id: string;
@@ -188,6 +199,8 @@ export interface SyncReport {
     edits_dropped: DroppedEdit[];
     /** Messages this sync deleted for their age (`message_retention_months`), per group. */
     retention_swept: RetentionSweep[];
+    /** Groups this device held that an admin deleted: forgotten here too. */
+    groups_deleted: string[];
 }
 
 /** Messages a sync deleted because they outlived the group's retention: this device was the first to notice. */
@@ -683,6 +696,10 @@ fn membership_to_js(m: &Membership) -> JsValue {
     Obj::new().id("id", m.id).id("group_id", m.group_id).id("user_id", m.user_id).set("role", m.role.as_str()).ms("joined_at_ms", m.joined_at_ms).done()
 }
 
+fn device_to_js(d: &DeviceView) -> JsValue {
+    Obj::new().id("device_id", d.device_id).id("user_id", d.user_id).set("platform", d.platform.as_str()).set("fingerprint", d.fingerprint.as_str()).set("this_device", d.this_device).done()
+}
+
 fn join_to_js(j: &JoinResult) -> JsValue {
     Obj::new().id("group_id", j.group_id).id("request_id", j.request_id).done()
 }
@@ -715,6 +732,7 @@ fn report_to_js(r: &SyncReport) -> JsValue {
         .set("history_served", f64::from(r.history_served))
         .set("edits_dropped", dropped)
         .set("retention_swept", swept)
+        .ids("groups_deleted", &r.groups_deleted)
         .done()
 }
 
@@ -937,6 +955,47 @@ impl WasmCore {
     pub async fn leave_group(&self, group_id: String) -> Result<JsValue, JsValue> {
         self.inner.leave_group(id(&group_id, "groupId")?).await.map_err(js_error)?;
         Ok(done())
+    }
+
+    /// Adds a member of the parent group to a subgroup, as `member` or
+    /// `viewer`, without an invite. Their devices ask for its keys at their
+    /// next sync.
+    #[wasm_bindgen(js_name = addMember, unchecked_return_type = "Membership")]
+    pub async fn add_member(&self, group_id: String, user_id: String, role: String) -> Result<JsValue, JsValue> {
+        Ok(membership_to_js(&self.inner.add_member(id(&group_id, "groupId")?, id(&user_id, "userId")?, role).await.map_err(js_error)?))
+    }
+
+    /// Deletes a group and its subgroups for everyone, an admin's call;
+    /// this device forgets them at once.
+    #[wasm_bindgen(js_name = deleteGroup, unchecked_return_type = "undefined")]
+    pub async fn delete_group(&self, group_id: String) -> Result<JsValue, JsValue> {
+        self.inner.delete_group(id(&group_id, "groupId")?).await.map_err(js_error)?;
+        Ok(done())
+    }
+
+    /// The devices that hold a key of the group, with their fingerprints.
+    #[wasm_bindgen(js_name = listDevices, unchecked_return_type = "DeviceView[]")]
+    pub async fn list_devices(&self, group_id: String) -> Result<JsValue, JsValue> {
+        Ok(list(&self.inner.list_devices(id(&group_id, "groupId")?).await.map_err(js_error)?, device_to_js))
+    }
+
+    /// Removes one of the signed-in user's devices from the server.
+    /// Answers the groups whose keys it held and this device can rotate
+    /// (`rotateKeys`). Removing this very device (a browser that is not
+    /// remembered, before it signs out) makes it forget every group and
+    /// key; the answer is empty then.
+    #[wasm_bindgen(js_name = removeDevice, unchecked_return_type = "string[]")]
+    pub async fn remove_device(&self, device_id: String) -> Result<JsValue, JsValue> {
+        let groups = self.inner.remove_device(id(&device_id, "deviceId")?).await.map_err(js_error)?;
+        Ok(groups.iter().map(|g| JsValue::from_str(&g.to_string())).collect::<Array>().into())
+    }
+
+    /// Deletes the signed-in user's account for good; answers the id of
+    /// the purge that does it. This device forgets every group and key and
+    /// is signed out.
+    #[wasm_bindgen(js_name = deleteAccount, unchecked_return_type = "string")]
+    pub async fn delete_account(&self) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_str(&self.inner.delete_account().await.map_err(js_error)?))
     }
 
     /// An invite link (`/join/<code>#<secret>`, to be prefixed with the

@@ -192,6 +192,39 @@ impl DevicesModel {
         inner.requests.retain(|_, r| r.device_id != device_id);
     }
 
+    /// `PurgeGroupKeysRequest`: every wrapped key and key request of the
+    /// group goes, and its members with them. Nobody is told to rotate: the
+    /// group is gone.
+    pub fn purge_group(&self, group_id: Uuid) {
+        let mut inner = self.inner.lock().expect("no poison");
+        inner.keys.retain(|k| k.group_id != group_id);
+        inner.requests.retain(|_, r| r.group_id != group_id);
+        inner.members.retain(|(g, _), _| *g != group_id);
+    }
+
+    /// `PurgeUserDevicesRequest`: every device of the user goes, with its
+    /// keys and requests. Answers the devices that went.
+    pub fn purge_user(&self, user_id: Uuid) -> Vec<Uuid> {
+        let mut inner = self.inner.lock().expect("no poison");
+        let gone: Vec<Uuid> = inner.devices.iter().filter(|(_, d)| d.user_id == user_id).map(|(id, _)| *id).collect();
+        inner.devices.retain(|id, _| !gone.contains(id));
+        inner.keys.retain(|k| !gone.contains(&k.device_id));
+        inner.requests.retain(|_, r| !gone.contains(&r.device_id));
+        inner.sessions.retain(|_, u| *u != user_id);
+        gone
+    }
+
+    /// The user a device is registered to, if it is registered.
+    pub fn owner(&self, device_id: Uuid) -> Option<Uuid> {
+        self.inner.lock().expect("no poison").devices.get(&device_id).map(|d| d.user_id)
+    }
+
+    /// A device as its owner sees it: its public key and platform.
+    pub fn device(&self, device_id: Uuid) -> Option<DeviceInfo> {
+        let inner = self.inner.lock().expect("no poison");
+        inner.devices.get(&device_id).map(|d| inner.info(device_id, d))
+    }
+
     /// A test's hostile server: reports another public key for a device.
     pub fn swap_public_key(&self, device_id: Uuid, public_key: [u8; 32]) {
         if let Some(d) = self.inner.lock().expect("no poison").devices.get_mut(&device_id) {
