@@ -493,7 +493,7 @@ describe("sections", () => {
     const HOUR = 3_600_000;
     // Written out of order: the dates order the calendar.
     const dinner = await a.core.createObject(g, undefined, body("Event", { title: "Dinner", starts: at("2026-12-24T18:00"), ends: at("2026-12-24T20:00"), all_day: false, location: "The Pub", yearly: false, geo: { lat: 52.37, lng: 4.9 } }));
-    await a.core.createObject(g, undefined, body("Event", { title: "Market", starts: Date.UTC(2026, 11, 20), ends: Date.UTC(2026, 11, 21), all_day: true, location: "", yearly: false }));
+    await a.core.createObject(g, undefined, body("Event", { title: "Market", starts: Date.UTC(2026, 11, 20), ends: Date.UTC(2026, 11, 20), all_day: true, location: "", yearly: false }));
     await a.core.createObject(g, undefined, body("Event", { title: "Drinks", starts: at("2026-12-24T16:00"), ends: at("2026-12-24T17:00"), all_day: false, location: "", yearly: false }));
     await syncAll(a, b);
 
@@ -578,17 +578,30 @@ describe("sections", () => {
     expect(entry("Mum").getByText("All day · every year")).toBeDefined();
     await settled();
     const mum = (await seenBy(b, g, "Event")).map((o) => fields<Fields["Event"]>(o)).find((f) => f.title === "Mum");
-    expect(mum).toEqual({ title: "Mum", starts: Date.UTC(2026, 11, 21), ends: Date.UTC(2026, 11, 22), all_day: true, location: "", yearly: true });
+    // One day: it ends on the day it starts, both that day's midnight UTC.
+    expect(mum).toEqual({ title: "Mum", starts: Date.UTC(2026, 11, 21), ends: Date.UTC(2026, 11, 21), all_day: true, location: "", yearly: true });
+    // Several days: the last day's midnight, the day itself included; the form reads it back as written.
+    fill(form(), { Title: "Skiing", Starts: "2026-12-27", Ends: "2026-12-30" });
+    fireEvent.click(form().getByRole("button", { name: "Add the event" }));
+    await waitFor(() => expect(calendar().at(-1)).toEqual(["2026-12-27", "Skiing"]));
+    await settled();
+    const skiing = (await ofType(a, g, "Event")).find((o) => fields<Fields["Event"]>(o).title === "Skiing")!;
+    expect(fields<Fields["Event"]>(skiing)).toMatchObject({ starts: Date.UTC(2026, 11, 27), ends: Date.UTC(2026, 11, 30), all_day: true });
+    expect(entry("Skiing").getByText(/^All day, until .*30/)).toBeDefined();
+    fireEvent.click(entry("Skiing").getByRole("button", { name: "Edit Skiing" }));
+    const days = within(screen.getByRole("form", { name: "Edit Skiing" }));
+    expect([days.getByLabelText("Starts"), days.getByLabelText("Ends")].map((i) => (i as HTMLInputElement).value)).toEqual(["2026-12-27", "2026-12-30"]);
+    fireEvent.click(days.getByRole("button", { name: "Cancel" }));
 
     // A delete, and what the other device planned meanwhile.
     fireEvent.click(entry("Market").getByRole("button", { name: "Delete Market" }));
     await waitFor(() => expect(calendar().flat()).not.toContain("Market"));
     await settled();
-    await b.core.createObject(g, undefined, body("Event", { title: "New Year", starts: Date.UTC(2027, 0, 1), ends: Date.UTC(2027, 0, 2), all_day: true, location: "", yearly: true }));
+    await b.core.createObject(g, undefined, body("Event", { title: "New Year", starts: Date.UTC(2027, 0, 1), ends: Date.UTC(2027, 0, 1), all_day: true, location: "", yearly: true }));
     await b.core.sync();
     focus();
     await waitFor(() => expect(calendar().at(-1)).toEqual(["2027-01-01", "New Year"]));
-    expect((await ofType(b, g, "Event")).map((o) => fields<Fields["Event"]>(o).title).sort()).toEqual(["Christmas dinner", "Concert", "Drinks", "Mum", "New Year"]);
+    expect((await ofType(b, g, "Event")).map((o) => fields<Fields["Event"]>(o).title).sort()).toEqual(["Christmas dinner", "Concert", "Drinks", "Mum", "New Year", "Skiing"]);
     done();
   });
 
