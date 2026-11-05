@@ -134,10 +134,10 @@ Does:
 - **Session and device**: sign in, register this browser as a `web`
   device, sync on load, on focus and every 30 seconds, approve pending key
   requests (fingerprint, platform, whether the invite vouches), join by a
-  pasted or opened invite link. "This browser" shows the fingerprint large
-  and as a QR of that fingerprint, the upload quality for every group
-  without one of its own, and signs out (the core's session, then Kratos's
-  cookie).
+  pasted or opened invite link. "This browser" shows the fingerprint large,
+  the core's pairing code as a QR and as text to copy, the upload quality
+  for every group without one of its own, and signs out (the core's
+  session, then Kratos's cookie).
 - **Groups**: list and create, a subgroup under its parent (made from the
   parent's settings), a group without keys in its waiting state.
 - **A group's sections**, each at its own path: the timeline (posts with
@@ -192,10 +192,12 @@ Does not yet, for other reasons:
   be merged by the shell (`saveNote` ends a session against the note as
   the device holds it then): the editor keeps it, does not save it over
   theirs, and asks. A session that spans a sync is the core's to offer.
-- Logging out a session-only device from the server (the core has no
-  `remove_device`), `navigator.storage.persist()`, and a Web Worker for
-  the core (which is what would make OPFS's synchronous access handles
-  usable and the storage seam truly synchronous).
+- Removing a session-only device from the server when it signs out: the
+  core has `removeDevice` for it now, and the sign-out does not call it
+  yet.
+- `navigator.storage.persist()`, and a Web Worker for the core (which is
+  what would make OPFS's synchronous access handles usable and the
+  storage seam truly synchronous).
 - No map in Places, by decision: no shell embeds a third party's map
   (`07-shells.md`). The list ships; the map comes with tiles the project
   serves itself.

@@ -7,21 +7,32 @@ import type { SyncState } from "../sync";
 import { useRead } from "./use";
 
 /**
- * The device this browser is: its fingerprint, large and as a QR, for a
- * device that approves it to read off the screen; how its key and store
+ * The device this browser is: its fingerprint, large, for someone who
+ * approves it to compare; its pairing code, as a QR for a phone to scan
+ * and as text to paste where there is no camera; how its key and store
  * are kept; its upload quality; signing out.
  */
 export function ThisBrowser({ client, identity, remember, onRemember, onSignOut, sync }: { client: Client; identity: Identity; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void; sync: SyncState }) {
   const device = useRead(
     sync,
     async () => {
-      const [fingerprint, deviceId, webCrypto] = await Promise.all([client.core.fingerprint(), client.core.deviceId(), hasWebCryptoX25519()]);
-      return { fingerprint, deviceId, webCrypto };
+      const [fingerprint, deviceId, pairing, webCrypto] = await Promise.all([client.core.fingerprint(), client.core.deviceId(), client.core.pairingCode(), hasWebCryptoX25519()]);
+      return { fingerprint, deviceId, pairing, webCrypto };
     },
     [client],
   );
-  const { fingerprint = "", deviceId = "", webCrypto } = device.data ?? {};
+  const { fingerprint = "", deviceId = "", pairing = "", webCrypto } = device.data ?? {};
   const [quality, setQuality] = useState(deviceQuality);
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(pairing);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
 
   const chooseQuality = (value: string) => {
     if (!isQuality(value)) return;
@@ -35,8 +46,26 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
       {device.error && <p className="notice-error">{device.error}</p>}
       <p className="notice">Another device approving this one compares this fingerprint with what it is shown.</p>
       <p className="fingerprint-large">{fingerprint || "…"}</p>
-      {/* What the code says is what the page shows: the fingerprint. What a pairing code says beyond it is the core's. */}
-      {fingerprint && <Qr text={fingerprint} label="QR code of this browser's fingerprint" />}
+      {/* What the code says is the core's: this device's id and the hash of its public key. */}
+      {pairing && (
+        <>
+          <Qr text={pairing} label="QR code for pairing this browser" />
+          <p className="pairing">
+            <code>{pairing}</code>
+          </p>
+          <p className="actions">
+            {typeof navigator.clipboard?.writeText === "function" && (
+              <button type="button" onClick={() => void copy()}>
+                Copy the code
+              </button>
+            )}
+            <span className="meta" role="status">
+              {copied ? "Copied." : ""}
+            </span>
+          </p>
+          <p className="notice">A device of yours that holds your groups scans this code, or you paste it on that device's Approvals page: it then approves this browser for every group it holds, once this browser has asked (it asks at its first sync).</p>
+        </>
+      )}
       <dl className="facts">
         <dt>Signed in as</dt>
         <dd>{identity.email ?? identity.id}</dd>

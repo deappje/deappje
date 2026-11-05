@@ -249,8 +249,10 @@ describe("a group's members, invites and settings", () => {
     expect((await b.core.listObjects(g)).map((o) => [o.id, o.edited_at_ms])).toEqual(before);
     cleanup();
 
-    // The device page, in the app itself: the fingerprint, and a QR that says the same.
+    // The device page, in the app itself: the fingerprint, and the pairing code as a QR.
     const left: string[] = [];
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
     const session = { client: a.client, identity: { id: A } };
     const opened = async () => session;
     window.history.replaceState(null, "", "/browser");
@@ -259,7 +261,14 @@ describe("a group's members, invites and settings", () => {
     const fingerprint = await a.core.fingerprint();
     expect(fingerprint).toMatch(/^[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$/);
     await waitFor(() => expect(document.querySelector(".fingerprint-large")!.textContent).toBe(fingerprint));
-    expect(scanQr(screen.getByRole("img", { name: "QR code of this browser's fingerprint" }))).toBe(fingerprint);
+    // The QR is the core's pairing code, and the same text is beside it to copy where there is no camera.
+    const pairing = await a.core.pairingCode();
+    expect(pairing).toMatch(new RegExp(`^deappje://pair/${await a.core.deviceId()}/[0-9a-f]{64}$`));
+    expect(scanQr(screen.getByRole("img", { name: "QR code for pairing this browser" }))).toBe(pairing);
+    expect(screen.getByText(pairing, { selector: "code" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Copy the code" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copied."));
+    expect(copied).toEqual([pairing]);
     expect(screen.getByText(await a.core.deviceId())).toBeDefined();
     // This browser's upload quality, for every group without one of its own.
     expect(screen.getByLabelText("Upload quality")).toHaveProperty("value", "medium");
