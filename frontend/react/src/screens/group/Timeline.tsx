@@ -1,22 +1,18 @@
 import { type FormEvent, useState } from "react";
-import type { ObjectView } from "../../core";
+import { body } from "../../core/objects";
 import type { SectionProps } from "./data";
+import { Comments, Photos, Reactions, Text } from "./parts";
 
-type Post = ObjectView & { body: { type: "Post"; fields: { text: string } } };
-
-function isPost(o: ObjectView): o is Post {
-  return o.body.type === "Post";
-}
-
-function when(ms: number): string {
-  return new Date(ms).toLocaleString();
-}
-
-/** A group's timeline: its posts, newest first; compose, edit and delete one's own. */
-export function Timeline({ client, groupId, userId, data, write }: SectionProps) {
-  const posts = data.objects.filter(isPost).sort((a, b) => b.authored_at_ms - a.authored_at_ms);
+/**
+ * A group's timeline: its posts, newest first, each with its photos, its
+ * comments and its reactions; compose; edit and delete on one's own. The
+ * activity of the other sections, collapsed, is the core's projection and
+ * joins the posts when the core has it.
+ */
+export function Timeline(ctx: SectionProps) {
+  const { client, groupId, data, write } = ctx;
+  const posts = data.all("Post").reverse();
   const [text, setText] = useState("");
-  const [editing, setEditing] = useState<{ id: string; text: string } | undefined>();
   const [invite, setInvite] = useState<string | undefined>();
   const busy = write.busy;
 
@@ -24,17 +20,8 @@ export function Timeline({ client, groupId, userId, data, write }: SectionProps)
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed) return;
-    if (await write.run(() => client.core.createObject(groupId, undefined, { type: "Post", fields: { text: trimmed } }))) setText("");
+    if (await write.run(() => client.core.createObject(groupId, undefined, body("Post", { text: trimmed })))) setText("");
   };
-
-  const saveEdit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!editing) return;
-    const { id, text } = editing;
-    if (await write.run(() => client.core.editObject(groupId, id, { type: "Post", fields: { text: text.trim() } }))) setEditing(undefined);
-  };
-
-  const remove = (id: string) => void write.run(() => client.core.deleteObject(groupId, id));
 
   const makeInvite = () =>
     void write.run(async () => {
@@ -55,7 +42,7 @@ export function Timeline({ client, groupId, userId, data, write }: SectionProps)
         )}
       </p>
       <form className="compose" onSubmit={compose}>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a post" rows={3} disabled={busy} />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a post" aria-label="Write a post" rows={3} disabled={busy} />
         <button type="submit" disabled={busy || !text.trim()}>
           Post
         </button>
@@ -66,40 +53,11 @@ export function Timeline({ client, groupId, userId, data, write }: SectionProps)
         <ul className="posts">
           {posts.map((p) => (
             <li key={p.id} className={p.pending ? "pending" : ""}>
-              {editing?.id === p.id ? (
-                <form className="compose" onSubmit={saveEdit}>
-                  <textarea value={editing.text} onChange={(e) => setEditing({ id: p.id, text: e.target.value })} rows={3} autoFocus />
-                  <span className="actions">
-                    <button type="submit" disabled={busy || !editing.text.trim()}>
-                      Save
-                    </button>
-                    <button type="button" onClick={() => setEditing(undefined)}>
-                      Cancel
-                    </button>
-                  </span>
-                </form>
-              ) : (
-                <>
-                  <p className="text">{p.body.fields.text}</p>
-                  <p className="meta">
-                    {when(p.authored_at_ms)}
-                    {p.edited_at_ms !== p.authored_at_ms && " (edited)"}
-                    {p.pending && " · sending"}
-                    {p.author === userId && (
-                      <>
-                        {" · "}
-                        <button type="button" className="link" onClick={() => setEditing({ id: p.id, text: p.body.fields.text })} disabled={busy}>
-                          Edit
-                        </button>
-                        {" · "}
-                        <button type="button" className="link" onClick={() => remove(p.id)} disabled={busy}>
-                          Delete
-                        </button>
-                      </>
-                    )}
-                  </p>
-                </>
-              )}
+              <Text of={p} text={p.body.fields.text} label="Edit the post" ctx={ctx} onSave={(changed) => client.core.editObject(groupId, p.id, body("Post", { text: changed }))}>
+                <Photos of={p.id} ctx={ctx} />
+              </Text>
+              <Reactions of={p.id} ctx={ctx} />
+              <Comments of={p.id} ctx={ctx} />
             </li>
           ))}
         </ul>

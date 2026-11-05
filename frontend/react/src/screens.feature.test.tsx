@@ -56,6 +56,9 @@ function focus() {
 
 const indicator = () => document.querySelector("span.sync")!;
 
+/** A one-pixel PNG: an image a thumbnail can be. */
+const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+
 describe("screens", () => {
   it("F60 sign-in shows the one button and, signed in, the groups list", async () => {
     const signedOut = render(
@@ -282,6 +285,108 @@ describe("screens", () => {
     expect(screen.getByText("This group has no such page.")).toBeDefined();
     expect(within(screen.getByRole("navigation", { name: "Sections" })).getAllByRole("link")).toHaveLength(9);
     a.dispose();
+  });
+
+  it("F66 timeline, rich: a post with a photo shows the thumbnail; a comment and a reaction show under it; another member's post offers no edit or delete", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Rich");
+    await addMember(a, b, g);
+    await a.core.createObject(g, undefined, body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    await b.core.createObject(g, undefined, body("MemberProfile", { display_name: "Bob", avatar: [] }));
+    const mine = await post(a, g, "the beach");
+    const picture = { width: 4, height: 3, caption: "low tide", thumbnail: [...PNG] };
+    const photo = await a.core.createObject(g, mine, body("Photo", picture));
+    const bytes = Uint8Array.from({ length: 2000 }, (_, i) => (i * 31) % 256);
+    await a.core.editObject(g, photo, body("Photo", { ...picture, full: await a.core.uploadFile(g, photo, "full", bytes) }));
+    await syncAll(a, b);
+    await post(b, g, "from Bob");
+    const theirComment = await b.core.createObject(g, mine, body("Comment", { text: "lovely" }));
+    await b.core.createObject(g, mine, body("Reaction", { emoji: "❤️" }));
+    await syncAll(b, a);
+
+    open(a, `/g/${g}`);
+    await screen.findByText("the beach");
+    const entry = (text: string) => screen.getByText(text).closest("ul.posts > li") as HTMLElement;
+    const beach = within(entry("the beach"));
+
+    // The photo's thumbnail, straight from the object's value, under the post it belongs to.
+    const image = beach.getByRole("img", { name: "low tide" });
+    expect(image.getAttribute("src")).toBe(`data:image/png;base64,${btoa(String.fromCharCode(...PNG))}`);
+    expect(beach.getByText("low tide", { selector: "figcaption" })).toBeDefined();
+    expect(within(entry("from Bob")).queryByRole("img")).toBeNull();
+
+    // Bob's comment and reaction under it, with whose they are.
+    const comment = within(beach.getByRole("list", { name: "Comments" })).getByText("lovely").closest("li")!;
+    expect(within(comment).getByText(/^Bob · /)).toBeDefined();
+    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["❤️ Bob"]);
+    expect(within(entry("from Bob")).queryByRole("list", { name: "Comments" })).toBeNull();
+    expect(within(entry("from Bob")).queryByRole("list", { name: "Reactions" })).toBeNull();
+
+    // Edit and delete on one's own only: the post, and the comment under it.
+    expect(within(entry("from Bob")).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(entry("from Bob")).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(comment).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(comment).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(beach.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+    expect(beach.getAllByRole("button", { name: "Delete" })).toHaveLength(1);
+
+    // Anna comments; her own comment is hers to edit.
+    fireEvent.change(beach.getByRole("textbox", { name: "Write a comment" }), { target: { value: "thanks" } });
+    fireEvent.click(beach.getByRole("button", { name: "Comment" }));
+    const own = (await beach.findByText("thanks")).closest("li")!;
+    expect(within(own).getByText(/^Anna · /)).toBeDefined();
+    expect(within(own).getByRole("button", { name: "Edit" })).toBeDefined();
+    expect(beach.getByRole("textbox", { name: "Write a comment" })).toHaveProperty("value", "");
+    fireEvent.click(within(own).getByRole("button", { name: "Edit" }));
+    fireEvent.change(beach.getByRole("textbox", { name: "Edit the comment" }), { target: { value: "thank you" } });
+    fireEvent.click(beach.getByRole("button", { name: "Save" }));
+    await beach.findByText("thank you");
+    expect((await ofType(a, g, "Comment")).map((c) => (c.body.fields as { text: string }).text).sort()).toEqual(["lovely", "thank you"]);
+
+    // Anna reacts: one reaction per person, so another choice changes it and the same takes it back.
+    const reacted = () => within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent);
+    fireEvent.click(beach.getByRole("button", { name: "React with 👍" }));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "👍 Anna"]));
+    expect(beach.getByRole("button", { name: "React with 👍" }).getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
+    fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "🎉 Anna"]));
+    expect((await ofType(a, g, "Reaction")).filter((r) => r.author === A)).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByText(/sending/)).toBeNull());
+    await b.core.sync();
+    expect((await ofType(b, g, "Reaction")).map((r) => [r.author, (r.body.fields as { emoji: string }).emoji]).sort()).toEqual([[A, "🎉"], [B, "❤️"]].sort());
+    expect((await ofType(b, g, "Comment")).map((c) => (c.body.fields as { text: string }).text).sort()).toEqual(["lovely", "thank you"]);
+    await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
+    fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob"]));
+    expect(beach.getByRole("button", { name: "React with 🎉" }).getAttribute("aria-pressed")).toBe("false");
+
+    // The full size comes through the core when the photo is opened.
+    const shown: Blob[] = [];
+    const revoked: string[] = [];
+    URL.createObjectURL = (blob: Blob) => `blob:test/${shown.push(blob)}`;
+    URL.revokeObjectURL = (url: string) => void revoked.push(url);
+    fireEvent.click(beach.getByRole("button", { name: "Show low tide full size" }));
+    await waitFor(() => expect(beach.getByRole("img", { name: "low tide" }).getAttribute("src")).toBe("blob:test/1"));
+    expect(new Uint8Array(await shown[0].arrayBuffer())).toEqual(bytes);
+    fireEvent.click(beach.getByRole("button", { name: "Show low tide small" }));
+    await waitFor(() => expect(beach.getByRole("img", { name: "low tide" }).getAttribute("src")).toMatch(/^data:image\/png/));
+    expect(revoked).toEqual(["blob:test/1"]);
+
+    // Deleting the post takes what is under it along.
+    await waitFor(() => expect(beach.getAllByRole("button", { name: "Delete" })[0]).toHaveProperty("disabled", false));
+    fireEvent.click(beach.getAllByRole("button", { name: "Delete" })[0]);
+    await waitFor(() => expect(screen.queryByText("the beach")).toBeNull());
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await b.core.sync();
+    expect(await b.core.readObject(g, photo)).toBeUndefined();
+    expect(await b.core.readObject(g, theirComment)).toBeUndefined();
+    expect(await ofType(b, g, "Reaction")).toEqual([]);
+    expect((await ofType(b, g, "Post")).map((o) => (o.body.fields as { text: string }).text)).toEqual(["from Bob"]);
+    a.dispose();
+    b.dispose();
   });
 });
 
