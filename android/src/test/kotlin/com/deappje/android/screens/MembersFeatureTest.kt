@@ -139,15 +139,15 @@ class MembersFeatureTest : HostCoreTest() {
         appA.post("A's post")
         appB.refresh()
         appB.post("B's post")
-        appB.comment(group(appB).timeline.first { !it.own }.id, "B's comment")
+        appB.comment(group(appB).posts.first { !it.own }.id, "B's comment")
         appB.sendMessage("B's message")
         appA.refresh()
         appC.refresh()
 
         // Edit and delete are offered on one's own posts, comments and messages only.
         fun offered(of: com.deappje.android.model.AppModel) = Triple(
-            group(of).timeline.map { it.text to it.editable },
-            group(of).timeline.flatMap { it.comments }.map { it.text to it.editable },
+            group(of).posts.map { it.text to it.editable },
+            group(of).posts.flatMap { it.comments }.map { it.text to it.editable },
             group(of).chat.map { it.text to it.editable },
         )
         assertEquals(Triple(listOf("B's post" to false, "A's post" to true), listOf("B's comment" to false), listOf("B's message" to false)), offered(appA))
@@ -162,7 +162,7 @@ class MembersFeatureTest : HostCoreTest() {
         appA.setRole(userB, "viewer")
         appB.refresh()
         assertFalse(group(appB).canWrite)
-        assertEquals(listOf(true, false), group(appB).timeline.map { it.own })
+        assertEquals(listOf(true, false), group(appB).posts.map { it.own })
         assertTrue(offered(appB).toList().flatten().none { it.second })
         appA.setRole(userB, "member")
         appB.refresh()

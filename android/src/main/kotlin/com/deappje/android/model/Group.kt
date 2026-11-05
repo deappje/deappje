@@ -38,7 +38,10 @@ data class GroupState(
     val role: String = "",
     val page: GroupPage = GroupPage.Sections,
     val section: Section = Section.Timeline,
-    val timeline: List<PostRow> = emptyList(),
+    /** The timeline as the core projects it: posts and the other sections' activity, newest first. */
+    val timeline: List<TimelineRow> = emptyList(),
+    /** How many of the core's entries the timeline shows; "show earlier" raises it. */
+    val timelineLimit: Int = TIMELINE_PAGE,
     val chat: List<MessageRow> = emptyList(),
     val albums: List<AlbumRow> = emptyList(),
     val lists: List<TodoListRow> = emptyList(),
@@ -80,6 +83,12 @@ data class GroupState(
     /** What this group offers: every section, or for a subgroup that is a side chat, its chat alone. */
     val sections: List<Section> get() = if (settings?.kind == GroupKind.CHAT && parentGroupId != null) listOf(Section.Chat) else Section.entries
 
+    /** The timeline's posts alone. */
+    val posts: List<PostRow> get() = timeline.filterIsInstance<PostRow>()
+
+    /** Whether the core may have more entries than the timeline shows. */
+    val timelineHasMore: Boolean get() = timeline.size >= timelineLimit
+
     /** An admin changes roles and removes members; the server refuses anyone else. */
     val isAdmin: Boolean get() = role == "admin"
 
@@ -95,7 +104,7 @@ data class GroupState(
     /** The open photo, found wherever photos hang: in an album, under a post, on a message. */
     val photo: PhotoRow?
         get() = openPhoto?.let { id ->
-            (albums.asSequence().flatMap { it.photos } + timeline.asSequence().flatMap { it.photos } + chat.asSequence().flatMap { it.photos })
+            (albums.asSequence().flatMap { it.photos } + posts.asSequence().flatMap { it.photos } + chat.asSequence().flatMap { it.photos })
                 .firstOrNull { it.id == id }
         }
 }
@@ -142,6 +151,7 @@ internal suspend fun AppModel.reloadGroup() {
     val general = core.generalPoolId(id)
     val note = reloadNote(id, held)
     val nowMs = now()
+    val timeline = timeline(id, held, mutable.value.group?.timelineLimit ?: TIMELINE_PAGE)
     mutable.update { s ->
         val group = s.group?.takeIf { it.id == id } ?: return@update s
         val row = s.groups.firstOrNull { it.view.id == id }
@@ -155,7 +165,7 @@ internal suspend fun AppModel.reloadGroup() {
             parentGroupId = row?.view?.parentGroupId ?: group.parentGroupId,
             settings = profile?.v1?.let { GroupSettings(it.name, it.description, it.avatar, it.messageRetentionMonths?.toInt() ?: DEFAULT_RETENTION_MONTHS, it.kind) },
             members = group.members.map { it.with(held) },
-            timeline = timeline(held),
+            timeline = timeline,
             chat = chat(held),
             albums = albums(held),
             lists = todoLists(held),

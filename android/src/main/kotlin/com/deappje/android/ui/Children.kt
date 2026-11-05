@@ -38,6 +38,7 @@ import com.deappje.android.model.deleteComment
 import com.deappje.android.model.editComment
 import com.deappje.android.model.react
 import com.deappje.android.model.unreact
+import uniffi.deappje_core.ReactionCount
 import uniffi.deappje_core.Uuid
 
 /** An image held as bytes (a thumbnail, an avatar, a downloaded photo), cropped to a square of [size]. */
@@ -82,6 +83,30 @@ fun Reactions(target: Uuid, reactions: List<ReactionRow>, canWrite: Boolean, run
         }
         if (canWrite) {
             items(QUICK_REACTIONS.filter { it != mine?.emoji }) { emoji ->
+                AssistChip(onClick = { run { react(target, emoji) } }, label = { Text(emoji) }, modifier = Modifier.padding(end = 6.dp))
+            }
+        }
+    }
+}
+
+/**
+ * A post's reactions as the core counts them: each emoji with how many
+ * chose it, the reader's own marked (a tap takes it off, a tap on another
+ * makes it the reader's), and the ones a tap adds.
+ */
+@Composable
+fun ReactionCounts(target: Uuid, reactions: List<ReactionCount>, canWrite: Boolean, run: Run) {
+    LazyRow(Modifier.padding(top = 4.dp)) {
+        items(reactions, key = { it.emoji }) { reaction ->
+            FilterChip(
+                selected = reaction.mine,
+                onClick = { if (canWrite) run { if (reaction.mine) unreact(target) else react(target, reaction.emoji) } },
+                label = { Text("${reaction.emoji} ${reaction.count}") },
+                modifier = Modifier.padding(end = 6.dp),
+            )
+        }
+        if (canWrite) {
+            items(QUICK_REACTIONS.filter { emoji -> reactions.none { it.emoji == emoji } }) { emoji ->
                 AssistChip(onClick = { run { react(target, emoji) } }, label = { Text(emoji) }, modifier = Modifier.padding(end = 6.dp))
             }
         }

@@ -79,7 +79,7 @@ class SectionsFeatureTest : HostCoreTest() {
         appA.refresh()
 
         appA.showSection(Section.Timeline)
-        assertEquals(listOf("a post"), group().timeline.map { it.text })
+        assertEquals(listOf("a post"), group().posts.map { it.text })
         appA.showSection(Section.Chat)
         assertEquals(listOf("a message"), group().chat.map { it.text })
         appA.showSection(Section.Photos)
@@ -106,6 +106,6 @@ class SectionsFeatureTest : HostCoreTest() {
         assertEquals(null, appA.state.value.group)
         appA.open(Screen.Group(g))
         assertEquals(Section.Timeline, group().section)
-        assertEquals(listOf("a post"), group().timeline.map { it.text })
+        assertEquals(listOf("a post"), group().posts.map { it.text })
     }
 }

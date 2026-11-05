@@ -130,7 +130,7 @@ class MediaFeatureTest : HostCoreTest() {
         // A post with the picked image: one photo under it.
         appA.post("look", listOf(picked))
         assertNull(appA.state.value.notice)
-        val row = group().timeline.single().photos.single()
+        val row = group().posts.single().photos.single()
         assertEquals(1600 to 1200, row.width to row.height)
         // The thumbnail: a JPEG at the fixed size, within the budget, inside the object.
         assertTrue(row.thumbnail.size <= Media.THUMBNAIL_BYTES)
@@ -153,12 +153,12 @@ class MediaFeatureTest : HostCoreTest() {
 
         // The group's own quality on this phone wins over the phone's; `Original` hands the file over as it was picked.
         appA.setUploadQuality(UploadQuality.High)
-        appA.addPhotos(group().timeline.single().id, listOf(picked))
-        assertEquals(listOf(1600 to 1200, 2560 to 1920), group().timeline.single().photos.map { it.width to it.height })
+        appA.addPhotos(group().posts.single().id, listOf(picked))
+        assertEquals(listOf(1600 to 1200, 2560 to 1920), group().posts.single().photos.map { it.width to it.height })
         appA.setGroupUploadQuality(UploadQuality.Original)
         assertEquals(UploadQuality.Original, group().uploadQuality)
-        appA.addPhotos(group().timeline.single().id, listOf(picked))
-        val original = group().timeline.single().photos.last()
+        appA.addPhotos(group().posts.single().id, listOf(picked))
+        val original = group().posts.single().photos.last()
         assertEquals(2800 to 2100, original.width to original.height)
         assertTrue(original.thumbnail.size <= Media.THUMBNAIL_BYTES)
         b.core.sync()
@@ -174,18 +174,18 @@ class MediaFeatureTest : HostCoreTest() {
         assertEquals(UploadQuality.Original, reopened.state.value.group!!.uploadQuality)
 
         // A file that is no image is refused, and nothing is written for it.
-        appA.addPhotos(group().timeline.single().id, listOf("not an image".toByteArray()))
+        appA.addPhotos(group().posts.single().id, listOf("not an image".toByteArray()))
         assertEquals("That file is not an image this phone can read.", appA.state.value.notice)
-        assertEquals(3, group().timeline.single().photos.size)
+        assertEquals(3, group().posts.single().photos.size)
 
         // An upload that does not go through leaves no photo behind without its file.
         appA.dismissNotice()
         network.uploadsFail = true
-        appA.addPhotos(group().timeline.single().id, listOf(picked))
+        appA.addPhotos(group().posts.single().id, listOf(picked))
         assertTrue(appA.state.value.notice, appA.state.value.notice!!.contains("unavailable"))
         network.uploadsFail = false
         appA.refresh()
-        assertEquals(3, group().timeline.single().photos.size)
+        assertEquals(3, group().posts.single().photos.size)
         b.core.sync()
         assertEquals(3, ofType<ObjectBody.Photo>(b, g).size)
     }
