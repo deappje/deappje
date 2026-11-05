@@ -73,8 +73,8 @@ public final class GroupContext {
     public let groupId: Uuid
     public let userId: Uuid
     /// The signed-in member's role, as the last `listGroups` had it; empty
-    /// when the server did not say.
-    public let role: String
+    /// when the server did not say. The group's screen keeps it current.
+    public var role: String
     private let syncNow: @MainActor () async -> Void
 
     /// `sync` is the app's own (it keeps the offline indicator); without

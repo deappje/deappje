@@ -1,0 +1,134 @@
+import DeappjeCore
+import SwiftUI
+
+/// A group's posts, newest first, with a composer; own posts can be edited
+/// and deleted.
+struct TimelineView: View {
+    @Bindable var timeline: TimelineModel
+    @State private var draft = ""
+    @State private var editing: ObjectView?
+
+    var body: some View {
+        List {
+            if timeline.posts.isEmpty {
+                Text("No posts yet")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(timeline.posts, id: \.id) { post in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(TimelineModel.text(of: post))
+                    ObjectByline(object: post, author: timeline.authorName(post))
+                }
+                .swipeActions {
+                    if timeline.canChange(post) {
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            Task { try? await timeline.delete(post.id) }
+                        }
+                        Button("Edit", systemImage: "pencil") { editing = post }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .refreshable { await timeline.settle() }
+        .safeAreaInset(edge: .bottom) {
+            if timeline.context.canWrite {
+                ComposeBar(prompt: "Write a post", draft: $draft) { text in
+                    _ = try? await timeline.post(text)
+                }
+            }
+        }
+        .sheet(item: $editing) { post in
+            EditTextSheet(title: "Edit post", prompt: "Post", text: TimelineModel.text(of: post)) { text in
+                try? await timeline.edit(post.id, text: text)
+            }
+        }
+    }
+}
+
+extension ObjectView: @retroactive Identifiable {}
+
+/// Who wrote an object and when, whether it still waits in the outbox,
+/// whether it was edited.
+struct ObjectByline: View {
+    let object: ObjectView
+    let author: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(author)
+            Text(Date(timeIntervalSince1970: Double(object.authoredAtMs) / 1000), style: .relative)
+            if object.pending {
+                Image(systemName: "clock")
+                    .accessibilityLabel("Not sent yet")
+            }
+            if object.editedAtMs > object.authoredAtMs {
+                Text("edited")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+/// One growing text field and a send button, above the keyboard.
+struct ComposeBar: View {
+    let prompt: String
+    @Binding var draft: String
+    let send: (String) async -> Void
+
+    private var trimmed: String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom) {
+            TextField(prompt, text: $draft, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...6)
+            Button("Send", systemImage: "arrow.up.circle.fill") {
+                let text = trimmed
+                draft = ""
+                Task { await send(text) }
+            }
+            .labelStyle(.iconOnly)
+            .font(.title2)
+            .disabled(trimmed.isEmpty)
+        }
+        .padding()
+        .background(.bar)
+    }
+}
+
+/// The whole text of something of one's own, to replace.
+struct EditTextSheet: View {
+    let title: String
+    let prompt: String
+    @State var text: String
+    let save: (String) async -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(prompt, text: $text, axis: .vertical)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            await save(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                            dismiss()
+                        }
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}

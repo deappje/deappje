@@ -149,6 +149,7 @@ ios_test(
     name = "feature_screens_test",
     srcs = [
         "features/ScreenSupport.swift",
+        "features/SectionsFeatureTests.swift",
         "features/ShellFeatureTests.swift",
     ],
     deps = [

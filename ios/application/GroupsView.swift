@@ -29,7 +29,7 @@ struct GroupsView: View {
         }
         .navigationTitle("Groups")
         .navigationDestination(for: Uuid.self) { groupId in
-            TimelineView(model: model, groupId: groupId)
+            GroupScreen(model: model, groupId: groupId)
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
