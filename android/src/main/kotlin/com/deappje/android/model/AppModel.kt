@@ -69,9 +69,13 @@ data class UiState(
     val screen: Screen = Screen.Groups,
     val groups: List<GroupRow> = emptyList(),
     val pending: List<PendingRow> = emptyList(),
+    /** The groups that are gone on the server and still held here, until the person forgets them. */
+    val gone: List<GoneRow> = emptyList(),
     val group: GroupState? = null,
     /** What a photo is resized to before it is uploaded from this phone, unless a group says otherwise. */
     val uploadQuality: UploadQuality = UploadQuality.DEFAULT,
+    /** An export on its way to the share sheet. */
+    val outgoing: Outgoing? = null,
     /** Whether this phone has a calendar of its own the app may mirror a group's into. */
     val canMirror: Boolean = false,
     val busy: Boolean = false,
@@ -169,7 +173,7 @@ class AppModel(
             val fingerprint = core.fingerprint()
             val deviceId = core.deviceId()
             val pairingCode = core.pairingCode()
-            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId, pairingCode = pairingCode, pairingQr = qrCode(pairingCode)) }
+            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId, pairingCode = pairingCode, pairingQr = qrCode(pairingCode), gone = goneGroups()) }
             restore()
         }
     } finally {
@@ -243,6 +247,7 @@ class AppModel(
                 pairingQr = it.pairingQr,
                 uploadQuality = it.uploadQuality,
                 canMirror = it.canMirror,
+                gone = it.gone,
             )
         }
     }
@@ -322,6 +327,8 @@ class AppModel(
             throw e
         }
         if (reached) {
+            // Before the lists are read again: the names of what is gone are still in them.
+            report?.let(::noteGone)
             val failed = report?.failed.orEmpty()
             mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
             reloadLists()

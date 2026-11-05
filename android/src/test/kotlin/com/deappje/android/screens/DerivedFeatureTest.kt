@@ -1,6 +1,8 @@
 package com.deappje.android.screens
 
+import com.deappje.android.FlakyNetwork
 import com.deappje.android.HostCoreTest
+import com.deappje.android.ORIGIN
 import com.deappje.android.Phone
 import com.deappje.android.World
 import com.deappje.android.addMember
@@ -13,6 +15,7 @@ import com.deappje.android.model.Section
 import com.deappje.android.model.TIMELINE_PAGE
 import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.GroupPage
+import com.deappje.android.model.MemoryPreferences
 import com.deappje.android.model.PollForm
 import com.deappje.android.model.addItem
 import com.deappje.android.model.addSettlement
@@ -23,7 +26,11 @@ import com.deappje.android.model.createList
 import com.deappje.android.model.deleteAlbum
 import com.deappje.android.model.createPoll
 import com.deappje.android.model.createPool
+import com.deappje.android.model.exportAll
+import com.deappje.android.model.exportGroup
 import com.deappje.android.model.follow
+import com.deappje.android.model.forgetGroup
+import com.deappje.android.model.handedOver
 import com.deappje.android.model.openPool
 import com.deappje.android.model.post
 import com.deappje.android.model.react
@@ -38,6 +45,7 @@ import com.deappje.android.model.split
 import com.deappje.android.model.toggleItem
 import com.deappje.android.model.vote
 import com.deappje.android.newGroup
+import com.deappje.android.post
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -403,5 +411,120 @@ class DerivedFeatureTest : HostCoreTest() {
         appB.refresh()
         assertEquals(1, appB.state.value.group!!.unread[Section.Lists])
         assertNull(appA.state.value.group!!.unread[Section.Lists])
+    }
+
+    @Test
+    fun `F79 a group that is gone - told once, still held and exportable, until the person forgets it`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val network = FlakyNetwork(world.server)
+        val b = world.phone(userB, transport = network)
+        val g = newGroup(a, "Us")
+        val other = newGroup(a, "Club")
+        addMember(a, b, g)
+        addMember(a, b, other)
+        post(a, g, "kept")
+        a.core.sync()
+        val preferences = MemoryPreferences()
+        val appB = AppModel(b.core, ORIGIN, "test", "software X25519", zone = java.time.ZoneOffset.UTC, preferences = preferences).also { it.start() }
+        appB.open(Screen.Group(g))
+        assertEquals(listOf("kept"), appB.state.value.group!!.posts.map { it.text })
+        assertTrue(appB.state.value.gone.isEmpty())
+
+        // The admin deletes one group and removes B from the other.
+        a.core.deleteGroup(g)
+        a.core.removeMember(other, userB)
+
+        // B's next sync tells: the open group closes, both are listed as gone with why, and the person is told.
+        appB.refresh()
+        assertEquals(Screen.Groups, appB.state.value.screen)
+        assertTrue(appB.state.value.groups.isEmpty())
+        assertEquals(setOf(Triple(g, "Us", true), Triple(other, "Club", false)), appB.state.value.gone.map { Triple(it.groupId, it.name, it.deleted) }.toSet())
+        val told = appB.state.value.notice!!
+        assertTrue(told, told.contains("Us was deleted.") && told.contains("You are no longer a member of Club."))
+        // Told once: the next sync says nothing more, and the list stays, also when the app is opened again.
+        appB.dismissNotice()
+        appB.refresh()
+        assertNull(appB.state.value.notice)
+        assertEquals(2, appB.state.value.gone.size)
+        val reopened = AppModel(b.core, ORIGIN, "test", "software X25519", preferences = preferences).also { it.start() }
+        assertEquals(2, reopened.state.value.gone.size)
+
+        // A server's word deletes nothing on a phone: B still holds the group and can export it, without the server.
+        assertTrue(b.core.listObjects(g).any { it.body is ObjectBody.Post })
+        network.down = true
+        appB.exportGroup(g)
+        val bundle = appB.state.value.outgoing!!
+        assertTrue(bundle.fileName, Regex("^deappje-.*\\.zip$").matches(bundle.fileName))
+        assertEquals("application/zip", bundle.mimeType)
+        assertEquals(listOf('P'.code.toByte(), 'K'.code.toByte()), bundle.bytes.take(2))
+        appB.handedOver()
+        assertNull(appB.state.value.outgoing)
+        network.down = false
+
+        // Forgetting is the person's act: the phone's rows and keys of the group go, and it leaves the list.
+        appB.forgetGroup(g)
+        assertEquals(listOf(other), appB.state.value.gone.map { it.groupId })
+        assertTrue(b.core.listObjects(g).isEmpty())
+        assertTrue(b.storage.keys("k/$g/").isEmpty())
+        assertNull(preferences.get("gone/$g"))
+        appB.forgetGroup(other)
+        assertTrue(appB.state.value.gone.isEmpty())
+    }
+
+    @Test
+    fun `F75 message retention - what a sync swept is said to the person`() = runBlocking {
+        val s = scene("Us", Section.Chat)
+        s.appA.sendMessage("an old one")
+        s.appA.sendMessage("and another")
+        s.appB.refresh()
+        assertEquals(2, s.groupB().chat.size)
+        // A day past twelve months, the first phone to sync sweeps them and says so; the other one's sync just has them gone.
+        world.clock.advance(367L * 86_400_000)
+        s.appA.sendMessage("a new one")
+        val said = s.appA.state.value.notice
+        assertEquals("2 messages in Us were older than the group keeps its chat and are gone.", said)
+        assertEquals(listOf("a new one"), s.groupA().chat.map { it.text })
+        s.appB.refresh()
+        assertEquals(listOf("a new one"), s.groupB().chat.map { it.text })
+        assertNull(s.appB.state.value.notice)
+    }
+
+    @Test
+    fun `F76 export - this group and everything, the core's bundle handed over as it is`() = runBlocking {
+        val s = scene("Us")
+        s.appA.post("for the record")
+        s.appA.createGroup("Just us", parent = s.g)
+        // Export this group: the core's archive, named and typed by the core, for the share sheet.
+        s.appA.open(Screen.Group(s.g))
+        s.appA.exportGroup()
+        val one = s.appA.state.value.outgoing!!
+        val core = s.a.core.exportGroup(s.g)
+        assertEquals(listOf(core.fileName, core.mimeType), listOf(one.fileName, one.mimeType))
+        assertEquals("application/zip", one.mimeType)
+        assertTrue(one.fileName, Regex("^deappje-.+-\\d{4}-\\d{2}-\\d{2}\\.zip$").matches(one.fileName))
+        assertEquals(core.bytes.size, one.bytes.size)
+        val names = entryNames(one.bytes)
+        assertTrue(names.toString(), names.containsAll(listOf("README.txt", "index.html")) && names.any { it.endsWith("/data.json") })
+        s.appA.handedOver()
+        assertNull(s.appA.state.value.outgoing)
+
+        // Export everything: every group this phone holds a key of, in one archive.
+        s.appA.exportAll()
+        val all = s.appA.state.value.outgoing!!
+        assertEquals(2, entryNames(all.bytes).count { it.endsWith("/data.json") })
+        assertEquals(s.a.core.exportAll().fileName, all.fileName)
+        s.appA.handedOver()
+        assertFalse(s.appA.state.value.busy)
+    }
+
+    /** The names of a ZIP archive's entries, read from its central directory. */
+    private fun entryNames(zip: ByteArray): List<String> {
+        val file = java.io.File.createTempFile("export", ".zip").apply { writeBytes(zip) }
+        return try {
+            java.util.zip.ZipFile(file).use { archive -> archive.entries().asSequence().map { it.name }.toList() }
+        } finally {
+            file.delete()
+        }
     }
 }

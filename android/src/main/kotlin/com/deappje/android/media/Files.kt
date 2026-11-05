@@ -52,6 +52,22 @@ fun viewFile(context: Context, name: String, bytes: ByteArray): Boolean {
     }
 }
 
+/**
+ * Hands a file to the share sheet: the person chooses where it goes (a
+ * file manager, a mail, a drive). The bytes go into the cache's `shared/`
+ * as they are, under the name the file has.
+ */
+fun shareFile(context: Context, fileName: String, mimeType: String, bytes: ByteArray, title: String) {
+    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+    dir.listFiles()?.forEach { it.delete() }
+    val file = File(dir, fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")).apply { writeBytes(bytes) }
+    val send = Intent(Intent.ACTION_SEND)
+        .setType(mimeType)
+        .putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(context, authority(context), file))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+}
+
 /** What a file is, by how it starts: an object's file reference names no type. */
 private fun kind(bytes: ByteArray): Pair<String, String> {
     fun starts(vararg magic: Int) = bytes.size >= magic.size && magic.indices.all { bytes[it] == magic[it].toByte() }

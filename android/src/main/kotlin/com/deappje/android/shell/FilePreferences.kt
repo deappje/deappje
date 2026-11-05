@@ -17,6 +17,8 @@ class FilePreferences(private val file: File) : Preferences {
 
     @Synchronized override fun get(key: String): String? = values.getProperty(key)
 
+    @Synchronized override fun keys(prefix: String): List<String> = values.stringPropertyNames().filter { it.startsWith(prefix) }.sorted()
+
     @Synchronized override fun set(key: String, value: String?) {
         if (value == null) values.remove(key) else values.setProperty(key, value)
         file.parentFile?.mkdirs()

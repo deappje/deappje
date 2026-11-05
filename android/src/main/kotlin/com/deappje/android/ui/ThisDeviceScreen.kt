@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.deappje.android.model.Screen
 import com.deappje.android.model.UiState
 import com.deappje.android.model.UploadQuality
+import com.deappje.android.model.exportAll
 import com.deappje.android.model.setUploadQuality
 
 /**
@@ -58,6 +59,9 @@ fun ThisDeviceScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Choice("Photos go up", UploadQuality.entries.map { it to it.title }, state.uploadQuality) { quality -> run { setUploadQuality(quality) } }
             Text("This phone's default; a group's settings can say otherwise for that group. A photo is resized here, before it is encrypted.", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            TextButton(onClick = { run { exportAll() } }, enabled = !state.busy) { Text("Export everything") }
+            Text("Every group this phone holds, in one file you can read without the app. The server keeps nothing for long: this is the backup.", style = MaterialTheme.typography.bodySmall)
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Button(onClick = { run { logout() } }, enabled = !state.busy) { Text("Sign out") }
             Text("Signing out keeps this device's key and what it holds; signing in again goes on where it was.", style = MaterialTheme.typography.bodySmall)

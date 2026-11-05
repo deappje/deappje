@@ -17,12 +17,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Stage
 import com.deappje.android.model.back
+import com.deappje.android.model.handedOver
+import com.deappje.android.media.shareFile
 import kotlinx.coroutines.Job
 
 /** How a screen asks the model for something: launched in the app's scope, in order. */
@@ -36,6 +39,13 @@ val LocalModel = staticCompositionLocalOf<AppModel> { error("no model in this co
 fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLocalProvider(LocalModel provides model) {
     val state by model.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    // An export the model made goes to the share sheet, once.
+    val context = LocalContext.current
+    LaunchedEffect(state.outgoing) {
+        val file = state.outgoing ?: return@LaunchedEffect
+        shareFile(context, file.fileName, file.mimeType, file.bytes, "Export")
+        model.handedOver()
+    }
     LaunchedEffect(state.notice) {
         val notice = state.notice ?: return@LaunchedEffect
         snackbar.showSnackbar(notice)

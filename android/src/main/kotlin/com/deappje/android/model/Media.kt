@@ -117,6 +117,9 @@ interface Preferences {
 
     /** Keeps [value] under [key]; null forgets it. */
     fun set(key: String, value: String?)
+
+    /** The keys kept that start with [prefix], in order. */
+    fun keys(prefix: String): List<String>
 }
 
 class MemoryPreferences : Preferences {
@@ -127,6 +130,8 @@ class MemoryPreferences : Preferences {
     @Synchronized override fun set(key: String, value: String?) {
         if (value == null) values.remove(key) else values[key] = value
     }
+
+    @Synchronized override fun keys(prefix: String): List<String> = values.keys.filter { it.startsWith(prefix) }.sorted()
 }
 
 internal const val PREF_UPLOAD_QUALITY = "upload_quality"
