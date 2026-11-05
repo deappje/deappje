@@ -1,8 +1,8 @@
 import DeappjeCore
 import SwiftUI
 
-/// A group's posts, newest first, with a composer; own posts can be edited
-/// and deleted.
+/// A group's posts, newest first, each with its photos, reactions and
+/// comments, and a composer; own posts can be edited and deleted.
 struct TimelineView: View {
     @Bindable var timeline: TimelineModel
     @State private var draft = ""
@@ -15,9 +15,13 @@ struct TimelineView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(timeline.posts, id: \.id) { post in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(TimelineModel.text(of: post))
+                VStack(alignment: .leading, spacing: 6) {
+                    if !TimelineModel.text(of: post).isEmpty {
+                        Text(TimelineModel.text(of: post))
+                    }
+                    PhotoStrip(photos: timeline.photos(of: post.id))
                     ObjectByline(object: post, author: timeline.authorName(post))
+                    FeedbackView(model: timeline, target: post.id)
                 }
                 .swipeActions {
                     if timeline.canChange(post) {

@@ -142,7 +142,8 @@ public class SectionModel {
         await load()
     }
 
-    /// Runs a write; a refusal is kept for the screen and thrown on.
+    /// Runs a write, then syncs and reads again; a refusal is kept for the
+    /// screen and thrown on.
     @discardableResult
     public func write<T>(_ operation: () async throws -> T) async throws -> T {
         do {
@@ -161,6 +162,13 @@ public class SectionModel {
     /// of a post, a comment or a message.
     public func isMine(_ object: ObjectView) -> Bool {
         object.author == userId
+    }
+
+    /// Whether the screen offers edit and delete on a post, a comment or a
+    /// message: on one's own only. The core refuses another member's edit;
+    /// the screen keeps the delete to the author as well.
+    public func canChange(_ object: ObjectView) -> Bool {
+        context.canWrite && isMine(object)
     }
 
     /// The author's name in this group, or a short form of their id.
@@ -216,5 +224,48 @@ public class SectionModel {
     /// Deletes an object and what hangs under it.
     public func delete(_ id: Uuid) async throws {
         try await write { try await core.deleteObject(groupId: groupId, id: id) }
+    }
+
+    // MARK: Photos
+
+    public func photos(of parent: Uuid) -> [ObjectView] {
+        snapshot.photos(of: parent)
+    }
+
+    /// A photo under a post, an album or a message: the object with its
+    /// thumbnail, the file through the core into the `full` slot, then the
+    /// reference into the object. Part of a larger write; no sync here.
+    func attach(_ image: PreparedImage, to parent: Uuid, caption: String = "") async throws -> Uuid {
+        var photo = Photo(width: image.width, height: image.height, takenAt: image.takenAtMs, caption: caption, thumbnail: image.thumbnail, full: nil)
+        let id = try await core.createObject(groupId: groupId, parentId: parent, body: .photo(photo))
+        do {
+            photo.full = try await core.uploadFile(groupId: groupId, objectId: id, slot: "full", bytes: image.full)
+            try await core.editObject(groupId: groupId, id: id, body: .photo(photo))
+        } catch {
+            // No file, no photo: a photo whose full size never arrived is
+            // taken back out of the outbox.
+            try? await core.deleteObject(groupId: groupId, id: id)
+            throw error
+        }
+        return id
+    }
+
+    /// A photo under a post, an album or a message, then a sync.
+    @discardableResult
+    public func addPhoto(_ image: PreparedImage, to parent: Uuid, caption: String = "") async throws -> Uuid {
+        try await write { try await attach(image, to: parent, caption: caption) }
+    }
+
+    /// A photo's caption, its one editable part.
+    public func setCaption(_ id: Uuid, caption: String) async throws {
+        guard var photo = snapshot[id]?.body.photo else { return }
+        photo.caption = caption
+        try await write { try await core.editObject(groupId: groupId, id: id, body: .photo(photo)) }
+    }
+
+    /// The full-size image of a photo, fetched and decrypted by the core.
+    public func fullImage(of id: Uuid) async throws -> Data? {
+        guard let file = snapshot[id]?.body.photo?.full else { return nil }
+        return try await core.downloadFile(groupId: groupId, objectId: id, file: file)
     }
 }

@@ -77,4 +77,86 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(fresh.timeline.posts.count, 1)
         XCTAssertEqual(fresh.chat.messages, [])
     }
+
+    /// A picked image as the media step hands it over; the bytes are
+    /// whatever the test says.
+    private func image(_ seed: UInt8) -> PreparedImage {
+        PreparedImage(full: Data((0..<2000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ Int(seed)) }), width: 640, height: 480, thumbnail: Data([seed, 2, 3, 4]), takenAtMs: nil)
+    }
+
+    func testF66TimelineRich() async throws {
+        let (a, b, g) = try await pair("Rich")
+        let timelineA = TimelineModel(context: context(a, g))
+        let timelineB = TimelineModel(context: context(b, g))
+
+        // B posts with a photo: A's timeline shows the post with the thumbnail.
+        let picked = image(7)
+        let p = try await timelineB.post("look at this", photos: [picked])
+        await timelineA.settle()
+        XCTAssertEqual(timelineA.posts.map(\.id), [p])
+        let photos = timelineA.photos(of: p)
+        XCTAssertEqual(photos.count, 1)
+        XCTAssertEqual(photos[0].body.photo?.thumbnail, picked.thumbnail)
+        XCTAssertEqual(photos[0].body.photo?.width, 640)
+        XCTAssertEqual(photos[0].parentId, p)
+        // The full size went through the core into the bucket, and comes back.
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(photos[0].id)/full"))
+        let full = try await timelineA.fullImage(of: photos[0].id)
+        XCTAssertEqual(full, picked.full)
+
+        // A comment and a reaction show under it, on both phones.
+        let c = try await timelineA.comment(on: p, text: "lovely")
+        let r = try await timelineA.react(to: p, emoji: "❤️")
+        XCTAssertEqual(timelineA.comments(of: p).map { $0.body.comment?.text }, ["lovely"])
+        XCTAssertEqual(timelineA.reactions(of: p).map { $0.body.reaction?.emoji }, ["❤️"])
+        XCTAssertEqual(timelineA.myReaction(on: p)?.id, r)
+        await timelineB.settle()
+        XCTAssertEqual(timelineB.comments(of: p).map(\.id), [c])
+        XCTAssertEqual(timelineB.comments(of: p).map(timelineB.authorName), [String(a.userId.prefix(8))])
+        XCTAssertEqual(timelineB.reactions(of: p).map { $0.body.reaction?.emoji }, ["❤️"])
+        XCTAssertNil(timelineB.myReaction(on: p))
+        // A second reaction by the same member replaces the first; another
+        // member's stands beside it.
+        _ = try await timelineA.react(to: p, emoji: "🎉")
+        _ = try await timelineB.react(to: p, emoji: "👍")
+        await timelineA.settle()
+        XCTAssertEqual(Set(timelineA.reactions(of: p).compactMap { $0.body.reaction?.emoji }), ["🎉", "👍"])
+        try await timelineA.removeReaction(from: p)
+        XCTAssertEqual(timelineA.reactions(of: p).map { $0.body.reaction?.emoji }, ["👍"])
+
+        // Another member's post offers no edit or delete; one's own does,
+        // and so does one's own comment.
+        let own = try await timelineA.post("mine")
+        XCTAssertEqual(timelineA.posts.map(\.id), [own, p])
+        XCTAssertEqual(timelineA.posts.map(timelineA.canChange), [true, false])
+        XCTAssertTrue(timelineA.canChange(try XCTUnwrap(timelineA.comments(of: p).first)))
+        await timelineB.settle()
+        XCTAssertEqual(timelineB.posts.map(timelineB.canChange), [false, true])
+        XCTAssertFalse(timelineB.canChange(try XCTUnwrap(timelineB.comments(of: p).first)))
+        // A viewer is offered nothing to change, not even on their own.
+        let viewer = TimelineModel(context: context(a, g, role: "viewer"))
+        await viewer.load()
+        XCTAssertEqual(viewer.posts.map(viewer.canChange), [false, false])
+
+        // The author's delete takes the photo and the comment along.
+        try await timelineB.delete(p)
+        await timelineA.settle()
+        XCTAssertEqual(timelineA.posts.map(\.id), [own])
+        XCTAssertEqual(timelineA.snapshot.all(.photo), [])
+        XCTAssertEqual(timelineA.snapshot.all(.comment), [])
+
+        // A photo that cannot be uploaded takes its post back: nothing half
+        // made stays in the outbox. (B was removed and has not synced yet;
+        // the storage service refuses the upload.)
+        try await a.core.removeMember(groupId: g, userId: b.userId)
+        do {
+            _ = try await timelineB.post("never sent", photos: [image(9)])
+            XCTFail("a removed member's upload went through")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.code, "permission_denied")
+        }
+        XCTAssertNotNil(timelineB.lastError)
+        XCTAssertEqual(timelineB.posts.map(\.id), [own])
+        XCTAssertEqual(timelineB.snapshot.all(.photo), [])
+    }
 }

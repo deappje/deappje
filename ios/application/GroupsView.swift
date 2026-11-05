@@ -59,7 +59,7 @@ struct GroupsView: View {
             StatusFooter(model: model)
         }
         .sheet(isPresented: $newGroup) {
-            TextSheet(title: "New group", prompt: "Name", action: "Create") { name in
+            TextSheet(title: "New group", prompt: "Name", action: "Create", prose: true) { name in
                 _ = await model.createGroup(name: name)
             }
         }
@@ -76,6 +76,9 @@ struct TextSheet: View {
     let title: String
     let prompt: String
     let action: String
+    /// Whether the text is prose (a name, a comment) and not a link: prose
+    /// is capitalised and corrected as the keyboard does.
+    var prose = false
     let perform: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -85,8 +88,8 @@ struct TextSheet: View {
         NavigationStack {
             Form {
                 TextField(prompt, text: $text, axis: .vertical)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(prose ? .sentences : .never)
+                    .autocorrectionDisabled(!prose)
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
