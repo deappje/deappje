@@ -89,7 +89,7 @@ public struct GroupScreen: View {
         case .notes:
             NotesView(notes: screen.notes)
         case .calendar:
-            TitleList(titles: screen.calendar.events.map { $0.body.event?.title ?? "" }, empty: "No events yet")
+            CalendarView(calendar: screen.calendar)
         case .polls:
             TitleList(titles: screen.polls.polls.map { $0.body.poll?.question ?? "" }, empty: "No polls yet")
         case .money:

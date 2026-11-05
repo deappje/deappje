@@ -440,4 +440,101 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(notesB.notes.map(NotesModel.title(of:)), ["Addresses", "Zoo tickets"])
         XCTAssertEqual(notesB.snapshot.all(.noteUpdate), [])
     }
+
+    func testF81Calendar() async throws {
+        let (a, b, g) = try await pair("Calendar")
+        // The person's days are days of Amsterdam, whatever the test machine is set to.
+        var amsterdam = Calendar(identifier: .gregorian)
+        amsterdam.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Amsterdam"))
+        let calendarA = CalendarModel(context: context(a, g))
+        let calendarB = CalendarModel(context: context(b, g))
+        calendarA.calendar = amsterdam
+        calendarB.calendar = amsterdam
+        func at(_ day: Int, _ hour: Int, _ minute: Int = 0) throws -> Date {
+            try XCTUnwrap(amsterdam.date(from: DateComponents(year: 2027, month: 3, day: day, hour: hour, minute: minute)))
+        }
+        func titles(_ calendar: CalendarModel) -> [[String]] {
+            calendar.days.map { $0.events.compactMap { $0.body.event?.title } }
+        }
+
+        // Events by date: the days in order, a day's events by their start,
+        // whatever order they were made in.
+        let dinner = try await calendarA.create(EventDraft(title: "Dinner", starts: try at(12, 19), ends: try at(12, 21, 30), location: "The Pub"))
+        _ = try await calendarA.create(EventDraft(title: "Brunch", starts: try at(12, 11), ends: try at(12, 12)))
+        _ = try await calendarA.create(EventDraft(title: "Market", starts: try at(6, 9), ends: try at(6, 10)))
+        let trip = try await calendarA.create(EventDraft(title: "Trip", starts: try at(12, 0), ends: try at(14, 0), allDay: true))
+        _ = try await calendarA.create(EventDraft(title: "Late show", starts: try at(20, 23, 30), ends: try at(21, 1)))
+        XCTAssertEqual(calendarA.days.map { [$0.year, $0.month, $0.day] }, [[2027, 3, 6], [2027, 3, 12], [2027, 3, 20]])
+        XCTAssertEqual(titles(calendarA), [["Market"], ["Trip", "Brunch", "Dinner"], ["Late show"]])
+        await calendarB.settle()
+        XCTAssertEqual(titles(calendarB), titles(calendarA))
+
+        // What was written is the core's event: moments for a timed one,
+        // whole UTC days for an all-day one, its end the midnight after.
+        let stored = try XCTUnwrap(calendarB.snapshot[dinner]?.body.event)
+        XCTAssertEqual(stored, Event(title: "Dinner", starts: Int64(try at(12, 19).timeIntervalSince1970 * 1000), ends: Int64(try at(12, 21, 30).timeIntervalSince1970 * 1000), allDay: false, location: "The Pub", geo: nil, yearly: false))
+        let days = try XCTUnwrap(calendarB.snapshot[trip]?.body.event)
+        XCTAssertTrue(days.allDay)
+        XCTAssertEqual(days.starts % dayMs, 0)
+        XCTAssertEqual(days.ends - days.starts, 3 * dayMs)
+        // And the form reads it back as the person's days.
+        let reopened = calendarB.draft(of: days)
+        XCTAssertEqual(amsterdam.dateComponents([.month, .day], from: reopened.starts), DateComponents(month: 3, day: 12))
+        XCTAssertEqual(amsterdam.dateComponents([.month, .day], from: reopened.ends), DateComponents(month: 3, day: 14))
+
+        // A form whose end is before its start is refused before anything
+        // is written: nothing in the list, nothing in the outbox.
+        let before = await a.core.listObjects(groupId: g)
+        let backwards = EventDraft(title: "Backwards", starts: try at(15, 18), ends: try at(15, 17))
+        XCTAssertEqual(backwards.problem(calendar: amsterdam), "An event cannot end before it starts.")
+        do {
+            _ = try await calendarA.create(backwards)
+            XCTFail("an event that ends before it starts was written")
+        } catch {
+            XCTAssertEqual(error as? FormProblem, FormProblem("An event cannot end before it starts."))
+        }
+        XCTAssertEqual(calendarA.lastError, "An event cannot end before it starts.")
+        let after = await a.core.listObjects(groupId: g)
+        XCTAssertEqual(after, before)
+        XCTAssertTrue(after.allSatisfy { !$0.pending })
+        XCTAssertEqual(titles(calendarA).joined().count, 5)
+        // The same for whole days, for an edit, and for a form with no title.
+        XCTAssertNotNil(EventDraft(title: "Days", starts: try at(15, 0), ends: try at(14, 0), allDay: true).problem(calendar: amsterdam))
+        XCTAssertNil(EventDraft(title: "One day", starts: try at(15, 18), ends: try at(15, 9), allDay: true).problem(calendar: amsterdam), "a day ends on the day it starts")
+        XCTAssertEqual(EventDraft(title: " ", starts: try at(15, 9), ends: try at(15, 10)).problem(calendar: amsterdam), "An event needs a title.")
+        var crossing = calendarA.draft(of: stored)
+        crossing.starts = try at(13, 8)
+        do {
+            try await calendarA.update(dinner, crossing)
+            XCTFail("an edit that crosses start and end was written")
+        } catch {
+            XCTAssertTrue(error is FormProblem)
+        }
+        XCTAssertEqual(calendarA.snapshot[dinner]?.body.event, stored)
+        XCTAssertEqual(calendarA.snapshot[dinner]?.pending, false)
+
+        // An edit through the form moves the event to its new day, on both phones.
+        var moved = calendarA.draft(of: stored)
+        moved.starts = try at(20, 19)
+        moved.ends = try at(20, 22)
+        moved.title = "Dinner, moved"
+        try await calendarA.update(dinner, moved)
+        XCTAssertNil(calendarA.lastError)
+        XCTAssertEqual(titles(calendarA), [["Market"], ["Trip", "Brunch"], ["Dinner, moved", "Late show"]])
+        await calendarB.settle()
+        XCTAssertEqual(titles(calendarB), titles(calendarA))
+        XCTAssertEqual(calendarB.snapshot[dinner]?.body.event?.location, "The Pub")
+
+        // A yearly event stands on the day it was made for; its other
+        // years, like the members' birthdays, are the core's to derive.
+        _ = try await calendarB.create(EventDraft(title: "Mum", starts: try at(6, 0), ends: try at(6, 0), allDay: true, yearly: true))
+        await calendarA.settle()
+        XCTAssertEqual(titles(calendarA)[0], ["Mum", "Market"])
+        XCTAssertEqual(calendarA.days[0].events[0].body.event?.yearly, true)
+
+        // A deleted event leaves its day.
+        try await calendarB.delete(trip)
+        await calendarA.settle()
+        XCTAssertEqual(titles(calendarA), [["Mum", "Market"], ["Brunch"], ["Dinner, moved", "Late show"]])
+    }
 }

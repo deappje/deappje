@@ -52,5 +52,16 @@ extension PreviewSeed {
         editor.text = "Leave at nine.\nBob drives, Anna brings the charcoal.\n\nBack before dark."
         try await editor.save()
         _ = try await notesA.createNote(title: "Addresses")
+
+        // Calendar.
+        let calendarA = CalendarModel(context: mine)
+        let today = Calendar.current.startOfDay(for: Date())
+        func day(_ offset: Int, _ hour: Int) -> Date {
+            (Calendar.current.date(byAdding: .day, value: offset, to: today) ?? today).addingTimeInterval(Double(hour) * 3600)
+        }
+        _ = try await calendarA.create(EventDraft(title: "Dinner", starts: day(2, 19), ends: day(2, 22), location: "The place on the corner"))
+        _ = try await calendarA.create(EventDraft(title: "The lake", starts: day(3, 0), ends: day(4, 0), allDay: true))
+        _ = try await calendarA.create(EventDraft(title: "Breakfast at Bob's", starts: day(3, 9), ends: day(3, 10)))
+        _ = try await calendarA.create(EventDraft(title: "Mum's birthday", starts: day(9, 0), ends: day(9, 0), allDay: true, yearly: true))
     }
 }
