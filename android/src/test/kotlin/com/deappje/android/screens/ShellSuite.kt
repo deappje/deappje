@@ -12,5 +12,6 @@ import org.junit.runners.Suite
     WakeUpsFeatureTest::class,
     ScreensFeatureTest::class,
     SectionsFeatureTest::class,
+    TimelineFeatureTest::class,
 )
 class ShellFeatureSuite

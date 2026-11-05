@@ -29,7 +29,10 @@ import com.deappje.android.model.editPost
 import com.deappje.android.model.post
 import uniffi.deappje_core.Uuid
 
-/** The timeline: write a post, read the group's newest first, edit or delete your own. */
+/**
+ * The timeline: write a post, read the group's newest first with their
+ * photos, reactions and comments, edit or delete your own.
+ */
 @Composable
 fun TimelineSection(state: UiState, group: GroupState, run: Run) {
     var draft by remember { mutableStateOf("") }
@@ -63,6 +66,9 @@ fun TimelineSection(state: UiState, group: GroupState, run: Run) {
                                 TextButton(onClick = { run { deletePost(post.id) } }) { Text("Delete") }
                             }
                         }
+                        PhotoStrip(post.photos) { }
+                        Reactions(post.id, post.reactions, group.canWrite, run)
+                        Comments(post.id, post.comments, group.canWrite, run)
                     }
                 }
             }

@@ -1,7 +1,9 @@
 package com.deappje.android.model
 
+import uniffi.deappje_core.Comment
 import uniffi.deappje_core.FileRef
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.Reaction
 import uniffi.deappje_core.Uuid
 
 // What hangs under a post, a photo, a message or a venue: comments,
@@ -69,3 +71,25 @@ internal fun Held.photos(parent: Uuid): List<PhotoRow> = under(parent)
             o.author, name(o.author), own(o), o.authoredAtMs, o.pending, comments(o.id), reactions(o.id),
         )
     }
+
+// ---- Writing them ----
+
+/** A comment under [parent]: a post, a photo, a venue. */
+suspend fun AppModel.comment(parent: Uuid, text: String) = write { g -> core.createObject(g, parent, ObjectBody.Comment(Comment(text.trim()))) }
+
+/** Changes one's own comment; the core refuses another member's. */
+suspend fun AppModel.editComment(id: Uuid, text: String) = write { g -> core.editObject(g, id, ObjectBody.Comment(Comment(text.trim()))) }
+
+suspend fun AppModel.deleteComment(id: Uuid) = write { g -> core.deleteObject(g, id) }
+
+/** The reader's reaction on [parent]; a second one replaces the first (one per member per target). */
+suspend fun AppModel.react(parent: Uuid, emoji: String) = write { g -> core.createObject(g, parent, ObjectBody.Reaction(Reaction(emoji))) }
+
+/** Takes the reader's reaction off [parent]. */
+suspend fun AppModel.unreact(parent: Uuid) = write { g ->
+    val me = mutable.value.userId
+    core.listObjects(g).firstOrNull { it.parentId == parent && it.body is ObjectBody.Reaction && it.author == me }?.let { core.deleteObject(g, it.id) }
+}
+
+/** The reactions a tap offers. */
+val QUICK_REACTIONS: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "🎉")
