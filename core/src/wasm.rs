@@ -305,6 +305,63 @@ export interface CalendarEntry {
     years?: number;
 }
 
+/** What one participant bears of an expense, in minor units. */
+export interface ExpenseShare {
+    user_id: string;
+    amount: number;
+}
+
+/** One person's standing in a pool, in one currency, in minor units. */
+export interface Balance {
+    user_id: string;
+    /** What they paid for expenses. */
+    paid: number;
+    /** What they bear of the expenses. */
+    share: number;
+    /** What they handed others in settlements. */
+    sent: number;
+    /** What others handed them in settlements. */
+    received: number;
+    /** `paid - share + sent - received`: positive is owed, negative owes. */
+    net: number;
+}
+
+/** A payment that would settle part of a pool: `from` pays `to`. */
+export interface Transfer {
+    from: string;
+    to: string;
+    amount: number;
+}
+
+/** A pool's standing in one currency (nothing is converted). */
+export interface CurrencyBalances {
+    currency: string;
+    /** The sum of the pool's expenses in it. */
+    total: number;
+    /** Everyone who paid, shared, sent or received in it, by user id. */
+    balances: Balance[];
+    /** The payments that would bring every balance to zero ("settle up"). */
+    settle_up: Transfer[];
+}
+
+/** An expense pool with its balances. */
+export interface PoolBalances {
+    pool_id: string;
+    title: string;
+    archived: boolean;
+    /** The group's general pool. */
+    general: boolean;
+    expenses: number;
+    settlements: number;
+    /** Every balance in it is zero. */
+    settled: boolean;
+    /** Settled, not empty, not archived yet and not the general pool: the shell may offer to archive it. */
+    archivable: boolean;
+    currencies: CurrencyBalances[];
+    /** Expenses and settlements left out because their value breaks the type's invariants. */
+    skipped: string[];
+}
+
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
     kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
@@ -908,6 +965,31 @@ impl WasmCore {
         serialize(&self.inner.calendar(id(&group_id, "groupId")?, first_day, last_day, from_ms as i64, to_ms as i64).await.map_err(js_error)?)
     }
 
+    /// Every expense pool of a group with its balances per currency, the
+    /// payments that would settle it and whether it may be archived: the
+    /// general pool first, then the open pools, then the archived ones.
+    #[wasm_bindgen(js_name = poolBalances, unchecked_return_type = "PoolBalances[]")]
+    pub async fn pool_balances(&self, group_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.pool_balances(id(&group_id, "groupId")?).await)
+    }
+
+    /// One pool's balances; undefined when the device holds no such pool.
+    #[wasm_bindgen(unchecked_return_type = "PoolBalances | undefined")]
+    pub async fn balances(&self, group_id: String, pool_id: String) -> Result<JsValue, JsValue> {
+        match self.inner.balances(id(&group_id, "groupId")?, id(&pool_id, "poolId")?).await {
+            Some(found) => serialize(&found),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// What each participant bears of an expense the device holds, in the
+    /// order of its participants; `splitExpense` answers the same for an
+    /// expense that is still a form.
+    #[wasm_bindgen(js_name = expenseShares, unchecked_return_type = "ExpenseShare[]")]
+    pub async fn expense_shares(&self, group_id: String, expense_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.expense_shares(id(&group_id, "groupId")?, id(&expense_id, "expenseId")?).await)
+    }
+
     // ---- Notes ----
 
     /// A note's body: its `note_update` children combined.
@@ -939,6 +1021,16 @@ impl WasmCore {
         let bytes = self.inner.download_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, file).await.map_err(js_error)?;
         Ok(Uint8Array::from(bytes.as_slice()).into())
     }
+}
+
+// ---- Derivations that need no device ----
+
+/// The shares of an expense as a form shows them before it is saved (the
+/// `fields` of an `Expense` body): in the order of its participants, empty
+/// while the expense breaks its invariants.
+#[wasm_bindgen(js_name = splitExpense, unchecked_return_type = "ExpenseShare[]")]
+pub fn split_expense(#[wasm_bindgen(unchecked_param_type = "Record<string, unknown>")] expense: JsValue) -> Result<JsValue, JsValue> {
+    serialize(&crate::money::split_expense(deserialize(expense, "expense")?))
 }
 
 // ---- A device key in software ----

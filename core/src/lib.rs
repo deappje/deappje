@@ -21,7 +21,8 @@
 //! [`kratos`] (signing in), [`harness`] (the in-memory models the tests
 //! drive). Beside them the derivations, pure functions over what the
 //! device holds that every shell shows and none computes: [`civil`]
-//! (dates), [`timeline`], [`calendar`].
+//! (dates), [`timeline`], [`calendar`], [`money`] (shares, balances,
+//! settle up).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -39,6 +40,7 @@ pub mod invite;
 pub mod keyring;
 pub mod keys;
 pub mod kratos;
+pub mod money;
 pub mod notes;
 pub mod proto;
 pub mod rebase;

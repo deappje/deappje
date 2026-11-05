@@ -9,6 +9,7 @@ use super::*;
 use crate::calendar::CalendarKind;
 use crate::civil::{DAY_MS, Date, HOUR_MS};
 use crate::harness::{ModelServer, block_on};
+use crate::money::{Balance, ExpenseShare, Transfer};
 use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, SoftwareDeviceKey};
 use crate::timeline::{TimelineEntry, TimelineKind};
 
@@ -229,4 +230,81 @@ fn f71_the_calendar_is_events_and_birthdays_with_yearly_expanded() {
     b.sync();
     assert_eq!(november(&b).iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["Anna", "Trip"]);
     assert_eq!(b.user, BOB);
+}
+
+// ---- F72: balances ----
+
+fn expense(amount: i64, paid_by: Uuid, split: Split, participants: &[(Uuid, i64)], description: &str) -> ObjectBody {
+    ObjectBody::Expense(Expense { amount, currency: "EUR".into(), paid_by, participants: participants.iter().map(|(user_id, share)| Participant { user_id: *user_id, share: *share }).collect(), split, description: description.into(), ..Default::default() })
+}
+
+#[test]
+fn f72_balances_per_pool_settle_up_and_archivable() {
+    let (_server, a, b, g) = two_in_a_group();
+    let general = a.core.general_pool_id(g);
+    block_on(a.core.create_object_with_id(g, general, None, ObjectBody::ExpensePool(ExpensePool { title: "General".into(), archived: false }))).unwrap();
+    let ski = a.create(g, None, ObjectBody::ExpensePool(ExpensePool { title: "Ski".into(), archived: false }));
+    a.sync();
+    b.sync();
+    // Ski: Anna pays 100.01 for both, equal; Bob pays 30.00 by weights 1:2
+    // (Anna, Bob); Anna pays 12.50 with exact shares. The general pool:
+    // Bob pays 9.99 for both.
+    let lift = a.create(g, Some(ski), expense(10_001, ANNA, Split::Equal, &[(ANNA, 0), (BOB, 0)], "lift"));
+    let lunch = b.create(g, Some(ski), expense(3_000, BOB, Split::Weights, &[(ANNA, 1), (BOB, 2)], "lunch"));
+    let taxi = a.create(g, Some(ski), expense(1_250, ANNA, Split::Exact, &[(ANNA, 250), (BOB, 1_000)], "taxi"));
+    b.create(g, Some(general), expense(999, BOB, Split::Equal, &[(ANNA, 0), (BOB, 0)], "coffee"));
+    a.sync();
+    b.sync();
+    a.sync();
+
+    // The odd cent of the lift goes to the lower user id: Bob's.
+    assert!(BOB < ANNA);
+    let share = |user_id, amount| ExpenseShare { user_id, amount };
+    assert_eq!(block_on(b.core.expense_shares(g, lift)), vec![share(ANNA, 5_000), share(BOB, 5_001)]);
+    assert_eq!(block_on(a.core.expense_shares(g, lunch)), vec![share(ANNA, 1_000), share(BOB, 2_000)]);
+    assert_eq!(block_on(a.core.expense_shares(g, taxi)), vec![share(ANNA, 250), share(BOB, 1_000)]);
+    assert!(block_on(a.core.expense_shares(g, ski)).is_empty(), "a pool is not an expense");
+    let ObjectBody::Expense(form) = expense(1_000, ANNA, Split::Equal, &[(ANNA, 0), (BOB, 0), (Uuid::from_u128(1), 0)], "a form") else { unreachable!() };
+    assert_eq!(crate::money::split_expense(form.clone()).iter().map(|s| s.amount).collect::<Vec<_>>(), vec![333, 333, 334]);
+    assert!(crate::money::split_expense(Expense { participants: Vec::new(), ..form }).is_empty());
+
+    let pools = block_on(a.core.pool_balances(g));
+    assert_eq!(pools, block_on(b.core.pool_balances(g)), "one answer for every device");
+    assert_eq!(pools.iter().map(|p| (p.title.as_str(), p.general, p.expenses, p.settled, p.archivable)).collect::<Vec<_>>(), vec![("General", true, 1, false, false), ("Ski", false, 3, false, false)]);
+    let found = block_on(b.core.balances(g, ski)).unwrap();
+    assert_eq!(found, pools[1]);
+    assert_eq!(found.currencies.len(), 1);
+    let eur = &found.currencies[0];
+    assert_eq!((eur.currency.as_str(), eur.total), ("EUR", 14_251));
+    // Anna paid 112.51 and bears 62.50; Bob paid 30.00 and bears 80.01.
+    assert_eq!(eur.balances, vec![
+        Balance { user_id: BOB, paid: 3_000, share: 8_001, sent: 0, received: 0, net: -5_001 },
+        Balance { user_id: ANNA, paid: 11_251, share: 6_250, sent: 0, received: 0, net: 5_001 },
+    ]);
+    assert_eq!(eur.settle_up, vec![Transfer { from: BOB, to: ANNA, amount: 5_001 }]);
+    assert_eq!(pools[0].currencies[0].settle_up, vec![Transfer { from: ANNA, to: BOB, amount: 499 }], "pools are settled apart, and Bob bears the odd cent of the coffee");
+    assert_eq!(block_on(a.core.balances(g, lift)), None);
+
+    // Bob records the payment it names: settled on both, and Ski may be
+    // archived; the general pool never.
+    let transfer = eur.settle_up[0].clone();
+    b.create(g, Some(ski), ObjectBody::Settlement(Settlement { from: transfer.from, to: transfer.to, amount: transfer.amount, currency: "EUR".into(), date: 0 }));
+    a.create(g, Some(general), ObjectBody::Settlement(Settlement { from: ANNA, to: BOB, amount: 499, currency: "EUR".into(), date: 0 }));
+    b.sync();
+    a.sync();
+    b.sync();
+    for device in [&a, &b] {
+        let pools = block_on(device.core.pool_balances(g));
+        assert_eq!(pools.iter().map(|p| (p.settlements, p.settled, p.archivable)).collect::<Vec<_>>(), vec![(1, true, false), (1, true, true)]);
+        assert!(pools.iter().all(|p| p.currencies[0].settle_up.is_empty() && p.currencies[0].balances.iter().all(|b| b.net == 0)));
+    }
+    // Archived, it is not offered again and goes last; a new expense in it
+    // opens it up.
+    a.edit(g, ski, ObjectBody::ExpensePool(ExpensePool { title: "Ski".into(), archived: true }));
+    let hut = a.create(g, None, ObjectBody::ExpensePool(ExpensePool { title: "Hut".into(), archived: false }));
+    a.create(g, Some(ski), expense(100, ANNA, Split::Equal, &[(BOB, 0)], "late"));
+    a.sync();
+    b.sync();
+    let pools = block_on(b.core.pool_balances(g));
+    assert_eq!(pools.iter().map(|p| (p.pool_id, p.archived, p.settled, p.archivable)).collect::<Vec<_>>(), vec![(general, false, true, false), (hut, false, true, false), (ski, true, false, false)]);
 }

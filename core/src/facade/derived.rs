@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::{Core, CoreError};
 use crate::calendar::CalendarEntry;
 use crate::civil::{DAY_MS, Date};
+use crate::money::{ExpenseShare, PoolBalances};
 use crate::timeline::{TimelineEntry, TimelineKind};
 
 fn invalid(reason: &str) -> CoreError {
@@ -57,5 +58,33 @@ impl Core {
         }
         let inner = self.inner.lock().await;
         Ok(crate::calendar::calendar(&inner.views(group_id), &crate::calendar::Range { first_day: first, last_day: last, from_ms, to_ms }))
+    }
+
+    // ---- Money ----
+
+    /// Every expense pool of a group with its balances per currency, the
+    /// payments that would settle it and whether it may be archived
+    /// ([`crate::money`]): the general pool first, then the open pools,
+    /// then the archived ones, each oldest first.
+    pub async fn pool_balances(&self, group_id: Uuid) -> Vec<PoolBalances> {
+        let inner = self.inner.lock().await;
+        crate::money::all_pool_balances(group_id, &inner.views(group_id))
+    }
+
+    /// One pool's balances; none when the device holds no such pool.
+    pub async fn balances(&self, group_id: Uuid, pool_id: Uuid) -> Option<PoolBalances> {
+        let inner = self.inner.lock().await;
+        crate::money::pool_balances(group_id, &inner.views(group_id), pool_id)
+    }
+
+    /// What each participant bears of an expense the device holds, in the
+    /// order of its participants; empty when it holds no such expense.
+    /// [`crate::money::split_expense`] answers the same for an expense
+    /// that is still a form.
+    pub async fn expense_shares(&self, group_id: Uuid, expense_id: Uuid) -> Vec<ExpenseShare> {
+        match self.inner.lock().await.view(group_id, expense_id).map(|v| v.body) {
+            Some(super::ObjectBody::Expense(expense)) => crate::money::split_expense(expense),
+            _ => Vec::new(),
+        }
     }
 }
