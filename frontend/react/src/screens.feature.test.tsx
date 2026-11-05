@@ -1,16 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { Screens, Shell } from "./App";
-import type { Client, ObjectBody } from "./core";
+import { Shell } from "./App";
+import type { ObjectBody } from "./core";
 import { body } from "./core/objects";
-import { addMember, type Browser, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
-import { navigate } from "./router";
+import { addMember, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { SignIn } from "./screens/SignIn";
-import { type SyncState, useSync } from "./sync";
+import { focus, go, indicator, leave, open, PNG, Screen } from "./screens/testing";
 
 // Feature suite, "Screens" (docs/01-deappje/03-testing.md): the React
 // screens under jsdom, each over a real client on the wasm ModelServer,
@@ -21,43 +19,7 @@ beforeAll(async () => {
   world = await World.open(16);
 });
 afterAll(() => world?.free());
-afterEach(() => {
-  cleanup();
-  window.history.replaceState(null, "", "/");
-});
-
-/** A screen as the app frames it: the Shell, the sync hook, the screen drawn from its state. */
-function Screen({ client, children }: { client: Client; children: (sync: SyncState) => ReactNode }) {
-  const sync = useSync(client, true, 60_000);
-  return (
-    <Shell signedIn onLink={() => {}} syncing={sync.syncing} syncError={sync.error} offline={sync.offline}>
-      {children(sync)}
-    </Shell>
-  );
-}
-
-/** The signed-in app of a browser, opened at a path: the screen the app's own routes give it. */
-function open(b: Browser, path: string) {
-  window.history.replaceState(null, "", path);
-  return render(<Screen client={b.client}>{(sync) => <Screens client={b.client} identity={{ id: b.userId }} sync={sync} remember={false} onRemember={() => {}} />}</Screen>);
-}
-
-/** A link of the app followed: the path changes, the page does not reload. */
-function go(path: string) {
-  act(() => navigate(path));
-}
-
-/** The browser came to the front: the shell's wake-up. */
-function focus() {
-  act(() => {
-    window.dispatchEvent(new Event("focus"));
-  });
-}
-
-const indicator = () => document.querySelector("span.sync")!;
-
-/** A one-pixel PNG: an image a thumbnail can be. */
-const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+afterEach(leave);
 
 describe("screens", () => {
   it("F60 sign-in shows the one button and, signed in, the groups list", async () => {

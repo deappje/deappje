@@ -1,7 +1,10 @@
 import { type FormEvent, useState } from "react";
 import { body } from "../../core/objects";
+import { createWithPhotos } from "../../media/attach";
+import { useRaster } from "../../media/platform";
+import { uploadQuality } from "../../media/quality";
 import type { SectionProps } from "./data";
-import { Comments, Photos, Reactions, Text } from "./parts";
+import { Comments, Photos, PickPhotos, Reactions, Text } from "./parts";
 
 /**
  * A group's timeline: its posts, newest first, each with its photos, its
@@ -12,15 +15,22 @@ import { Comments, Photos, Reactions, Text } from "./parts";
 export function Timeline(ctx: SectionProps) {
   const { client, groupId, data, write } = ctx;
   const posts = data.all("Post").reverse();
+  const raster = useRaster();
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [round, setRound] = useState(0);
   const [invite, setInvite] = useState<string | undefined>();
   const busy = write.busy;
 
   const compose = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed) return;
-    if (await write.run(() => client.core.createObject(groupId, undefined, body("Post", { text: trimmed })))) setText("");
+    if (!trimmed && files.length === 0) return;
+    if (await write.run(() => createWithPhotos(client.core, groupId, undefined, body("Post", { text: trimmed }), files, uploadQuality(groupId), raster))) {
+      setText("");
+      setFiles([]);
+      setRound(round + 1);
+    }
   };
 
   const makeInvite = () =>
@@ -43,9 +53,12 @@ export function Timeline(ctx: SectionProps) {
       </p>
       <form className="compose" onSubmit={compose}>
         <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a post" aria-label="Write a post" rows={3} disabled={busy} />
-        <button type="submit" disabled={busy || !text.trim()}>
-          Post
-        </button>
+        <span className="actions">
+          <PickPhotos label="Photos" onPick={setFiles} disabled={busy} round={round} />
+          <button type="submit" disabled={busy || (!text.trim() && files.length === 0)}>
+            Post
+          </button>
+        </span>
       </form>
       {posts.length === 0 ? (
         <p className="notice">Nothing posted yet.</p>

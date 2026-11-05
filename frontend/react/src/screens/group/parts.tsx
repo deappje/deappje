@@ -149,6 +149,19 @@ export function Photos({ of, ctx }: { of: string; ctx: Context }) {
   );
 }
 
+/**
+ * The platform's picker for images. What was chosen is the form's until
+ * it is sent; a new `round` empties the picker.
+ */
+export function PickPhotos({ label, onPick, disabled, round = 0 }: { label: string; onPick: (files: File[]) => void; disabled?: boolean; round?: number }) {
+  return (
+    <label className="pick">
+      {label}
+      <input key={round} type="file" accept="image/*" multiple onChange={(e) => onPick([...(e.target.files ?? [])])} disabled={disabled} />
+    </label>
+  );
+}
+
 /** The reactions on offer; anything a member's device sent is shown, whatever it is. */
 export const EMOJI = ["👍", "❤️", "😂", "🎉", "😮", "😢"];
 
