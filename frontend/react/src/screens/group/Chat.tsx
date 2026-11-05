@@ -63,30 +63,34 @@ export function Chat(ctx: SectionProps) {
               <Text of={m} text={m.body.fields.text} label="Edit the message" ctx={ctx} onSave={(changed) => client.core.editObject(groupId, m.id, body("Message", { ...m.body.fields, text: changed }))}>
                 <Photos of={m.id} ctx={ctx} />
               </Text>
-              <button type="button" className="link" onClick={() => setReplyTo(m.id)} disabled={busy}>
-                Reply
-              </button>
+              {!ctx.reads && (
+                <button type="button" className="link" onClick={() => setReplyTo(m.id)} disabled={busy}>
+                  Reply
+                </button>
+              )}
             </li>
           ))}
         </ol>
       )}
-      <form className="compose" onSubmit={send}>
-        {answered && (
-          <p className="reply-to">
-            Replying to {data.nameOf(answered.author)}: {excerpt(answered.body.fields.text)}{" "}
-            <button type="button" className="link" onClick={() => setReplyTo(undefined)}>
-              Cancel the reply
+      {!ctx.reads && (
+        <form className="compose" onSubmit={send}>
+          {answered && (
+            <p className="reply-to">
+              Replying to {data.nameOf(answered.author)}: {excerpt(answered.body.fields.text)}{" "}
+              <button type="button" className="link" onClick={() => setReplyTo(undefined)}>
+                Cancel the reply
+              </button>
+            </p>
+          )}
+          <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a message" aria-label="Write a message" rows={2} disabled={busy} />
+          <span className="actions">
+            <PickPhotos label="Photos" onPick={setFiles} disabled={busy} round={round} />
+            <button type="submit" disabled={busy || (!text.trim() && files.length === 0)}>
+              Send
             </button>
-          </p>
-        )}
-        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a message" aria-label="Write a message" rows={2} disabled={busy} />
-        <span className="actions">
-          <PickPhotos label="Photos" onPick={setFiles} disabled={busy} round={round} />
-          <button type="submit" disabled={busy || (!text.trim() && files.length === 0)}>
-            Send
-          </button>
-        </span>
-      </form>
+          </span>
+        </form>
+      )}
     </>
   );
 }

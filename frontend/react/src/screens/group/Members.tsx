@@ -16,7 +16,7 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
  * only their own, and can leave.
  */
 export function Members(ctx: SectionProps) {
-  const { client, groupId, userId, data, write } = ctx;
+  const { client, groupId, userId, data, write, reads } = ctx;
   const [confirming, setConfirming] = useState<string | undefined>();
   const admin = data.group?.role === "admin";
   const members = data.members;
@@ -88,7 +88,7 @@ export function Members(ctx: SectionProps) {
         </ul>
       )}
       {/* Keyed by the profile as it stands: one that arrives from another device fills the form. */}
-      <ProfileForm key={data.memberProfile(userId)?.edited_at_ms ?? 0} {...ctx} />
+      {!reads && <ProfileForm key={data.memberProfile(userId)?.edited_at_ms ?? 0} {...ctx} />}
       <p className="actions">
         {confirming === "leave" ? (
           <>

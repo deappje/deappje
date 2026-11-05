@@ -38,7 +38,7 @@ function span(event: Fields["Event"]): string {
  * yearly event stands at the date it was given.
  */
 export function Calendar(ctx: SectionProps) {
-  const { client, groupId, data, write } = ctx;
+  const { client, groupId, data, write, reads } = ctx;
   const events = data.all("Event").sort((a, b) => a.body.fields.starts - b.body.fields.starts || (a.id < b.id ? -1 : 1));
   const [editing, setEditing] = useState<string | undefined>();
   const days = new Map<string, Typed<"Event">[]>();
@@ -69,14 +69,16 @@ export function Calendar(ctx: SectionProps) {
                       {e.body.fields.yearly && " · every year"}
                     </p>
                   </div>
-                  <span className="actions">
-                    <button type="button" className="link" onClick={() => setEditing(e.id)} aria-label={`Edit ${e.body.fields.title}`} disabled={write.busy}>
-                      Edit
-                    </button>
-                    <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, e.id))} aria-label={`Delete ${e.body.fields.title}`} disabled={write.busy}>
-                      Delete
-                    </button>
-                  </span>
+                  {!reads && (
+                    <span className="actions">
+                      <button type="button" className="link" onClick={() => setEditing(e.id)} aria-label={`Edit ${e.body.fields.title}`} disabled={write.busy}>
+                        Edit
+                      </button>
+                      <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, e.id))} aria-label={`Delete ${e.body.fields.title}`} disabled={write.busy}>
+                        Delete
+                      </button>
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -84,7 +86,7 @@ export function Calendar(ctx: SectionProps) {
         ))
       )}
       {/* Keyed by what it edits: another event, or none, is another form. */}
-      <EventForm key={edited?.id ?? "new"} ctx={ctx} event={edited} onDone={() => setEditing(undefined)} />
+      {!reads && <EventForm key={edited?.id ?? "new"} ctx={ctx} event={edited} onDone={() => setEditing(undefined)} />}
     </>
   );
 }

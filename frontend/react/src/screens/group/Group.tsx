@@ -98,6 +98,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
   }
 
   const page = [...SECTIONS, ...PAGES].find((s) => s.path === (path[0] ?? ""));
+  const reads = data.group?.role === "viewer";
   const Section = page?.screen;
   const href = (p: Page) => (p.path ? `${base}/${p.path}` : base);
 
@@ -123,10 +124,11 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
       <section className="section" aria-labelledby="section-title">
         {error && <p className="notice-error">{error}</p>}
         {data.unreachable && !error && <p className="notice">The server could not be asked ({data.unreachable}); this is what the browser holds.</p>}
+        {reads && <p className="notice">You read this group only.</p>}
         {page && Section ? (
           <>
             <h2 id="section-title">{page.title}</h2>
-            <Section client={client} groupId={groupId} userId={userId} data={data} write={write} sync={sync} base={base} rest={path.slice(1)} />
+            <Section client={client} groupId={groupId} userId={userId} data={data} write={write} sync={sync} reads={reads} base={base} rest={path.slice(1)} />
           </>
         ) : (
           <>

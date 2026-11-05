@@ -419,7 +419,7 @@ describe("sections", () => {
     done();
   });
 
-  it("F80 notes, a viewer: the editor shows the note and writes nothing", async () => {
+  it("F80 notes, a viewer: the note is shown as its text and nothing is written", async () => {
     const { A, B } = world.users();
     const a = await world.browser(A);
     const b = await world.browser(B);
@@ -430,9 +430,10 @@ describe("sections", () => {
     await syncAll(a, b);
 
     open(b, `/g/${g}/notes/${n}`);
-    const editor = () => screen.getByRole("textbox", { name: "The note" }) as HTMLTextAreaElement;
-    await waitFor(() => expect(editor().value).toBe("milk\n"));
-    expect(editor().readOnly).toBe(true);
+    // The note's text, and no editor to change it in.
+    const text = () => screen.getByLabelText("The note").textContent;
+    await waitFor(() => expect(text()).toBe("milk\n"));
+    expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByText("You read this group only.")).toBeDefined();
     expect(section().queryByRole("button")).toBeNull();
     // The core refuses a viewer's session like every write of theirs, before the outbox:
@@ -441,11 +442,11 @@ describe("sections", () => {
     expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
     expect((await b.core.sync()).failed).toEqual([]);
     expect(await b.core.readNote(g, n)).toBe("milk\n");
-    // What a member writes still reaches the viewer's editor.
+    // What a member writes still reaches the viewer's screen.
     await a.core.saveNote(g, n, "milk\nbread\n");
     await a.core.sync();
     focus();
-    await waitFor(() => expect(editor().value).toBe("milk\nbread\n"));
+    await waitFor(() => expect(text()).toBe("milk\nbread\n"));
     a.dispose();
     b.dispose();
   });

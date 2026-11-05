@@ -122,6 +122,12 @@ export interface SectionProps {
   data: GroupData;
   write: Write;
   sync: SyncState;
+  /**
+   * The person reads this group only (a viewer): no form and no edit or
+   * delete is shown. The core's refusal is the backstop, not the screen
+   * (docs/01-deappje/07-shells.md, "What every shell writes the same").
+   */
+  reads: boolean;
   /** The group's own path, `/g/<id>`. */
   base: string;
   /** What follows the section in the path: an album, a list, a note, a pool. */

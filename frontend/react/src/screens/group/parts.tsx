@@ -12,7 +12,7 @@ export function when(ms: number): string {
   return new Date(ms).toLocaleString();
 }
 
-type Context = Pick<SectionProps, "client" | "groupId" | "userId" | "data" | "write">;
+type Context = Pick<SectionProps, "client" | "groupId" | "userId" | "data" | "write" | "reads">;
 
 /** Who wrote it and when, whether it was edited, whether it still waits to be sent. */
 export function Byline({ of, data, children }: { of: { author: string; authored_at_ms: number; edited_at_ms: number; pending: boolean }; data: SectionProps["data"]; children?: ReactNode }) {
@@ -34,7 +34,7 @@ export function Byline({ of, data, children }: { of: { author: string; authored_
 export function Text({ of, text, label, ctx, onSave, children }: { of: Typed<"Post" | "Comment" | "Message">; text: string; label: string; ctx: Context; onSave: (text: string) => Promise<unknown>; children?: ReactNode }) {
   const { client, groupId, userId, data, write } = ctx;
   const [draft, setDraft] = useState<string | undefined>();
-  const mine = of.author === userId;
+  const mine = of.author === userId && !ctx.reads;
 
   if (draft !== undefined) {
     const save = async (e: FormEvent) => {
@@ -185,13 +185,15 @@ export function Reactions({ of, ctx }: { of: string; ctx: Context }) {
           ))}
         </ul>
       )}
-      <span className="react" role="group" aria-label="React">
-        {EMOJI.map((emoji) => (
-          <button key={emoji} type="button" className="emoji" aria-pressed={mine?.body.fields.emoji === emoji} aria-label={`React with ${emoji}`} onClick={() => react(emoji)} disabled={write.busy}>
-            {emoji}
-          </button>
-        ))}
-      </span>
+      {!ctx.reads && (
+        <span className="react" role="group" aria-label="React">
+          {EMOJI.map((emoji) => (
+            <button key={emoji} type="button" className="emoji" aria-pressed={mine?.body.fields.emoji === emoji} aria-label={`React with ${emoji}`} onClick={() => react(emoji)} disabled={write.busy}>
+              {emoji}
+            </button>
+          ))}
+        </span>
+      )}
     </div>
   );
 }
@@ -218,12 +220,14 @@ export function Comments({ of, ctx }: { of: string; ctx: Context }) {
           ))}
         </ul>
       )}
-      <form className="row" onSubmit={add}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a comment" aria-label="Write a comment" disabled={write.busy} />
-        <button type="submit" disabled={write.busy || !text.trim()}>
-          Comment
-        </button>
-      </form>
+      {!ctx.reads && (
+        <form className="row" onSubmit={add}>
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a comment" aria-label="Write a comment" disabled={write.busy} />
+          <button type="submit" disabled={write.busy || !text.trim()}>
+            Comment
+          </button>
+        </form>
+      )}
     </div>
   );
 }

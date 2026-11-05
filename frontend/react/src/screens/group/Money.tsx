@@ -35,7 +35,7 @@ export function Money(ctx: SectionProps) {
   return <Pool ctx={ctx} poolId={rest[0]} pool={pool} />;
 }
 
-function Pools({ client, groupId, data, write, base }: SectionProps) {
+function Pools({ client, groupId, data, write, base, reads }: SectionProps) {
   const onLink = useLinkClick();
   const [title, setTitle] = useState("");
   const written = data.all("ExpensePool");
@@ -66,12 +66,14 @@ function Pools({ client, groupId, data, write, base }: SectionProps) {
           </li>
         ))}
       </ul>
-      <form className="row" onSubmit={create}>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new pool's title" aria-label="A new pool's title" disabled={write.busy} />
-        <button type="submit" disabled={write.busy || !title.trim()}>
-          Create
-        </button>
-      </form>
+      {!reads && (
+        <form className="row" onSubmit={create}>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new pool's title" aria-label="A new pool's title" disabled={write.busy} />
+          <button type="submit" disabled={write.busy || !title.trim()}>
+            Create
+          </button>
+        </form>
+      )}
     </>
   );
 }
@@ -90,7 +92,7 @@ function newestDay<T extends { body: { fields: { date: number } }; authored_at_m
 }
 
 function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: Typed<"ExpensePool"> | undefined }) {
-  const { client, groupId, data, write, base } = ctx;
+  const { client, groupId, data, write, base, reads } = ctx;
   const onLink = useLinkClick();
   const [editing, setEditing] = useState<string | undefined>();
   const expenses = data.children(poolId, "Expense").sort(newestDay);
@@ -134,14 +136,16 @@ function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: 
                     {dayTitle(dayValue(f.date))} · paid by {nameOf(f.paid_by)} · {splitText(f, nameOf)}
                   </p>
                 </div>
-                <span className="actions">
-                  <button type="button" className="link" onClick={() => setEditing(e.id)} aria-label={`Edit ${what}`} disabled={write.busy}>
-                    Edit
-                  </button>
-                  <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, e.id))} aria-label={`Delete ${what}`} disabled={write.busy}>
-                    Delete
-                  </button>
-                </span>
+                {!reads && (
+                  <span className="actions">
+                    <button type="button" className="link" onClick={() => setEditing(e.id)} aria-label={`Edit ${what}`} disabled={write.busy}>
+                      Edit
+                    </button>
+                    <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, e.id))} aria-label={`Delete ${what}`} disabled={write.busy}>
+                      Delete
+                    </button>
+                  </span>
+                )}
                 {f.kind === "Ticket" && <Tickets ctx={ctx} expense={e} />}
               </li>
             );
@@ -162,11 +166,13 @@ function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: 
                     <p className="meta">{dayTitle(dayValue(f.date))}</p>
                   </div>
                   {/* A settlement is never edited: it is taken back and made again. */}
-                  <span className="actions">
-                    <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, s.id))} aria-label={`Take back that ${what}`} disabled={write.busy}>
-                      Take back
-                    </button>
-                  </span>
+                  {!reads && (
+                    <span className="actions">
+                      <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, s.id))} aria-label={`Take back that ${what}`} disabled={write.busy}>
+                        Take back
+                      </button>
+                    </span>
+                  )}
                 </li>
               );
             })}
@@ -174,9 +180,9 @@ function Pool({ ctx, poolId, pool }: { ctx: SectionProps; poolId: string; pool: 
         </>
       )}
       {/* Keyed by what it edits: another expense, or none, is another form. */}
-      <ExpenseForm key={edited?.id ?? "new"} ctx={ctx} poolId={poolId} expense={edited} ensurePool={ensurePool} onDone={() => setEditing(undefined)} />
-      <SettlementForm ctx={ctx} poolId={poolId} ensurePool={ensurePool} />
-      {pool && (
+      {!reads && <ExpenseForm key={edited?.id ?? "new"} ctx={ctx} poolId={poolId} expense={edited} ensurePool={ensurePool} onDone={() => setEditing(undefined)} />}
+      {!reads && <SettlementForm ctx={ctx} poolId={poolId} ensurePool={ensurePool} />}
+      {pool && !reads && (
         <p className="actions">
           <button type="button" className="link" onClick={() => void write.run(() => client.core.editObject(groupId, poolId, body("ExpensePool", { ...pool.body.fields, archived: !pool.body.fields.archived })))} disabled={write.busy}>
             {pool.body.fields.archived ? "Bring the pool back" : "Archive the pool"}

@@ -350,6 +350,98 @@ describe("screens", () => {
     a.dispose();
     b.dispose();
   });
+
+  it("F65 sections, a viewer: every section shows what the group holds and offers no write", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Read only");
+    const make = (value: ObjectBody, parent?: string) => a.core.createObject(g, parent, value);
+    await make(body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    const p = await post(a, g, "a post");
+    await make(body("Comment", { text: "a comment" }), p);
+    await make(body("Reaction", { emoji: "🎉" }), p);
+    await make(body("Photo", { width: 1, height: 1, caption: "on the post", thumbnail: [...PNG] }), p);
+    await make(body("Message", { text: "a message" }));
+    const album = await make(body("Album", { title: "An album" }));
+    const photo = await make(body("Photo", { width: 1, height: 1, caption: "in the album", thumbnail: [...PNG] }), album);
+    const list = await make(body("TodoList", { title: "A list" }));
+    await make(body("TodoItem", { text: "an item", done: true, assignee: A, due: Date.UTC(2026, 11, 24), pos: 1 }), list);
+    const note = await make(body("Note", { title: "A note" }));
+    await a.core.saveNote(g, note, "the note's text");
+    await make(body("Event", { title: "An event", starts: Date.UTC(2026, 11, 24), ends: Date.UTC(2026, 11, 24), all_day: true, location: "", yearly: false }));
+    await make(body("Poll", { question: "A poll?", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "An option", pos: 1 }], multi: false }));
+    const pool = a.core.generalPoolId(g);
+    await a.core.createObjectWithId(g, pool, undefined, body("ExpensePool", { title: "General", archived: false }));
+    const tickets = await make(body("Expense", { amount: 9000, currency: "EUR", paid_by: A, participants: [{ user_id: A, share: 0 }], split: "Equal", kind: "Ticket", description: "a concert", date: Date.UTC(2026, 10, 3) }), pool);
+    const share = await make(body("TicketShare", { holder_user_id: A, holder_name: "", status: "Held" }), tickets);
+    await a.core.editObject(g, share, body("TicketShare", { holder_user_id: A, holder_name: "", status: "Held", file: await a.core.uploadFile(g, share, "file", Uint8Array.of(1, 2, 3)) }));
+    await make(body("Settlement", { from: A, to: A === B ? A : B, amount: 100, currency: "EUR", date: Date.UTC(2026, 10, 4) }), pool);
+    await make(body("Venue", { name: "A place", category: "Pub", address: "", url: "", notes: "" }));
+    await a.core.sync();
+    await addMember(a, b, g, "viewer");
+
+    open(b, `/g/${g}`);
+    await screen.findByText("a post");
+    expect(screen.getByText("You read this group only.")).toBeDefined();
+    const main = () => screen.getByRole("main");
+    /** What on the screen could change the group: a field, a choice, a file, or a button that is not for looking. */
+    const writes = () => [
+      ...main().querySelectorAll("form, textarea, select, input:not([disabled])"),
+      ...within(main())
+        .queryAllByRole("button")
+        .filter((x) => !/^(Show .* (full size|small)|Fetch the ticket of .*|Leave the group)$/.test(x.getAttribute("aria-label") ?? x.textContent ?? "")),
+    ].map((e) => `${e.tagName.toLowerCase()} ${e.getAttribute("aria-label") ?? e.textContent}`);
+
+    const pages: [string, string][] = [
+      ["", "a comment"],
+      ["/chat", "a message"],
+      ["/photos", "An album"],
+      [`/photos/${album}`, "An album"],
+      [`/photos/${album}/${photo}`, "in the album"],
+      ["/lists", "A list"],
+      [`/lists/${list}`, "an item"],
+      ["/notes", "A note"],
+      [`/notes/${note}`, "A note"],
+      ["/calendar", "An event"],
+      ["/polls", "An option"],
+      ["/money", "General"],
+      [`/money/${pool}`, "a concert"],
+      ["/places", "A place"],
+      ["/members", "Anna"],
+      ["/invite", "An admin of the group invites. Ask one of them for a link."],
+      ["/settings", "This group has no description."],
+    ];
+    for (const [path, shown] of pages) {
+      go(`/g/${g}${path}`);
+      await waitFor(() => expect(within(main()).getAllByText(shown).length, path).toBeGreaterThan(0));
+      expect(writes(), path || "/").toEqual([]);
+    }
+    // What a viewer reads is all there: the reaction, the tick as it stands, who does it and when, the ticket's file to fetch.
+    go(`/g/${g}`);
+    expect(within(screen.getByRole("list", { name: "Reactions" })).getByRole("listitem").textContent).toBe("🎉 Anna");
+    go(`/g/${g}/lists/${list}`);
+    expect(screen.getByRole("checkbox", { name: "an item" })).toMatchObject({ checked: true, disabled: true });
+    expect(screen.getByText(/^Anna · due .*24/)).toBeDefined();
+    go(`/g/${g}/notes/${note}`);
+    await waitFor(() => expect(screen.getByLabelText("The note").textContent).toBe("the note's text"));
+    go(`/g/${g}/money/${pool}`);
+    expect(screen.getByRole("button", { name: "Fetch the ticket of Anna" })).toBeDefined();
+    expect(within(screen.getByRole("list", { name: "Tickets of a concert" })).getByText("held")).toBeDefined();
+    // Nothing of theirs waits to be sent, and the group goes on syncing.
+    expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
+    expect((await b.core.sync()).failed).toEqual([]);
+
+    // Made a member, the same screens offer what a member may do.
+    await a.core.setMemberRole(g, B, "member");
+    go(`/g/${g}`);
+    focus();
+    await screen.findByRole("textbox", { name: "Write a post" });
+    expect(screen.queryByText("You read this group only.")).toBeNull();
+    expect(screen.getByRole("group", { name: "React" })).toBeDefined();
+    a.dispose();
+    b.dispose();
+  });
 });
 
 // Not a scenario of 03-testing.md: what the app does when the core is

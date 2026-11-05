@@ -35,19 +35,19 @@ export function Polls(ctx: SectionProps) {
           ))}
         </ul>
       )}
-      <PollForm {...ctx} />
+      {!ctx.reads && <PollForm {...ctx} />}
     </>
   );
 }
 
 function Poll({ ctx, poll }: { ctx: SectionProps; poll: Typed<"Poll"> }) {
-  const { client, groupId, userId, data, write } = ctx;
+  const { client, groupId, userId, data, write, reads } = ctx;
   const { question, kind, multi, closes_at } = poll.body.fields;
   const options = [...poll.body.fields.options].sort((a, b) => a.pos - b.pos);
   const vote = data.children(poll.id, "Vote").find((v) => v.author === userId);
   const mine = new Map(vote?.body.fields.answers.map((a) => [a.option_id, a.answer]));
   const closed = closes_at !== undefined && closes_at <= Date.now();
-  const off = write.busy || closed;
+  const off = write.busy || closed || reads;
 
   /** The vote as it stands with one option's answer set, or taken out. */
   const cast = (answers: Fields["Vote"]["answers"]) => void write.run(() => client.core.createObject(groupId, poll.id, body("Vote", { answers })));
@@ -63,7 +63,14 @@ function Poll({ ctx, poll }: { ctx: SectionProps; poll: Typed<"Poll"> }) {
       <p className="text">
         <strong>{question}</strong>
       </p>
-      {kind === "Choice" ? (
+      {reads ? (
+        // A viewer reads the poll: its options, and nothing to answer with.
+        <ul className="options">
+          {options.map((o) => (
+            <li key={o.id}>{o.slot === undefined ? o.text : moment(o.slot)}</li>
+          ))}
+        </ul>
+      ) : kind === "Choice" ? (
         <fieldset className="options" disabled={off}>
           <legend className="meta">{multi ? "Choose any" : "Choose one"}</legend>
           {options.map((o) => (
@@ -91,12 +98,12 @@ function Poll({ ctx, poll }: { ctx: SectionProps; poll: Typed<"Poll"> }) {
         ))
       )}
       <p className="meta" role="status">
-        {!vote ? "You have not answered yet." : kind === "Choice" ? (chosen.length > 0 ? `Your answer: ${chosen.join(", ")}` : "Your answer: none of these") : "Your answers are marked."}
+        {reads ? "" : !vote ? "You have not answered yet." : kind === "Choice" ? (chosen.length > 0 ? `Your answer: ${chosen.join(", ")}` : "Your answer: none of these") : "Your answers are marked."}
         {vote?.pending && " · sending"}
       </p>
       <Byline of={poll} data={data}>
         {closes_at !== undefined && ` · ${closed ? "closed" : "closes"} ${moment(closes_at)}`}
-        {vote && !closed && (
+        {vote && !closed && !reads && (
           <>
             {" · "}
             <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, vote.id))} disabled={write.busy}>
@@ -104,7 +111,7 @@ function Poll({ ctx, poll }: { ctx: SectionProps; poll: Typed<"Poll"> }) {
             </button>
           </>
         )}
-        {poll.author === userId && (
+        {poll.author === userId && !reads && (
           <>
             {" · "}
             <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, poll.id))} disabled={write.busy}>

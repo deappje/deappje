@@ -23,7 +23,7 @@ export function Notes(ctx: SectionProps) {
   return <Editor key={note.id} ctx={ctx} note={note} />;
 }
 
-function AllNotes({ client, groupId, data, write, base }: SectionProps) {
+function AllNotes({ client, groupId, data, write, base, reads }: SectionProps) {
   const onLink = useLinkClick();
   const notes = data.all("Note").sort((a, b) => a.body.fields.title.localeCompare(b.body.fields.title));
   const [title, setTitle] = useState("");
@@ -54,12 +54,14 @@ function AllNotes({ client, groupId, data, write, base }: SectionProps) {
           ))}
         </ul>
       )}
-      <form className="row" onSubmit={create}>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new note's title" aria-label="A new note's title" disabled={write.busy} />
-        <button type="submit" disabled={write.busy || !title.trim()}>
-          Create
-        </button>
-      </form>
+      {!reads && (
+        <form className="row" onSubmit={create}>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new note's title" aria-label="A new note's title" disabled={write.busy} />
+          <button type="submit" disabled={write.busy || !title.trim()}>
+            Create
+          </button>
+        </form>
+      )}
     </>
   );
 }
@@ -75,7 +77,7 @@ function AllNotes({ client, groupId, data, write, base }: SectionProps) {
  * the editor says so and lets the person choose.
  */
 function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
-  const { client, groupId, data, write, sync, base } = ctx;
+  const { client, groupId, data, write, sync, base, reads } = ctx;
   const onLink = useLinkClick();
   // `held` is the body as the core last answered it and the editor took it; `text` is what is in the
   // editor; `theirs` is the body after someone's change came in under text of the person's own.
@@ -169,8 +171,6 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
   };
 
   const dirty = held !== undefined && text !== held;
-  // A viewer reads only: the core refuses their writes, so the editor offers none.
-  const reads = data.group?.role === "viewer";
   return (
     <>
       <p className="meta">
@@ -205,17 +205,20 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
           </p>
         </div>
       )}
-      <form
-        className="compose"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void write.run(() => save());
-        }}
-      >
-        <textarea className="note" value={text} onChange={(e) => setText(e.target.value)} aria-label="The note" rows={14} disabled={held === undefined} readOnly={reads} />
-        {reads ? (
-          <p className="meta">You read this group only.</p>
-        ) : (
+      {reads ? (
+        // A viewer reads the note: its text, and no editor to change it in.
+        <pre className="note" aria-label="The note">
+          {text}
+        </pre>
+      ) : (
+        <form
+          className="compose"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void write.run(() => save());
+          }}
+        >
+          <textarea className="note" value={text} onChange={(e) => setText(e.target.value)} aria-label="The note" rows={14} disabled={held === undefined} />
           <span className="actions">
             <button type="submit" disabled={write.busy || !dirty || theirs !== undefined}>
               Save
@@ -224,8 +227,8 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
               {held === undefined ? "Opening…" : dirty ? "Not saved yet" : "Saved"}
             </span>
           </span>
-        )}
-      </form>
+        </form>
+      )}
       {!reads && (
         <p className="actions">
           <button type="button" className="link" onClick={() => setTitle(note.body.fields.title)} disabled={write.busy}>

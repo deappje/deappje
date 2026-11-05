@@ -24,7 +24,7 @@ function fileType(bytes: Uint8Array): string {
  * one who takes part changed with it (06-object-types.md, type 42).
  */
 export function Tickets({ ctx, expense }: { ctx: SectionProps; expense: Typed<"Expense"> }) {
-  const { client, groupId, data, write } = ctx;
+  const { client, groupId, data, write, reads } = ctx;
   const shares = data.children(expense.id, "TicketShare");
   const what = expense.body.fields.description || "the tickets";
   const [holder, setHolder] = useState("");
@@ -85,54 +85,65 @@ export function Tickets({ ctx, expense }: { ctx: SectionProps; expense: Typed<"E
               <li key={share.id} className={share.pending ? "pending" : ""}>
                 <strong>{who}</strong>
                 <span className="actions">
-                  <select value={f.holder_user_id ?? ""} onChange={(e) => e.target.value && transfer(share, e.target.value)} aria-label={`Holder of the ticket of ${who}`} disabled={write.busy}>
-                    {(!f.holder_user_id || !data.people.some((p) => p.id === f.holder_user_id)) && <option value={f.holder_user_id ?? ""}>{who}</option>}
-                    {data.people.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select value={f.status} onChange={(e) => void write.run(() => client.core.editObject(groupId, share.id, body("TicketShare", { ...f, status: e.target.value as ShareStatus })))} aria-label={`Where the ticket of ${who} stands`} disabled={write.busy}>
-                    {STATUSES.map((s) => (
-                      <option key={s.status} value={s.status}>
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
+                  {reads && <span className="meta">{STATUSES.find((s) => s.status === f.status)?.label}</span>}
+                  {!reads && (
+                    <select value={f.holder_user_id ?? ""} onChange={(e) => e.target.value && transfer(share, e.target.value)} aria-label={`Holder of the ticket of ${who}`} disabled={write.busy}>
+                      {(!f.holder_user_id || !data.people.some((p) => p.id === f.holder_user_id)) && <option value={f.holder_user_id ?? ""}>{who}</option>}
+                      {data.people.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {!reads && (
+                    <select value={f.status} onChange={(e) => void write.run(() => client.core.editObject(groupId, share.id, body("TicketShare", { ...f, status: e.target.value as ShareStatus })))} aria-label={`Where the ticket of ${who} stands`} disabled={write.busy}>
+                      {STATUSES.map((s) => (
+                        <option key={s.status} value={s.status}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {f.file ? <TicketFile ctx={ctx} shareId={share.id} file={f.file} who={who} /> : <span className="meta">no file yet</span>}
-                  <label className="pick">
-                    {f.file ? "Another file" : "Its file"}
-                    <input type="file" onChange={(e) => attach(share, e.target.files?.[0])} aria-label={`The file of the ticket of ${who}`} disabled={write.busy} />
-                  </label>
-                  <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, share.id))} aria-label={`Take back the ticket of ${who}`} disabled={write.busy}>
-                    Take back
-                  </button>
+                  {!reads && (
+                    <>
+                      <label className="pick">
+                        {f.file ? "Another file" : "Its file"}
+                        <input type="file" onChange={(e) => attach(share, e.target.files?.[0])} aria-label={`The file of the ticket of ${who}`} disabled={write.busy} />
+                      </label>
+                      <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, share.id))} aria-label={`Take back the ticket of ${who}`} disabled={write.busy}>
+                        Take back
+                      </button>
+                    </>
+                  )}
                 </span>
               </li>
             );
           })}
         </ul>
       )}
-      <form className="row" onSubmit={handOut} aria-label={`Hand out a ticket of ${what}`}>
-        <select value={holder} onChange={(e) => setHolder(e.target.value)} aria-label="Who gets the ticket" disabled={write.busy}>
-          <option value="">Who gets a ticket…</option>
-          {data.people.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-          <option value="guest">Someone who is not in the app</option>
-        </select>
-        {holder === "guest" && <input value={guest} onChange={(e) => setGuest(e.target.value)} placeholder="Their name" aria-label="Their name" disabled={write.busy} />}
-        <label className="pick">
-          The ticket's file
-          <input key={round} type="file" onChange={(e) => setFile(e.target.files?.[0])} disabled={write.busy} />
-        </label>
-        <button type="submit" disabled={write.busy || !holder || (holder === "guest" && !guest.trim())}>
-          Hand out
-        </button>
-      </form>
+      {!reads && (
+        <form className="row" onSubmit={handOut} aria-label={`Hand out a ticket of ${what}`}>
+          <select value={holder} onChange={(e) => setHolder(e.target.value)} aria-label="Who gets the ticket" disabled={write.busy}>
+            <option value="">Who gets a ticket…</option>
+            {data.people.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            <option value="guest">Someone who is not in the app</option>
+          </select>
+          {holder === "guest" && <input value={guest} onChange={(e) => setGuest(e.target.value)} placeholder="Their name" aria-label="Their name" disabled={write.busy} />}
+          <label className="pick">
+            The ticket's file
+            <input key={round} type="file" onChange={(e) => setFile(e.target.files?.[0])} disabled={write.busy} />
+          </label>
+          <button type="submit" disabled={write.busy || !holder || (holder === "guest" && !guest.trim())}>
+            Hand out
+          </button>
+        </form>
+      )}
     </div>
   );
 }

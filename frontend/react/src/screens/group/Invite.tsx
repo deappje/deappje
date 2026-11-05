@@ -22,7 +22,7 @@ const EXPIRIES = [
  * of the link after # is the invite's secret: it vouches for the joining
  * device to the members and never reaches the server.
  */
-export function Invite({ client, groupId, write }: SectionProps) {
+export function Invite({ client, groupId, data, write }: SectionProps) {
   const [role, setRole] = useState("member");
   const [days, setDays] = useState(0);
   const [uses, setUses] = useState("");
@@ -54,6 +54,9 @@ export function Invite({ client, groupId, write }: SectionProps) {
 
   // The share sheet where the platform has one; a rejection is the person closing it.
   const share = () => void navigator.share({ url: link }).catch(() => {});
+
+  // Inviting is an admin's: the server takes an invite from nobody else.
+  if (data.group && data.group.role !== "admin") return <p className="notice">An admin of the group invites. Ask one of them for a link.</p>;
 
   return (
     <>

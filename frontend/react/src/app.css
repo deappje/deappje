@@ -89,7 +89,9 @@ button.emoji[aria-pressed="true"] { background: rgba(56, 189, 248, 0.25); border
 .tick.done { color: var(--muted); text-decoration: line-through; }
 select { padding: 0.4rem; border-radius: 6px; border: 1px solid var(--border); background: rgba(0, 0, 0, 0.3); color: var(--text); font: inherit; max-width: 100%; }
 /* Notes. */
-textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; resize: vertical; }
+textarea.note, pre.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; }
+textarea.note { resize: vertical; }
+pre.note { margin: 1rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .notice-conflict { border: 1px solid #fca5a5; border-radius: 6px; padding: 0 0.75rem; margin: 0.75rem 0; }
 /* A form with a label over each field. */
 .fields { display: grid; gap: 0.75rem; margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--border); max-width: 28rem; }
@@ -104,6 +106,7 @@ textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; lin
 /* Polls. */
 .options { border: none; margin: 0.25rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; }
 .options legend { padding: 0; }
+ul.options { list-style: none; }
 .options .check { margin: 0; color: var(--text); }
 .options.slot legend { float: left; min-width: 12rem; margin-right: 1rem; }
 /* Money. */

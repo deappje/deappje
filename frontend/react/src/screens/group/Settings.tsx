@@ -24,13 +24,16 @@ const RETENTION = [
  * what is this browser's alone, the upload quality for this group.
  */
 export function Settings(ctx: SectionProps) {
-  const { groupId, data } = ctx;
+  const { groupId, data, reads } = ctx;
   const [quality, setQuality] = useState(() => groupQuality(groupId) ?? "");
 
   const chooseQuality = (value: string) => {
     setGroupQuality(groupId, isQuality(value) ? value : undefined);
     setQuality(value);
   };
+
+  // A viewer changes nothing of the group and adds no photo to it: there is nothing here to set.
+  if (reads) return <p className="notice">{data.profile?.description || "This group has no description."}</p>;
 
   return (
     <>

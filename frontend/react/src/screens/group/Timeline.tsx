@@ -34,15 +34,17 @@ export function Timeline(ctx: SectionProps) {
 
   return (
     <>
-      <form className="compose" onSubmit={compose}>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a post" aria-label="Write a post" rows={3} disabled={busy} />
-        <span className="actions">
-          <PickPhotos label="Photos" onPick={setFiles} disabled={busy} round={round} />
-          <button type="submit" disabled={busy || (!text.trim() && files.length === 0)}>
-            Post
-          </button>
-        </span>
-      </form>
+      {!ctx.reads && (
+        <form className="compose" onSubmit={compose}>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a post" aria-label="Write a post" rows={3} disabled={busy} />
+          <span className="actions">
+            <PickPhotos label="Photos" onPick={setFiles} disabled={busy} round={round} />
+            <button type="submit" disabled={busy || (!text.trim() && files.length === 0)}>
+              Post
+            </button>
+          </span>
+        </form>
+      )}
       {posts.length === 0 ? (
         <p className="notice">Nothing posted yet.</p>
       ) : (

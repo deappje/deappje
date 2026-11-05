@@ -30,7 +30,7 @@ function webLink(url: string): string | undefined {
  * written, for the map of the project's own tiles.
  */
 export function Places(ctx: SectionProps) {
-  const { client, groupId, data, write } = ctx;
+  const { client, groupId, data, write, reads } = ctx;
   const venues = data.all("Venue").sort((a, b) => a.body.fields.name.localeCompare(b.body.fields.name));
   const [editing, setEditing] = useState<string | undefined>();
   const edited = data.one(editing, "Venue");
@@ -69,14 +69,18 @@ export function Places(ctx: SectionProps) {
                         )}
                         {f.notes && <p className="text">{f.notes}</p>}
                         <Byline of={v} data={data}>
-                          {" · "}
-                          <button type="button" className="link" onClick={() => setEditing(v.id)} aria-label={`Edit ${f.name}`} disabled={write.busy}>
-                            Edit
-                          </button>
-                          {" · "}
-                          <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, v.id))} aria-label={`Delete ${f.name}`} disabled={write.busy}>
-                            Delete
-                          </button>
+                          {!reads && (
+                            <>
+                              {" · "}
+                              <button type="button" className="link" onClick={() => setEditing(v.id)} aria-label={`Edit ${f.name}`} disabled={write.busy}>
+                                Edit
+                              </button>
+                              {" · "}
+                              <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, v.id))} aria-label={`Delete ${f.name}`} disabled={write.busy}>
+                                Delete
+                              </button>
+                            </>
+                          )}
                         </Byline>
                         <Reactions of={v.id} ctx={ctx} />
                         <Comments of={v.id} ctx={ctx} />
@@ -89,7 +93,7 @@ export function Places(ctx: SectionProps) {
         ))
       )}
       {/* Keyed by what it edits: another place, or none, is another form. */}
-      <VenueForm key={edited?.id ?? "new"} ctx={ctx} venue={edited} onDone={() => setEditing(undefined)} />
+      {!reads && <VenueForm key={edited?.id ?? "new"} ctx={ctx} venue={edited} onDone={() => setEditing(undefined)} />}
     </>
   );
 }
