@@ -69,6 +69,33 @@ final class SectionsFeatureTests: XCTestCase {
         await screen.open(.places)
         XCTAssertEqual(screen.section, .places)
         XCTAssertEqual(screen.places.venues.map { $0.body.venue?.name }, ["A place"])
+        // A viewer opens the same sections and is offered no write in any
+        // of them: no form, no edit, no delete, their own things included.
+        let (_, userV, _) = world.users()
+        let v = try await world.phone(userV)
+        try await addMember(a, v, g, role: "viewer")
+        let modelV = await appModel(v)
+        let viewer = GroupScreenModel(context: modelV.context(for: g))
+        XCTAssertEqual(viewer.context.role, "viewer")
+        XCTAssertFalse(viewer.context.canWrite)
+        XCTAssertEqual(viewer.sections, GroupSection.allCases)
+        for section in viewer.sections {
+            await viewer.open(section)
+            XCTAssertFalse(viewer.model(for: section).context.canWrite, section.title)
+        }
+        XCTAssertEqual(viewer.timeline.posts.map(viewer.timeline.canChange), [false])
+        XCTAssertEqual(viewer.chat.messages.map(viewer.chat.canChange), [false])
+        XCTAssertEqual(viewer.money.pools.map(viewer.money.canEdit), [false])
+        XCTAssertFalse(MembersModel(context: modelV.context(for: g)).canEditProfile(of: userV))
+        XCTAssertFalse(InviteModel(context: modelV.context(for: g), origin: World.origin).canInvite)
+        // The core's refusal is the backstop, not the screen.
+        do {
+            _ = try await viewer.timeline.post("a viewer's post")
+            XCTFail("a viewer wrote")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.kind, "forbidden")
+        }
+
         // A section not opened yet has read nothing; the open one is the
         // one a sync's reload reads again.
         let fresh = GroupScreenModel(context: model.context(for: g))
@@ -197,6 +224,11 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(last.parentId, m1)
         XCTAssertEqual(chatA.replyExcerpt(of: last), "count me in")
 
+        // The replies hang under the thread's first message: deleting it
+        // deletes them, which the screen says before it does.
+        XCTAssertEqual(chatA.replies(under: chatA.messages[0]).map(\.id), [reply, nested])
+        XCTAssertEqual(chatA.replies(under: chatA.messages[1]), [])
+
         // Edit and delete on own messages only.
         XCTAssertEqual(chatA.messages.map(chatA.canChange), [true, false, true, false, true])
         await chatB.settle()
@@ -317,6 +349,15 @@ final class SectionsFeatureTests: XCTestCase {
         let forB = try XCTUnwrap(listsB.snapshot[bread]?.body.todoItem)
         XCTAssertEqual(forB.assignee, b.userId)
         XCTAssertEqual(forB.due, 20 * dayMs)
+
+        // A due date is a day: its midnight in UTC, wherever the person is.
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        listsA.calendar = tokyo
+        let lateOnTheFourth = try XCTUnwrap(tokyo.date(from: DateComponents(year: 2027, month: 3, day: 4, hour: 23, minute: 30)))
+        XCTAssertEqual(listsA.dueDay(lateOnTheFourth), Int64(try XCTUnwrap(Days.utc.date(from: DateComponents(year: 2027, month: 3, day: 4))).timeIntervalSince1970 * 1000))
+        XCTAssertEqual(listsA.dueDay(lateOnTheFourth) % dayMs, 0)
+        XCTAssertEqual(Days.localDate(ofUtcDay: listsA.dueDay(lateOnTheFourth), in: tokyo), tokyo.startOfDay(for: lateOnTheFourth))
 
         // A tick toggles, and the other phone sees it; again unticks.
         try await listsB.toggle(eggs)

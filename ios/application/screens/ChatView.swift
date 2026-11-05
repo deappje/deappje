@@ -10,6 +10,7 @@ struct ChatView: View {
     @State private var attachments: [PreparedImage] = []
     @State private var replyingTo: ObjectView?
     @State private var editing: ObjectView?
+    @State private var deleting: ObjectView?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -21,7 +22,15 @@ struct ChatView: View {
                             .padding(.top, 40)
                     }
                     ForEach(chat.messages, id: \.id) { message in
-                        MessageBubble(chat: chat, message: message, reply: { replyingTo = message }, edit: { editing = message })
+                        MessageBubble(chat: chat, message: message, reply: { replyingTo = message }, edit: { editing = message }) {
+                            // A thread's first message takes its replies
+                            // with it: said before, not after.
+                            if chat.replies(under: message).isEmpty {
+                                Task { try? await chat.delete(message.id) }
+                            } else {
+                                deleting = message
+                            }
+                        }
                             .id(message.id)
                     }
                 }
@@ -77,6 +86,14 @@ struct ChatView: View {
                 try? await chat.edit(message.id, text: text)
             }
         }
+        .confirmationDialog("Delete this message and the replies to it?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("Delete the message and its replies", role: .destructive) {
+                if let message = deleting {
+                    Task { try? await chat.delete(message.id) }
+                }
+                deleting = nil
+            }
+        }
     }
 }
 
@@ -87,6 +104,7 @@ private struct MessageBubble: View {
     let message: ObjectView
     let reply: () -> Void
     let edit: () -> Void
+    let delete: () -> Void
 
     private var mine: Bool {
         chat.isMine(message)
@@ -139,9 +157,7 @@ private struct MessageBubble: View {
                 }
                 if chat.canChange(message) {
                     Button("Edit", systemImage: "pencil", action: edit)
-                    Button("Delete", systemImage: "trash", role: .destructive) {
-                        Task { try? await chat.delete(message.id) }
-                    }
+                    Button("Delete", systemImage: "trash", role: .destructive, action: delete)
                 }
             }
             if !mine { Spacer(minLength: 40) }

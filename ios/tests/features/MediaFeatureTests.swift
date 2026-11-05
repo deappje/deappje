@@ -10,7 +10,7 @@ import XCTest
 /// A fixed image: every pixel from one linear congruential generator, so
 /// every run encodes the same picture. Noise is the hardest thing a JPEG
 /// can be asked to hold, which is what a byte budget should be tried on.
-func fixedImage(width: Int, height: Int, orientation: Int = 1, type: UTType = .jpeg) -> Data {
+func fixedImage(width: Int, height: Int, orientation: Int = 1, type: UTType = .jpeg, cameraNotes: Bool = false) -> Data {
     var pixels = [UInt8](repeating: 255, count: width * height * 4)
     var state: UInt32 = 20_261_105
     pixels.withUnsafeMutableBufferPointer { buffer in
@@ -29,10 +29,24 @@ func fixedImage(width: Int, height: Int, orientation: Int = 1, type: UTType = .j
     )!
     let out = NSMutableData()
     let destination = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil)!
-    let properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9, kCGImagePropertyOrientation: orientation]
+    var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9, kCGImagePropertyOrientation: orientation]
+    if cameraNotes {
+        // What a camera writes beside the pixels: when, and where.
+        properties[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifDateTimeOriginal: "2026:07:04 18:30:00"]
+        properties[kCGImagePropertyGPSDictionary] = [
+            kCGImagePropertyGPSLatitude: 52.37, kCGImagePropertyGPSLatitudeRef: "N", kCGImagePropertyGPSLongitude: 4.9, kCGImagePropertyGPSLongitudeRef: "E",
+        ]
+    }
     CGImageDestinationAddImage(destination, image, properties as CFDictionary)
     precondition(CGImageDestinationFinalize(destination), "the fixed image encodes")
     return out as Data
+}
+
+/// What a file says beside its pixels: where it was taken, and when.
+func cameraNotes(of file: Data) -> (place: Bool, time: String?) {
+    guard let source = CGImageSourceCreateWithData(file as CFData, nil), let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return (false, nil) }
+    let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+    return (properties[kCGImagePropertyGPSDictionary] != nil, exif?[kCGImagePropertyExifDateTimeOriginal] as? String)
 }
 
 /// Feature suite, F88 (docs/01-deappje/03-testing.md): what happens
@@ -50,6 +64,8 @@ final class MediaFeatureTests: XCTestCase {
     func testF88ResizeToTheUploadQuality() throws {
         let picked = fixedImage(width: 3000, height: 2000)
         XCTAssertEqual(Media.pixelSize(picked)?.width, 3000)
+        XCTAssertEqual(UploadQuality.fallback, .standard)
+        XCTAssertEqual(UploadQuality.allCases.map(\.maxEdge), [1600, 2560, nil])
 
         // Standard: the long edge comes down to 1600, the shape is kept.
         let standard = try Media.resized(picked, quality: .standard)
@@ -63,24 +79,51 @@ final class MediaFeatureTests: XCTestCase {
         XCTAssertEqual([high.width, high.height], [2560, 1707])
         XCTAssertEqual(Media.pixelSize(high.data)?.width, 2560)
         XCTAssertLessThan(standard.data.count, high.data.count)
-        // Original size: the picked bytes, untouched.
+        // Original: the file as picked, whole.
         let original = try Media.resized(picked, quality: .original)
         XCTAssertEqual(original.data, picked)
         XCTAssertEqual([original.width, original.height], [3000, 2000])
 
-        // A picture already within the bounds is never scaled up, and a
-        // JPEG or PNG among them goes as it was picked.
+        // Standard and high are always written again as JPEG, also when the
+        // picture is already within bounds; it is never scaled up.
         let small = fixedImage(width: 800, height: 600)
-        let kept = try Media.resized(small, quality: .standard)
-        XCTAssertEqual(kept.data, small)
-        XCTAssertEqual([kept.width, kept.height], [800, 600])
+        for quality in [UploadQuality.standard, .high] {
+            let again = try Media.resized(small, quality: quality)
+            XCTAssertNotEqual(again.data, small, "\(quality)")
+            XCTAssertTrue(isJpeg(again.data))
+            XCTAssertEqual([again.width, again.height], [800, 600])
+            XCTAssertEqual(Media.pixelSize(again.data)?.width, 800)
+        }
         let png = fixedImage(width: 64, height: 48, type: .png)
-        XCTAssertEqual(try Media.resized(png, quality: .high).data, png)
-        // Anything else is written as JPEG, which every shell shows.
+        let fromPng = try Media.resized(png, quality: .high)
+        XCTAssertTrue(isJpeg(fromPng.data))
+        XCTAssertEqual([fromPng.width, fromPng.height], [64, 48])
+        // Original keeps whatever the file is.
+        XCTAssertEqual(try Media.resized(png, quality: .original).data, png)
         let tiff = fixedImage(width: 640, height: 480, type: .tiff)
-        let portable = try Media.resized(tiff, quality: .original)
-        XCTAssertTrue(isJpeg(portable.data))
-        XCTAssertEqual([portable.width, portable.height], [640, 480])
+        XCTAssertEqual(try Media.resized(tiff, quality: .original).data, tiff)
+        XCTAssertTrue(isJpeg(try Media.resized(tiff, quality: .standard).data))
+
+        // Written again, a picture loses what the camera wrote into the
+        // file: where and when it was taken. The original keeps it, and
+        // only then does the photo say when it was taken.
+        let fromCamera = fixedImage(width: 800, height: 600, cameraNotes: true)
+        XCTAssertTrue(cameraNotes(of: fromCamera).place)
+        XCTAssertEqual(cameraNotes(of: fromCamera).time, "2026:07:04 18:30:00")
+        for quality in [UploadQuality.standard, .high] {
+            let stripped = try Media.prepare(fromCamera, quality: quality)
+            XCTAssertFalse(cameraNotes(of: stripped.full).place, "\(quality)")
+            XCTAssertNil(cameraNotes(of: stripped.full).time, "\(quality)")
+            XCTAssertNil(stripped.takenAtMs, "\(quality)")
+            XCTAssertFalse(cameraNotes(of: stripped.thumbnail).place)
+            XCTAssertNil(cameraNotes(of: stripped.thumbnail).time)
+        }
+        let whole = try Media.prepare(fromCamera, quality: .original)
+        XCTAssertEqual(whole.full, fromCamera)
+        XCTAssertNotNil(whole.takenAtMs)
+        XCTAssertFalse(cameraNotes(of: whole.thumbnail).place, "the thumbnail is always made anew")
+        XCTAssertTrue(UploadQuality.original.detail.contains("where and when"), "the setting says so")
+        XCTAssertTrue(UploadQuality.standard.detail.contains("Leaves out where and when"))
 
         // A picture taken with the phone on its side (EXIF orientation 6)
         // comes out upright: tall, the orientation applied to the pixels.
@@ -95,6 +138,11 @@ final class MediaFeatureTests: XCTestCase {
             XCTAssertEqual(error as? MediaError, .notAnImage)
         }
         XCTAssertThrowsError(try Media.prepare(Data(), quality: .high))
+
+        // An avatar is made the way a thumbnail is.
+        let avatar = try Media.avatar(picked)
+        XCTAssertEqual(Media.pixelSize(avatar)?.width, Media.thumbnailEdge)
+        XCTAssertLessThanOrEqual(avatar.count, Media.thumbnailBudget)
     }
 
     func testF88ThumbnailBudget() throws {
@@ -153,7 +201,7 @@ final class MediaFeatureTests: XCTestCase {
         // This device uploads at the original size; for this group its
         // person chose Standard.
         let preferences = Preferences()
-        XCTAssertEqual(preferences.uploadQuality, .high, "what a device uploads at until its person says otherwise")
+        XCTAssertEqual(preferences.uploadQuality, .standard, "what a device uploads at until its person says otherwise")
         preferences.uploadQuality = .original
         preferences.setGroupUploadQuality(.standard, for: g)
         let timelineA = TimelineModel(context: GroupContext(core: a.core, groupId: g, userId: userA, preferences: preferences))

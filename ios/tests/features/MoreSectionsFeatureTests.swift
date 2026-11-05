@@ -213,6 +213,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         try await moneyB.setStatus(of: theirs, .used)
         await moneyA.settle()
         XCTAssertEqual(moneyA.snapshot[cousin]?.body.ticketShare, TicketShare(holderUserId: userB, holderName: "", status: .held, file: nil))
+        XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.participants, both, "a plus-one took no part in the expense: nobody to swap")
         XCTAssertEqual(moneyA.snapshot[theirs]?.body.ticketShare?.status, .used)
         XCTAssertNotNil(moneyA.snapshot[theirs]?.body.ticketShare?.file, "a status change keeps the file")
 
@@ -239,6 +240,24 @@ final class MoreSectionsFeatureTests: XCTestCase {
         try await moneyB.transfer(theirs, to: nil, name: "Bob's sister")
         await moneyB.pinOwnTickets()
         XCTAssertEqual(moneyB.context.pinned.keys(prefix: "\(g)/"), [])
+
+        // A ticket handed from one who took part in the expense to a member
+        // who did not swaps that participant: the ticket and what is owed
+        // for it go together. Handed back, it swaps back.
+        let (userC, _, _) = world.users()
+        let c = try await world.phone(userC)
+        try await addMember(a, c, g)
+        let show = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Show", amount: 4000, paidBy: userA, participants: both, kind: .ticket, date: day(111)))
+        let seat = try await moneyA.addShare(to: show, holder: userB)
+        try await moneyA.transfer(seat, to: userC)
+        XCTAssertEqual(moneyA.snapshot[seat]?.body.ticketShare?.holderUserId, userC)
+        XCTAssertEqual(moneyA.snapshot[show]?.body.expense?.participants.map(\.userId), [userA, userC])
+        await moneyB.settle()
+        XCTAssertEqual(moneyB.snapshot[show]?.body.expense?.participants.map(\.userId), [userA, userC])
+        // To one who takes part already, only the holder changes.
+        try await moneyA.transfer(seat, to: userA)
+        XCTAssertEqual(moneyA.snapshot[show]?.body.expense?.participants.map(\.userId), [userA, userC])
+        XCTAssertEqual(moneyA.snapshot[seat]?.body.ticketShare?.holderUserId, userA)
 
         // Amounts as a person reads and types them; the core keeps minor units.
         let dutch = Locale(identifier: "nl_NL")

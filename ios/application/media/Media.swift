@@ -3,41 +3,41 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// How large a photo leaves this device (docs/01-deappje/00-scope.md,
-/// "Upload quality per device (and per group)"): applied before the core
-/// encrypts, so it sets what every member gets.
+/// How large a photo leaves this device (docs/01-deappje/07-shells.md,
+/// "What every shell writes the same"): applied before the core encrypts,
+/// so it sets what every member gets.
 public enum UploadQuality: String, CaseIterable, Identifiable, Sendable {
-    /// The longest edge at most 1600 pixels.
+    /// The longest edge at most 1600 pixels, written again as JPEG.
     case standard
-    /// The longest edge at most 2560 pixels.
+    /// The longest edge at most 2560 pixels, written again as JPEG.
     case high
-    /// The picture's own size.
+    /// The file as it was picked, whole.
     case original
 
     public var id: String { rawValue }
 
     /// What a device uploads at until its person says otherwise.
-    public static let fallback = UploadQuality.high
+    public static let fallback = UploadQuality.standard
 
     /// The name on the settings screens.
     public var title: String {
         switch self {
         case .standard: "Standard"
         case .high: "High"
-        case .original: "Original size"
+        case .original: "Original"
         }
     }
 
-    /// What the name means.
+    /// What the name means, and what goes with the picture.
     public var detail: String {
         switch self {
-        case .standard: "Up to 1600 pixels on the long side. Smaller and faster."
-        case .high: "Up to 2560 pixels on the long side."
-        case .original: "The picture at its own size. Largest."
+        case .standard: "Up to 1600 pixels on the long side. Leaves out where and when the picture was taken."
+        case .high: "Up to 2560 pixels on the long side. Leaves out where and when the picture was taken."
+        case .original: "The file as it is, with everything the camera wrote into it: where and when the picture was taken included."
         }
     }
 
-    /// The longest edge in pixels; nil keeps the picture's own.
+    /// The longest edge in pixels; nil keeps the file as picked.
     public var maxEdge: Int? {
         switch self {
         case .standard: 1600
@@ -46,12 +46,11 @@ public enum UploadQuality: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The JPEG quality a resize is written at.
+    /// The JPEG quality a picture is written again at.
     var compression: Double {
         switch self {
         case .standard: 0.8
-        case .high: 0.9
-        case .original: 0.95
+        case .high, .original: 0.9
         }
     }
 }
@@ -74,24 +73,25 @@ public enum Media {
     /// The most a thumbnail may weigh: it travels inside the photo's value.
     public static let thumbnailBudget = 64 * 1024
 
-    /// A picked image at the upload quality, with its thumbnail.
+    /// A picked image at the upload quality, with its thumbnail. When the
+    /// picture was taken goes into the photo only with the original file,
+    /// which says it anyway.
     public static func prepare(_ picked: Data, quality: UploadQuality) throws -> PreparedImage {
         let (full, width, height) = try resized(picked, quality: quality)
-        return PreparedImage(full: full, width: UInt32(width), height: UInt32(height), thumbnail: try thumbnail(picked), takenAtMs: takenAt(picked))
+        return PreparedImage(full: full, width: UInt32(width), height: UInt32(height), thumbnail: try thumbnail(picked), takenAtMs: quality == .original ? takenAt(picked) : nil)
     }
 
     /// The picture as it is uploaded, and its size in pixels as it is
-    /// seen (its orientation applied). A JPEG or PNG already within the
-    /// quality's bounds goes as it was picked, untouched; anything else is
-    /// scaled down to fit and written as JPEG, which every shell shows.
+    /// seen (its orientation applied). Original is the file as picked,
+    /// untouched. Standard and high are always written again as JPEG,
+    /// scaled down when larger than the quality's edge and never up: the
+    /// new file holds the pixels and nothing the camera wrote beside them.
     public static func resized(_ picked: Data, quality: UploadQuality) throws -> (data: Data, width: Int, height: Int) {
         guard let source = CGImageSourceCreateWithData(picked as CFData, nil), let size = pixelSize(source) else { throw MediaError.notAnImage }
-        let longest = max(size.width, size.height)
-        let fits = quality.maxEdge.map { longest <= $0 } ?? true
-        if fits, isPortable(source) {
+        guard let maxEdge = quality.maxEdge else {
             return (picked, size.width, size.height)
         }
-        let image = try scaled(source, maxEdge: min(longest, quality.maxEdge ?? longest))
+        let image = try scaled(source, maxEdge: min(max(size.width, size.height), maxEdge))
         return (try jpeg(image, quality: quality.compression), image.width, image.height)
     }
 
@@ -112,11 +112,11 @@ public enum Media {
         }
     }
 
-    /// A member's or a group's picture: like a thumbnail, it travels
-    /// inside a value and may not weigh more than 64 KiB; its longest edge
-    /// is 256 pixels.
+    /// A member's or a group's picture, made the way a thumbnail is: it
+    /// travels inside a value, 320 pixels on its longest edge and never
+    /// more than 64 KiB.
     public static func avatar(_ picked: Data) throws -> Data {
-        try thumbnail(picked, edge: 256, budget: thumbnailBudget)
+        try thumbnail(picked)
     }
 
     /// An image's size in pixels as it is seen, or nil when the bytes are
@@ -138,12 +138,6 @@ public enum Media {
         // Orientations 5 to 8 are the picture on its side.
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         return orientation >= 5 ? (height, width) : (width, height)
-    }
-
-    /// JPEG and PNG are shown by every shell; a HEIC from the library is not.
-    private static func isPortable(_ source: CGImageSource) -> Bool {
-        guard let type = CGImageSourceGetType(source) as String? else { return false }
-        return type == UTType.jpeg.identifier || type == UTType.png.identifier
     }
 
     private static func scaled(_ source: CGImageSource, maxEdge: Int) throws -> CGImage {

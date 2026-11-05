@@ -38,6 +38,12 @@ public final class ChatModel: SectionModel {
         return ChatModel.excerpt(ChatModel.text(of: parent))
     }
 
+    /// The replies that hang under a thread's first message: deleting it
+    /// deletes them, and the screen says so first.
+    public func replies(under message: ObjectView) -> [ObjectView] {
+        snapshot.children(of: message.id, .message)
+    }
+
     /// The first line of a text, cut at `excerptLength` characters.
     public static func excerpt(_ text: String) -> String {
         let line = text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""

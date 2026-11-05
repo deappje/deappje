@@ -1,16 +1,24 @@
 import DeappjeCore
 import SwiftUI
 
-/// A group's venues by category. A list, no map (07-shells.md).
+/// The Map section, as far as it goes without a map (07-shells.md, "Order",
+/// step 4): the group's recommendations, its venues by category.
 struct PlacesView: View {
     @Bindable var places: PlacesModel
     @State private var creating = false
 
     var body: some View {
         List {
-            if places.byCategory.isEmpty {
-                Text("No places yet")
-                    .foregroundStyle(.secondary)
+            Section {
+                if places.byCategory.isEmpty {
+                    Text("No recommendations yet")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Recommendations")
+                    .font(.title3.bold())
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
             }
             ForEach(places.byCategory) { category in
                 Section(PlacesModel.title(of: category.category)) {
@@ -35,7 +43,7 @@ struct PlacesView: View {
         .toolbar {
             if places.context.canWrite {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("New place", systemImage: "plus") { creating = true }
+                    Button("New recommendation", systemImage: "plus") { creating = true }
                 }
             }
         }
@@ -89,7 +97,7 @@ public struct VenueView: View {
                 ErrorBanner(message: places.lastError)
             }
         }
-        .navigationTitle(venue?.body.venue?.name ?? "Place")
+        .navigationTitle(venue?.body.venue?.name ?? "Recommendation")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if places.context.canWrite, venue != nil {
@@ -103,7 +111,7 @@ public struct VenueView: View {
                             }
                         }
                     } label: {
-                        Label("Place", systemImage: "ellipsis.circle")
+                        Label("Recommendation", systemImage: "ellipsis.circle")
                     }
                 }
             }
@@ -165,7 +173,7 @@ private struct VenueForm: View {
                     }
                 }
             }
-            .navigationTitle(existing == nil ? "New place" : "Edit")
+            .navigationTitle(existing == nil ? "New recommendation" : "Edit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

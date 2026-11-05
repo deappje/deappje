@@ -31,6 +31,7 @@ struct NotesView: View {
                     }
                 }
             }
+            .deleteDisabled(!notes.context.canWrite)
         }
         .listStyle(.plain)
         .refreshable { await notes.settle() }

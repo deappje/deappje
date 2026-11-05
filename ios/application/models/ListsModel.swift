@@ -6,6 +6,14 @@ import Observation
 @MainActor
 @Observable
 public final class ListsModel: SectionModel {
+    /// The calendar a due date is a day of.
+    public var calendar = Calendar.current
+
+    /// A due date as it is written: its day's midnight in UTC.
+    public func dueDay(_ date: Date) -> Int64 {
+        Days.utcMidnight(of: date, in: calendar)
+    }
+
     /// The todo lists, oldest first.
     public var lists: [ObjectView] {
         snapshot.all(.todoList).sorted(by: GroupSnapshot.oldestFirst)

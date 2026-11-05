@@ -113,10 +113,7 @@ public final class MoneyModel: SectionModel {
 
     /// A day as the core keeps it: its midnight in UTC.
     public func day(_ date: Date) -> Int64 {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return Int64((utc.date(from: parts) ?? date).timeIntervalSince1970 * 1000)
+        Days.utcMidnight(of: date, in: calendar)
     }
 
     private func expense(from draft: ExpenseDraft) -> Expense {
@@ -194,12 +191,28 @@ public final class MoneyModel: SectionModel {
         try await change(share: share) { $0.status = status }
     }
 
-    /// Hands a share to someone else: a member, or a name.
+    /// Hands a share to someone else: a member, or a name. When the one
+    /// who held it took part in the expense and the member who gets it did
+    /// not, that participant of the expense is swapped as well: the ticket
+    /// and what is owed for it go together.
     public func transfer(_ share: Uuid, to holder: Uuid?, name: String = "") async throws {
-        try await change(share: share) {
-            $0.holderUserId = holder
-            $0.holderName = name
-            $0.status = .held
+        guard let object = snapshot[share], var body = object.body.ticketShare else { return }
+        let before = body.holderUserId
+        body.holderUserId = holder
+        body.holderName = name
+        body.status = .held
+        var swapped: (Uuid, Expense)?
+        if let before, let holder, before != holder, let expenseId = object.parentId, var expense = snapshot[expenseId]?.body.expense,
+            let place = expense.participants.firstIndex(where: { $0.userId == before }), !expense.participants.contains(where: { $0.userId == holder })
+        {
+            expense.participants[place].userId = holder
+            swapped = (expenseId, expense)
+        }
+        try await write {
+            try await core.editObject(groupId: groupId, id: share, body: .ticketShare(body))
+            if let (expenseId, expense) = swapped {
+                try await core.editObject(groupId: groupId, id: expenseId, body: .expense(expense))
+            }
         }
     }
 

@@ -71,6 +71,7 @@ public struct GroupSettingsView: View {
             } header: {
                 Text("The group")
             }
+            .disabled(!settings.context.canWrite)
             Section {
                 Picker("Keep messages", selection: $retention) {
                     ForEach(retentionChoices, id: \.self) { months in

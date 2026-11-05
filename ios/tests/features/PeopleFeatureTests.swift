@@ -245,13 +245,13 @@ final class PeopleFeatureTests: XCTestCase {
         // The upload quality for this group is this device's own business:
         // it is kept here and travels nowhere.
         XCTAssertNil(settingsA.uploadQuality)
-        XCTAssertEqual(settingsA.context.uploadQuality, .high)
-        settingsA.uploadQuality = .standard
-        XCTAssertEqual(preferences.groupUploadQuality(g), .standard)
         XCTAssertEqual(settingsA.context.uploadQuality, .standard)
+        settingsA.uploadQuality = .high
+        XCTAssertEqual(preferences.groupUploadQuality(g), .high)
+        XCTAssertEqual(settingsA.context.uploadQuality, .high)
         XCTAssertNil(settingsB.uploadQuality)
         preferences.uploadQuality = .original
-        XCTAssertEqual(settingsA.context.uploadQuality, .standard, "the group's own choice goes before the device's")
+        XCTAssertEqual(settingsA.context.uploadQuality, .high, "the group's own choice goes before the device's")
         settingsA.uploadQuality = nil
         XCTAssertEqual(settingsA.context.uploadQuality, .original)
 
@@ -261,7 +261,12 @@ final class PeopleFeatureTests: XCTestCase {
         XCTAssertEqual(modelA.fingerprint, fingerprint)
         XCTAssertNotNil(fingerprint.range(of: "^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$", options: .regularExpression))
         XCTAssertEqual(modelA.deviceId, deviceId)
-        XCTAssertEqual(decodeQR(QRCode.image(for: modelA.fingerprint)), fingerprint)
+        // The QR is what the core says pairs this device: its id and the
+        // hash of its key, for a holder's camera.
+        let pairing = await a.core.pairingCode()
+        XCTAssertEqual(modelA.pairingCode, pairing)
+        XCTAssertNotNil(pairing.range(of: "^deappje://pair/\(deviceId)/[0-9a-f]{64}$", options: .regularExpression), pairing)
+        XCTAssertEqual(decodeQR(QRCode.image(for: modelA.pairingCode, scale: 6)), pairing)
         XCTAssertEqual(modelA.preferences.uploadQuality, .original)
 
         // Sign out returns to sign-in, and the session is gone.

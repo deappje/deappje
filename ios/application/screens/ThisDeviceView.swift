@@ -1,8 +1,9 @@
 import DeappjeCore
 import SwiftUI
 
-/// This device: the code a member compares to approve it, as text and as
-/// a QR; the upload quality its photos leave at; signing out.
+/// This device: the QR a holder scans to approve it (what it says is the
+/// core's `pairingCode`), its code to compare by eye, the upload quality
+/// its photos leave at, signing out.
 public struct ThisDeviceView: View {
     @Bindable var model: AppModel
     @State private var signingOut = false
@@ -14,17 +15,17 @@ public struct ThisDeviceView: View {
     public var body: some View {
         Form {
             Section {
-                if let qr = QRCode.image(for: model.fingerprint) {
+                if !model.pairingCode.isEmpty, let qr = QRCode.image(for: model.pairingCode, scale: 6) {
                     Image(decorative: qr, scale: 1)
                         .interpolation(.none)
                         .resizable()
                         .scaledToFit()
-                        .frame(maxWidth: 200)
+                        .frame(maxWidth: 240)
                         .frame(maxWidth: .infinity)
                         .padding(8)
                         .background(.white, in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityElement()
-                        .accessibilityLabel("QR code of this device's code")
+                        .accessibilityLabel("QR code that pairs this device")
                 }
                 LabeledContent("Code") {
                     Text(model.fingerprint)
@@ -34,7 +35,7 @@ public struct ThisDeviceView: View {
             } header: {
                 Text("This device's code")
             } footer: {
-                Text("A member of a group you joined compares this code with the one their screen shows before they approve this device.")
+                Text("To let this device read a group you are in, someone who already can scans the QR from Approvals on their phone, or compares the code with the one their screen shows.")
             }
             Section {
                 Picker("Upload quality", selection: Binding(get: { model.preferences.uploadQuality }, set: { model.preferences.uploadQuality = $0 })) {

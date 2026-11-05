@@ -58,6 +58,9 @@ public final class AppModel: WakeUpTarget {
     public private(set) var fingerprint: String = ""
     /// This device's id.
     public private(set) var deviceId: Uuid = ""
+    /// What this device's QR says, as the core makes it: a holder scans it
+    /// to approve this device.
+    public private(set) var pairingCode: String = ""
     /// The last thing that went wrong, for the screen; nil once something
     /// went right again.
     public var lastError: String?
@@ -101,6 +104,7 @@ public final class AppModel: WakeUpTarget {
     public func start(activate: Bool = true) async {
         fingerprint = await core.fingerprint()
         deviceId = await core.deviceId()
+        pairingCode = await core.pairingCode()
         do {
             if let identity = try await core.restoreSession() {
                 await signedIn(identity, activate: activate)

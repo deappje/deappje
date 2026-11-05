@@ -48,6 +48,9 @@ struct ListsView: View {
                             }
                         }
                     }
+                    // A viewer is offered neither the drag nor the swipe.
+                    .moveDisabled(!lists.context.canWrite)
+                    .deleteDisabled(!lists.context.canWrite)
                     if lists.context.canWrite {
                         AddItemRow { text in
                             _ = try? await lists.addItem(to: list.id, text: text)
@@ -106,17 +109,24 @@ private struct TodoRow: View {
     var body: some View {
         let todo = item.body.todoItem
         HStack(alignment: .top, spacing: 10) {
-            Button {
-                Task { try? await lists.toggle(item.id) }
-            } label: {
+            if lists.context.canWrite {
+                Button {
+                    Task { try? await lists.toggle(item.id) }
+                } label: {
+                    Image(systemName: todo?.done == true ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(todo?.done == true ? Color.accentColor : Color.secondary)
+                .accessibilityLabel(todo?.done == true ? "Done" : "Not done")
+                .accessibilityHint("Ticks or unticks \(todo?.text ?? "the item")")
+            } else {
+                // A viewer sees the tick and is offered none.
                 Image(systemName: todo?.done == true ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(todo?.done == true ? "Done" : "Not done")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(todo?.done == true ? Color.accentColor : Color.secondary)
-            .disabled(!lists.context.canWrite)
-            .accessibilityLabel(todo?.done == true ? "Done" : "Not done")
-            .accessibilityHint("Ticks or unticks \(todo?.text ?? "the item")")
             VStack(alignment: .leading, spacing: 2) {
                 Text(todo?.text ?? "")
                     .strikethrough(todo?.done == true)
@@ -135,7 +145,7 @@ private struct TodoRow: View {
                         HStack(spacing: 3) {
                             Image(systemName: "calendar")
                                 .accessibilityHidden(true)
-                            Text(Date(timeIntervalSince1970: Double(due) / 1000), format: .dateTime.day().month().year())
+                            Text(Days.text(due))
                         }
                         .accessibilityElement(children: .combine)
                     }
@@ -197,7 +207,7 @@ private struct TodoItemSheet: View {
         _text = State(initialValue: todo?.text ?? "")
         _assignee = State(initialValue: todo?.assignee)
         _hasDue = State(initialValue: todo?.due != nil)
-        _due = State(initialValue: todo?.due.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Date())
+        _due = State(initialValue: todo?.due.map { Days.localDate(ofUtcDay: $0, in: lists.calendar) } ?? Date())
     }
 
     var body: some View {
@@ -224,7 +234,7 @@ private struct TodoItemSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         Task {
-                            let when = hasDue ? Int64(due.timeIntervalSince1970 * 1000) : nil
+                            let when = hasDue ? lists.dueDay(due) : nil
                             try? await lists.update(item.id, text: text.trimmingCharacters(in: .whitespacesAndNewlines), assignee: assignee, due: when)
                             dismiss()
                         }

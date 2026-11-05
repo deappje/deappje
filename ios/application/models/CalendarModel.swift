@@ -52,14 +52,6 @@ public final class CalendarModel: SectionModel {
     /// The calendar the days are the person's days in.
     public var calendar = Calendar.current
 
-    /// An all-day event is kept as whole days of UTC (its end the midnight
-    /// after its last day), so it is the same day for every member.
-    private static let utc: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        return calendar
-    }()
-
     /// The events, by their start.
     public var events: [ObjectView] {
         snapshot.all(.event).sorted { a, b in
@@ -106,7 +98,7 @@ public final class CalendarModel: SectionModel {
     /// The day an event starts on.
     public func day(of event: Event) -> (year: Int, month: Int, day: Int) {
         let date = Date(timeIntervalSince1970: Double(event.starts) / 1000)
-        let parts = (event.allDay ? CalendarModel.utc : calendar).dateComponents([.year, .month, .day], from: date)
+        let parts = (event.allDay ? Days.utc : calendar).dateComponents([.year, .month, .day], from: date)
         return (parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
@@ -123,18 +115,12 @@ public final class CalendarModel: SectionModel {
         )
     }
 
-    /// The person's day with the same date as a UTC moment's day.
     private func localDay(ofUtc ms: Int64) -> Date {
-        let parts = CalendarModel.utc.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: Double(ms) / 1000))
-        return calendar.date(from: parts) ?? Date(timeIntervalSince1970: Double(ms) / 1000)
+        Days.localDate(ofUtcDay: ms, in: calendar)
     }
 
-    /// The UTC midnight of the person's day, `daysLater` days on.
     private func utcMidnight(of date: Date, daysLater: Int = 0) -> Int64 {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        let midnight = CalendarModel.utc.date(from: parts) ?? date
-        let moved = CalendarModel.utc.date(byAdding: .day, value: daysLater, to: midnight) ?? midnight
-        return Int64(moved.timeIntervalSince1970 * 1000)
+        Days.utcMidnight(of: date, in: calendar, daysLater: daysLater)
     }
 
     private func event(from draft: EventDraft, geo: Geo?) throws -> Event {

@@ -163,9 +163,7 @@ extension ExpenseKind: @retroactive Identifiable {
 
 /// A day the core keeps as a UTC midnight, as a date to read.
 func dayText(_ ms: Int64) -> String {
-    var style = Date.FormatStyle.dateTime.day().month().year()
-    style.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-    return Date(timeIntervalSince1970: Double(ms) / 1000).formatted(style)
+    Days.text(ms)
 }
 
 /// What a split is called.
