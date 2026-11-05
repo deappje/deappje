@@ -31,7 +31,7 @@ scrolling bar under the group's title; the browser as a side list.
 | Group: Calendar | events and member birthdays by date; create and edit; on a phone "Mirror into this phone's calendar", in the browser "Export .ics" (F81, F89) | object 50; the calendar derivation |
 | Group: Polls | polls; a choice poll and a dates poll; one's vote; the tally (F82) | objects 60, 61; the tally derivation |
 | Group: Money | pools, the general pool first; a pool's expenses and settlements, its balances, "settle up"; an expense with each split; a ticket with a share and file per person (F83) | objects 43, 40, 41, 42; the balance derivation |
-| Group: Places | venues by category, with comments and reactions; a map where the platform has one without a key (F84) | object 80 |
+| Group: Places | venues by category, with comments and reactions; the map waits for tiles of the project's own (below) (F84) | object 80 |
 | Members | members with roles; an admin changes a role and removes a member (then rotates the keys); one's own profile; leave (F85) | `listMembers`, `setMemberRole`, `removeMember`, `rotateKeys`, `leaveGroup`, object 2 |
 | Invite | role, expiry, uses; the link, its QR, the share sheet or copy (F86) | `createInvite` |
 | Approvals | pending key requests with fingerprint and whether the invite vouches; approve; on a phone, scan a device's QR (F62, F89) | `pendingKeyRequests`, `approveKeyRequest`, the pairing calls |
@@ -62,5 +62,10 @@ makes the thumbnail (at most 64 KiB, fixed size) and hands both to the core.
 Not code, and nothing above is blocked on it: the Apple Developer account, signing and
 TestFlight; the Play Console and its upload key; a Firebase project (its values turn the
 Android push source on) and an APNs key (the server's push secret); Sign in with Apple
-before an App Store submission; an icon. A map on Android or in the browser means tiles
-from a provider, which sees the area a device looks at: the list ships either way.
+before an App Store submission; an icon.
+
+The map of Places is a decision, not a missing screen: every embedded map fetches tiles,
+and whoever serves them sees the area a device looks at, Apple's MapKit and Google's SDK
+included. No shell embeds a third party's map. The list ships; the map comes with tiles
+the project serves itself (OpenStreetMap data as one PMTiles file in a bucket, drawn by
+MapLibre on all three shells), which is its own piece of work.
