@@ -509,8 +509,10 @@ struct Inner {
     pins: crate::trust::Pins,
     rng: CoreRng,
     connect: Connect<Arc<dyn Transport>>,
-    /// The caller's role per group, as the server last said (`list_groups`,
-    /// `create_group`, `join`): what refuses a viewer's write locally.
+    /// The caller's role in every group the server last listed
+    /// (`list_groups`, `create_group`, `join`), empty where it named none,
+    /// kept in the storage: what refuses a viewer's write locally, and
+    /// what the groups are when the server cannot be reached.
     roles: std::collections::BTreeMap<Uuid, String>,
     /// A subgroup's parent, as the server last said, kept in the storage:
     /// what puts a subgroup's activity in its parent's timeline offline.
@@ -605,12 +607,19 @@ impl Inner {
         out
     }
 
-    /// Keeps what the server said about the caller's role in each group,
-    /// and which group is whose subgroup.
+    /// Keeps what the server said: the groups the caller is in (a group
+    /// it did not list is not the caller's any more), the caller's role in
+    /// each, and which group is whose subgroup.
     fn remember_roles(&mut self, groups: &[crate::connect::Group]) {
+        let unlisted: Vec<Uuid> = self.roles.keys().filter(|id| !groups.iter().any(|g| g.id == **id)).copied().collect();
+        for group_id in unlisted {
+            self.forget_heard(group_id);
+        }
         for g in groups {
-            if !g.role.is_empty() {
-                self.roles.insert(g.id, g.role.clone());
+            // A server that names no role (an older one) does not unsay
+            // one the device was told.
+            if !g.role.is_empty() || !self.roles.contains_key(&g.id) {
+                self.set_role(g.id, &g.role);
             }
             if let Some(parent) = g.parent_group_id {
                 self.remember_parent(g.id, parent);
@@ -675,7 +684,7 @@ impl Inner {
     /// Everything the device keeps of a group beside its rows and keys.
     fn forget_local(&mut self, group_id: Uuid) {
         self.note_sessions.retain(|_, s| s.group_id != group_id);
-        self.roles.remove(&group_id);
+        self.forget_heard(group_id);
         if self.parents.remove(&group_id).is_some() {
             self.storage.delete(parent_path(group_id));
         }
@@ -829,8 +838,9 @@ impl Core {
         let mut pins = crate::trust::Pins::new();
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
         let parents = Inner::load_parents(&*storage);
+        let roles = Inner::load_roles(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0 };
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0 };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -942,21 +952,7 @@ impl Core {
         let mut inner = self.inner.lock().await;
         let groups = inner.connect.list_groups().await?;
         inner.remember_roles(&groups);
-        Ok(groups
-            .into_iter()
-            .map(|g| GroupView {
-                id: g.id,
-                parent_group_id: g.parent_group_id,
-                role: g.role,
-                holds_keys: inner.keyring.holds(g.id),
-                phase: match inner.store.group(g.id).map(|s| &s.phase) {
-                    Some(Phase::Holder) => "holder",
-                    Some(Phase::CatchingUp { .. }) => "catching_up",
-                    _ => "new",
-                }
-                .to_owned(),
-            })
-            .collect())
+        Ok(groups.into_iter().map(|g| inner.group_view(g.id, g.parent_group_id, g.role)).collect())
     }
 
     /// A new group, or a subgroup: created on the server, its first key
@@ -969,7 +965,7 @@ impl Core {
         kx.create_group_key(&inner.connect, group.id).await?;
         inner.persist_trust(Some(group.id));
         inner.store.ensure(group.id);
-        inner.roles.insert(group.id, "admin".to_owned());
+        inner.set_role(group.id, "admin");
         if let Some(parent) = group.parent_group_id {
             inner.remember_parent(group.id, parent);
         }
@@ -978,7 +974,10 @@ impl Core {
 
     /// The group's members.
     pub async fn list_members(&self, group_id: Uuid) -> Result<Vec<Membership>, CoreError> {
-        Ok(self.inner.lock().await.connect.list_members(group_id).await?)
+        let inner = self.inner.lock().await;
+        let members = inner.connect.list_members(group_id).await?;
+        inner.remember_members(group_id, &members);
+        Ok(members)
     }
 
     /// Removes a member; the holders rotate at their next sync.
@@ -1127,7 +1126,7 @@ impl Core {
         let (code, secret) = parse_join_link(&link).ok_or(CoreError::Link)?;
         let (membership, invite) = inner.connect.accept_invite(&code).await?;
         inner.store.ensure(membership.group_id);
-        inner.roles.insert(membership.group_id, membership.role.clone());
+        inner.set_role(membership.group_id, &membership.role);
         let inner = &mut *inner;
         let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
         let request = kx.request_keys(&inner.connect, membership.group_id, Some((invite.id, &secret))).await?;
@@ -1557,6 +1556,8 @@ pub(crate) fn author_owned(object_type: ObjectType) -> bool {
 mod derived;
 #[cfg(test)]
 mod derived_tests;
+mod offline;
+pub use offline::{KnownGroups, KnownMembers};
 #[cfg(test)]
 mod followup_tests;
 

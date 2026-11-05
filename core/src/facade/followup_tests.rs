@@ -4,7 +4,7 @@
 
 use uuid::Uuid;
 
-use super::derived_tests::{BOB, CARL, Device, NOON, api_code, two_in_a_group};
+use super::derived_tests::{ANNA, BOB, CARL, Device, NOON, api_code, two_in_a_group};
 use super::*;
 use crate::harness::{ServerPart, block_on};
 
@@ -91,6 +91,102 @@ fn f18_each_part_of_the_server_can_be_down_by_itself() {
     assert_eq!(block_on(a.core.download_file(g, photo, file)).unwrap(), vec![7; 100]);
     server.set_outage(false);
     a.sync();
+}
+
+// ---- F19: what the device knows without the server ----
+
+fn roles(known: &KnownGroups) -> Vec<(Uuid, Option<Uuid>, bool, &str, &str)> {
+    known.groups.iter().map(|g| (g.id, g.parent_group_id, g.holds_keys, g.phase.as_str(), g.role.as_str())).collect()
+}
+
+fn role_of(known: &KnownMembers, user: Uuid) -> &str {
+    known.members.iter().find(|m| m.user_id == user).map_or("", |m| m.role.as_str())
+}
+
+#[test]
+fn f19_the_groups_and_members_as_last_heard_when_the_server_cannot_be_reached() {
+    let (server, a, b, g) = two_in_a_group();
+    let sub = block_on(a.core.create_group(Some(g))).unwrap();
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    b.sync();
+
+    // Online the answers are the server's, and say so.
+    let known = block_on(b.core.known_groups()).unwrap();
+    assert!(known.fresh);
+    assert_eq!(roles(&known), vec![(g, None, true, "holder", "viewer")]);
+    assert_eq!(known.groups, block_on(b.core.list_groups()).unwrap());
+    let members = block_on(b.core.known_members(g)).unwrap();
+    assert!(members.fresh);
+    assert_eq!(members.members, block_on(b.core.list_members(g)).unwrap());
+    assert_eq!(members.members.len(), 2);
+    assert_eq!((role_of(&members, ANNA), role_of(&members, BOB)), ("admin", "viewer"));
+    assert_eq!(roles(&block_on(a.core.known_groups()).unwrap()), vec![(g, None, true, "holder", "admin"), (sub, Some(g), true, "new", "admin")]);
+
+    // Without a network the same answers, said not fresh; the calls that
+    // only ask the server fail as they did.
+    server.set_offline(true);
+    let offline = block_on(b.core.known_groups()).unwrap();
+    assert!(!offline.fresh);
+    assert_eq!(offline.groups, known.groups);
+    assert_eq!(api_code(block_on(b.core.list_groups())), "unavailable");
+    let offline = block_on(b.core.known_members(g)).unwrap();
+    assert!(!offline.fresh);
+    assert_eq!(offline.members, members.members);
+    assert_eq!(api_code(block_on(b.core.list_members(g))), "unavailable");
+    assert!(matches!(block_on(b.core.create_object(g, None, post("no"))), Err(CoreError::Forbidden { .. })), "a viewer, with or without a network");
+    let heard = block_on(a.core.known_groups()).unwrap();
+    let mut heard = roles(&heard);
+    heard.sort();
+    let mut expected = vec![(g, None, true, "holder", "admin"), (sub, Some(g), true, "new", "admin")];
+    expected.sort();
+    assert_eq!(heard, expected, "a subgroup with its parent");
+    // A group whose members this device never listed: the failure stands.
+    assert_eq!(api_code(block_on(a.core.known_members(sub))), "unavailable");
+
+    // After a restart without a network the device still knows.
+    let restarted = Device::open(&server, b.seed, &b.storage, &b.secrets, &b.key, &b.clock);
+    let again = block_on(restarted.known_groups()).unwrap();
+    assert!(!again.fresh);
+    assert_eq!(again.groups, known.groups);
+    assert_eq!(block_on(restarted.known_members(g)).unwrap().members, members.members);
+    drop(restarted);
+
+    // The group service alone down is the same; back, the answer is fresh
+    // and what changed meanwhile is heard.
+    server.set_offline(false);
+    block_on(a.core.set_member_role(g, BOB, "member".into())).unwrap();
+    server.set_outage_of(ServerPart::Group, true);
+    assert_eq!(roles(&block_on(b.core.known_groups()).unwrap()), vec![(g, None, true, "holder", "viewer")], "as last heard");
+    server.set_outage_of(ServerPart::Group, false);
+    let known = block_on(b.core.known_groups()).unwrap();
+    assert!(known.fresh);
+    assert_eq!(roles(&known), vec![(g, None, true, "holder", "member")]);
+    assert_eq!(role_of(&block_on(b.core.known_members(g)).unwrap(), BOB), "member");
+    server.set_offline(true);
+    assert_eq!(roles(&block_on(b.core.known_groups()).unwrap()), vec![(g, None, true, "holder", "member")]);
+    assert_eq!(role_of(&block_on(b.core.known_members(g)).unwrap(), BOB), "member");
+    server.set_offline(false);
+
+    // A refusal is an answer: what the device remembers does not stand in
+    // for it, and a group that is not the user's any more is not listed
+    // from memory either.
+    block_on(a.core.remove_member(g, BOB)).unwrap();
+    assert_eq!(api_code(block_on(b.core.known_members(g))), "permission_denied");
+    assert!(block_on(b.core.known_groups()).unwrap().groups.is_empty());
+    server.set_offline(true);
+    let gone = block_on(b.core.known_groups()).unwrap();
+    assert!(!gone.fresh && gone.groups.is_empty());
+    assert_eq!(api_code(block_on(b.core.known_members(g))), "unavailable");
+    server.set_offline(false);
+    assert!(b.storage.keys("r/".to_owned()).is_empty() && b.storage.keys("m/".to_owned()).is_empty());
+
+    // Leaving a group forgets what was heard of it.
+    block_on(a.core.known_members(sub)).unwrap();
+    block_on(a.core.list_members(g)).unwrap();
+    assert_eq!(a.storage.keys("m/".to_owned()).len(), 2);
+    block_on(a.core.delete_group(sub)).unwrap();
+    assert_eq!(a.storage.keys("r/".to_owned()), vec![format!("r/{g}")]);
+    assert_eq!(a.storage.keys("m/".to_owned()), vec![format!("m/{g}")]);
 }
 
 // ---- F36: who may put a file into the bucket ----

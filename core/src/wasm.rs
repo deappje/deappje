@@ -134,6 +134,20 @@ export interface Membership {
     joined_at_ms: number;
 }
 
+/** The groups the user is in, as far as the device knows (`knownGroups`). */
+export interface KnownGroups {
+    groups: GroupView[];
+    /** The server said so just now; otherwise this is what it said last, and it could not be reached. */
+    fresh: boolean;
+}
+
+/** A group's members, as far as the device knows (`knownMembers`). */
+export interface KnownMembers {
+    members: Membership[];
+    /** The server said so just now; otherwise this is what it said last, and it could not be reached. */
+    fresh: boolean;
+}
+
 /** A device that holds a group's keys. */
 export interface DeviceView {
     device_id: string;
@@ -971,6 +985,23 @@ impl WasmCore {
     #[wasm_bindgen(js_name = listGroups, unchecked_return_type = "GroupView[]")]
     pub async fn list_groups(&self) -> Result<JsValue, JsValue> {
         Ok(list(&self.inner.list_groups().await.map_err(js_error)?, group_to_js))
+    }
+
+    /// The groups the user is in, from the server when it answers and
+    /// otherwise as it last listed them, `fresh` saying which: the
+    /// caller's role in each is there without a network.
+    #[wasm_bindgen(js_name = knownGroups, unchecked_return_type = "KnownGroups")]
+    pub async fn known_groups(&self) -> Result<JsValue, JsValue> {
+        let known = self.inner.known_groups().await.map_err(js_error)?;
+        Ok(Obj::new().set("groups", list(&known.groups, group_to_js)).set("fresh", known.fresh).done())
+    }
+
+    /// A group's members, from the server when it answers and otherwise
+    /// as it last listed them to this device, `fresh` saying which.
+    #[wasm_bindgen(js_name = knownMembers, unchecked_return_type = "KnownMembers")]
+    pub async fn known_members(&self, group_id: String) -> Result<JsValue, JsValue> {
+        let known = self.inner.known_members(id(&group_id, "groupId")?).await.map_err(js_error)?;
+        Ok(Obj::new().set("members", list(&known.members, membership_to_js)).set("fresh", known.fresh).done())
     }
 
     /// A new group, or a subgroup of `parentGroupId`: created on the

@@ -45,7 +45,7 @@ impl Device {
         device
     }
 
-    fn open(server: &Arc<ModelServer>, seed: u8, storage: &Arc<MemoryStorage>, secrets: &Arc<MemorySecrets>, key: &Arc<SoftwareDeviceKey>, clock: &Arc<FixedClock>) -> Arc<Core> {
+    pub(super) fn open(server: &Arc<ModelServer>, seed: u8, storage: &Arc<MemoryStorage>, secrets: &Arc<MemorySecrets>, key: &Arc<SoftwareDeviceKey>, clock: &Arc<FixedClock>) -> Arc<Core> {
         let transport: Arc<dyn Transport> = server.clone();
         Core::new(transport, storage.clone(), secrets.clone(), key.clone(), Arc::new(SeededRandom::new([seed; 32])), clock.clone(), ORIGIN.to_owned())
     }
