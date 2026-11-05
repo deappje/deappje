@@ -3,14 +3,38 @@ import Foundation
 import Observation
 
 /// One group's polls: a choice among options, or dates (every option a
-/// slot). A member has one vote per poll and changes it. Who leads and by
-/// how much is the core's tally and is not shown until it exists.
+/// slot). A member has one vote per poll and changes it. How many said
+/// what, who they are, what leads, one's own answer and whether the poll
+/// has closed are the core's tally (`pollTally`), which the model shows.
 @MainActor
 @Observable
 public final class PollsModel: SectionModel {
     /// The polls, newest first.
     public var polls: [ObjectView] {
         snapshot.all(.poll).sorted(by: GroupSnapshot.newestFirst)
+    }
+
+    /// Each poll's tally, as the core answered it.
+    public private(set) var tallies: [Uuid: PollTally] = [:]
+
+    /// Reads the group, then every poll's tally out of the core.
+    public override func load() async {
+        await super.load()
+        var counted: [Uuid: PollTally] = [:]
+        for poll in snapshot.all(.poll) {
+            counted[poll.id] = await core.pollTally(groupId: groupId, pollId: poll.id)
+        }
+        tallies = counted
+    }
+
+    /// A poll's tally: its options in order with the counts.
+    public func tally(of poll: Uuid) -> PollTally? {
+        tallies[poll]
+    }
+
+    /// Whether an option is among those in the lead, by the core's count.
+    public func isLeading(_ option: Uuid, in poll: Uuid) -> Bool {
+        tallies[poll]?.leading.contains(option) ?? false
     }
 
     /// A poll's options in `pos` order.
@@ -28,15 +52,23 @@ public final class PollsModel: SectionModel {
         votes(on: poll).first { $0.author == userId }
     }
 
-    /// The signed-in member's answer on one option; nil when they gave none.
+    /// The signed-in member's answer on one option, as the tally has it;
+    /// nil when they gave none.
     public func myAnswer(on poll: Uuid, option: Uuid) -> AnswerKind? {
-        myVote(on: poll)?.body.vote?.answers.first { $0.optionId == option }?.answer
+        tallies[poll]?.options.first { $0.optionId == option }?.mine
     }
 
-    /// Whether the poll's closing time has passed.
-    public func isClosed(_ poll: ObjectView, now: Date = Date()) -> Bool {
-        guard let closesAt = poll.body.poll?.closesAt else { return false }
-        return Double(closesAt) / 1000 <= now.timeIntervalSince1970
+    /// Whether the poll has closed by this device's clock, says the core.
+    /// A closed poll takes no more answers in the screen; the core counts
+    /// what arrives all the same.
+    public func isClosed(_ poll: ObjectView) -> Bool {
+        tallies[poll.id]?.closed ?? false
+    }
+
+    /// Whether the screen takes an answer on a poll: from one who may
+    /// write, while the poll is open.
+    public func takesAnswers(_ poll: ObjectView) -> Bool {
+        context.canWrite && !isClosed(poll)
     }
 
     private static func newId() -> Uuid {

@@ -50,7 +50,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertNil(pollsB.myAnswer(on: choice, option: pub))
         try await pollsB.answer(choice, option: pub, .yes)
         XCTAssertEqual(pollsB.myAnswer(on: choice, option: pub), .yes)
-        XCTAssertNil(pollsB.myAnswer(on: choice, option: club))
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .no, "one who voted and did not pick an option said no to it, by the core's tally")
         let first = try XCTUnwrap(pollsB.myVote(on: choice))
         XCTAssertEqual(pollsB.votes(on: choice).map(\.id), [first.id])
 
@@ -58,7 +58,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         // takes one, in the same vote.
         try await pollsB.answer(choice, option: club, .yes)
         XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .yes)
-        XCTAssertNil(pollsB.myAnswer(on: choice, option: pub))
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: pub), .no)
         XCTAssertEqual(pollsB.votes(on: choice).map(\.id), [first.id])
         XCTAssertEqual(pollsB.myVote(on: choice)?.body.vote?.answers, [Answer(optionId: club, answer: .yes)])
         await pollsA.settle()
@@ -82,7 +82,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(pollsB.myAnswer(on: dates, option: day1), .no)
         XCTAssertEqual(pollsB.myAnswer(on: dates, option: day2), .maybe)
         try await pollsB.answer(dates, option: day2, nil)
-        XCTAssertNil(pollsB.myAnswer(on: dates, option: day2))
+        XCTAssertEqual(pollsB.myAnswer(on: dates, option: day2), .no, "an answer taken off is no answer, which the tally counts as no")
         XCTAssertEqual(pollsB.votes(on: dates).count, 1)
         await pollsA.settle()
         XCTAssertEqual(pollsA.votes(on: dates).first?.body.vote?.answers, [Answer(optionId: day1, answer: .no)])

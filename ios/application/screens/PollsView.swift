@@ -16,8 +16,8 @@ struct PollsView: View {
             }
             ForEach(polls.polls, id: \.id) { poll in
                 Section {
-                    let open = polls.context.canWrite && !polls.isClosed(poll)
-                    ForEach(polls.options(of: poll), id: \.id) { option in
+                    let open = polls.takesAnswers(poll)
+                    ForEach(polls.tally(of: poll.id)?.options ?? [], id: \.optionId) { option in
                         if poll.body.poll?.kind == .dates {
                             DateOptionRow(polls: polls, poll: poll, option: option, open: open)
                         } else {
@@ -69,40 +69,78 @@ struct PollsView: View {
     }
 }
 
-/// One option of a choice poll: a tap answers yes, a second tap takes the
-/// answer off.
+/// Who said yes to an option, and maybe: the names the core lists.
+@MainActor
+private func voters(_ option: OptionTally, _ polls: PollsModel) -> String {
+    var parts: [String] = []
+    if !option.yesVoters.isEmpty {
+        parts.append(option.yesVoters.map { polls.name(of: $0) }.joined(separator: ", "))
+    }
+    if !option.maybeVoters.isEmpty {
+        parts.append("maybe: " + option.maybeVoters.map { polls.name(of: $0) }.joined(separator: ", "))
+    }
+    return parts.joined(separator: "; ")
+}
+
+/// One option of a choice poll with the core's count: a tap answers yes,
+/// a second tap takes the answer off. A viewer, and anyone once the poll
+/// has closed, reads it and is offered no answer.
 private struct ChoiceOptionRow: View {
     let polls: PollsModel
     let poll: ObjectView
-    let option: PollOption
+    let option: OptionTally
     let open: Bool
 
-    var body: some View {
-        let chosen = polls.myAnswer(on: poll.id, option: option.id) == .yes
-        let multi = poll.body.poll?.multi == true
-        Button {
-            Task { try? await polls.answer(poll.id, option: option.id, chosen ? nil : .yes) }
-        } label: {
-            HStack {
-                Image(systemName: multi ? (chosen ? "checkmark.square.fill" : "square") : (chosen ? "largecircle.fill.circle" : "circle"))
-                    .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+    private var chosen: Bool {
+        option.mine == .yes
+    }
+
+    private var label: some View {
+        HStack(alignment: .firstTextBaseline) {
+            let multi = poll.body.poll?.multi == true
+            Image(systemName: multi ? (chosen ? "checkmark.square.fill" : "square") : (chosen ? "largecircle.fill.circle" : "circle"))
+                .foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(option.text)
+                    .fontWeight(polls.isLeading(option.optionId, in: poll.id) ? .semibold : .regular)
                     .foregroundStyle(.primary)
-                Spacer()
+                if !voters(option, polls).isEmpty {
+                    Text(voters(option, polls))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            Spacer()
+            Text("\(option.yes)")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
-        .disabled(!open)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(option.text)
-        .accessibilityValue(chosen ? "Your answer" : "Not your answer")
+        .accessibilityValue("\(option.yes) \(option.yes == 1 ? "vote" : "votes")\(polls.isLeading(option.optionId, in: poll.id) ? ", in the lead" : "")\(chosen ? ", your answer" : "")")
+    }
+
+    var body: some View {
+        if open {
+            Button {
+                Task { try? await polls.answer(poll.id, option: option.optionId, chosen ? nil : .yes) }
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+        } else {
+            label
+        }
     }
 }
 
-/// One slot of a dates poll, with the member's answer on it.
+/// One slot of a dates poll with the core's counts and, where the poll
+/// takes answers, the member's own on it.
 private struct DateOptionRow: View {
     let polls: PollsModel
     let poll: ObjectView
-    let option: PollOption
+    let option: OptionTally
     let open: Bool
 
     private var when: String {
@@ -110,21 +148,50 @@ private struct DateOptionRow: View {
         return Date(timeIntervalSince1970: Double(slot) / 1000).formatted(.dateTime.weekday(.abbreviated).day().month().hour().minute())
     }
 
-    var body: some View {
-        let answer = polls.myAnswer(on: poll.id, option: option.id)
-        Picker(when, selection: Binding(get: { answer }, set: { chosen in
-            Task { try? await polls.answer(poll.id, option: option.id, chosen) }
-        })) {
-            Text("No answer").tag(AnswerKind?.none)
-            Text("Yes").tag(AnswerKind?.some(.yes))
-            Text("Maybe").tag(AnswerKind?.some(.maybe))
-            Text("No").tag(AnswerKind?.some(.no))
+    private static func title(_ answer: AnswerKind?) -> String {
+        switch answer {
+        case .yes?: "Yes"
+        case .maybe?: "Maybe"
+        case .no?: "No"
+        case nil: "No answer"
         }
-        .disabled(!open)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(when)
+                    .fontWeight(polls.isLeading(option.optionId, in: poll.id) ? .semibold : .regular)
+                Spacer()
+                if open {
+                    Picker("Your answer for \(when)", selection: Binding(get: { option.mine }, set: { chosen in
+                        Task { try? await polls.answer(poll.id, option: option.optionId, chosen) }
+                    })) {
+                        Text("No answer").tag(AnswerKind?.none)
+                        Text("Yes").tag(AnswerKind?.some(.yes))
+                        Text("Maybe").tag(AnswerKind?.some(.maybe))
+                        Text("No").tag(AnswerKind?.some(.no))
+                    }
+                    .labelsHidden()
+                } else if option.mine != nil {
+                    Text("You: \(DateOptionRow.title(option.mine))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("\(option.yes) yes, \(option.maybe) maybe, \(option.no) no")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if !voters(option, polls).isEmpty {
+                Text(voters(option, polls))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
-/// Under a poll: how it is answered, when it closes, who has voted.
+/// Under a poll: how it is answered, when it closes, how many voted.
 private struct PollFooter: View {
     let polls: PollsModel
     let poll: ObjectView
@@ -140,9 +207,8 @@ private struct PollFooter: View {
                     Text(polls.isClosed(poll) ? "Closed \(date)." : "Closes \(date).")
                 }
             }
-            let voters = polls.votes(on: poll.id).map(polls.authorName)
-            if !voters.isEmpty {
-                Text("Voted: \(voters.joined(separator: ", "))")
+            if let tally = polls.tally(of: poll.id) {
+                Text(tally.voters == 1 ? "1 member voted." : "\(tally.voters) members voted.")
             }
         }
     }

@@ -427,4 +427,97 @@ final class DerivedFeatureTests: XCTestCase {
         await moneyB.settle()
         XCTAssertEqual(moneyB.balances, moneyA.balances)
     }
+
+    func testF73PollTallies() async throws {
+        let (a, b, g) = try await pair("Polls")
+        let pollsA = PollsModel(context: context(a, g, role: "admin"))
+        let pollsB = PollsModel(context: context(b, g))
+        func id() -> Uuid { UUID().uuidString.lowercased() }
+        func counts(_ tally: PollTally?) -> [[UInt32]] { (tally?.options ?? []).map { [$0.yes, $0.maybe, $0.no] } }
+
+        // A choice poll whose options are out of `pos` order in the value,
+        // and a dates poll.
+        let (pub, club, home) = (id(), id(), id())
+        let asked = Poll(question: "Where?", kind: .choice, options: [PollOption(id: club, text: "Club", slot: nil, pos: 2), PollOption(id: home, text: "Home", slot: nil, pos: 3), PollOption(id: pub, text: "Pub", slot: nil, pos: 1)], multi: false, closesAt: nil)
+        let choice = try await a.core.createObject(groupId: g, parentId: nil, body: .poll(asked))
+        let dates = try await pollsA.createDatesPoll(question: "When?", slots: [Date(timeIntervalSince1970: Double(50 * dayMs) / 1000), Date(timeIntervalSince1970: Double(51 * dayMs) / 1000)])
+        await pollsA.settle()
+        await pollsB.settle()
+
+        // Before a vote: the options in order, no count, nothing in the lead.
+        let fromCore = await a.core.pollTally(groupId: g, pollId: choice)
+        let empty = try XCTUnwrap(pollsA.tally(of: choice))
+        XCTAssertEqual(empty, fromCore)
+        XCTAssertEqual(empty.options.map(\.text), ["Pub", "Club", "Home"])
+        XCTAssertEqual(counts(empty), [[0, 0, 0], [0, 0, 0], [0, 0, 0]])
+        XCTAssertEqual(empty.leading, [])
+        XCTAssertEqual(empty.voters, 0)
+        XCTAssertFalse(empty.voted)
+        XCTAssertFalse(pollsA.isLeading(pub, in: choice))
+
+        // A and B vote: both get the same counts, each their own answer,
+        // and a tie names both options in the lead.
+        try await pollsA.answer(choice, option: pub, .yes)
+        try await pollsB.answer(choice, option: club, .yes)
+        await pollsA.settle()
+        await pollsB.settle()
+        let tallyA = try XCTUnwrap(pollsA.tally(of: choice))
+        let tallyB = try XCTUnwrap(pollsB.tally(of: choice))
+        let coreA = await a.core.pollTally(groupId: g, pollId: choice)
+        XCTAssertEqual(tallyA, coreA)
+        XCTAssertEqual(counts(tallyA), counts(tallyB))
+        XCTAssertEqual(tallyA.voters, 2)
+        XCTAssertTrue(tallyA.voted)
+        for option in tallyA.options {
+            XCTAssertEqual(option.yes + option.maybe + option.no, tallyA.voters, option.text)
+        }
+        XCTAssertEqual(tallyA.options.map(\.mine), [.yes, .no, .no])
+        XCTAssertEqual(tallyB.options.map(\.mine), [.no, .yes, .no])
+        XCTAssertEqual(pollsA.myAnswer(on: choice, option: pub), .yes)
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .yes)
+        XCTAssertEqual(Set(tallyA.leading), [pub, club])
+        XCTAssertTrue(pollsA.isLeading(pub, in: choice))
+        XCTAssertTrue(pollsA.isLeading(club, in: choice))
+        XCTAssertFalse(pollsA.isLeading(home, in: choice))
+        XCTAssertEqual(tallyA.options[0].yesVoters, [a.userId])
+        XCTAssertEqual(tallyA.options[1].yesVoters, [b.userId])
+
+        // Voting again changes the tally and not the voters.
+        try await pollsB.answer(choice, option: pub, .yes)
+        await pollsA.settle()
+        let again = try XCTUnwrap(pollsA.tally(of: choice))
+        XCTAssertEqual(again.voters, 2)
+        XCTAssertEqual(again.options.map(\.yes), [2, 0, 0])
+        XCTAssertEqual(again.leading, [pub])
+        XCTAssertEqual(Set(again.options[0].yesVoters), [a.userId, b.userId])
+
+        // The dates poll leads by yes, then by maybe.
+        let slots = try XCTUnwrap(pollsA.tally(of: dates)).options.map(\.optionId)
+        try await pollsA.answer(dates, option: slots[0], .yes)
+        try await pollsA.answer(dates, option: slots[1], .yes)
+        try await pollsB.answer(dates, option: slots[0], .maybe)
+        try await pollsB.answer(dates, option: slots[1], .no)
+        await pollsA.settle()
+        let when = try XCTUnwrap(pollsA.tally(of: dates))
+        XCTAssertEqual(counts(when), [[1, 1, 0], [1, 0, 1]])
+        XCTAssertEqual(when.leading, [slots[0]])
+        XCTAssertEqual(when.options[0].maybeVoters, [b.userId])
+        XCTAssertEqual(when.options.map(\.mine), [.yes, .yes])
+        XCTAssertEqual(when.options.map(\.slot), [50 * dayMs, 51 * dayMs])
+
+        // `closed` follows the device's clock past `closes_at`; a closed
+        // poll takes no more answers in the screen, nor does a viewer's.
+        let closing = try await pollsA.createChoicePoll(question: "Tonight?", options: ["Yes", "No"], closesAt: Date(timeIntervalSince1970: Double(world.clock.nowMs() + hourMs) / 1000))
+        let open = try XCTUnwrap(pollsA.snapshot[closing])
+        XCTAssertFalse(pollsA.isClosed(open))
+        XCTAssertTrue(pollsA.takesAnswers(open))
+        let viewer = PollsModel(context: context(a, g, role: "viewer"))
+        await viewer.load()
+        XCTAssertFalse(viewer.takesAnswers(open))
+        world.clock.advance(ms: 2 * hourMs)
+        await pollsA.load()
+        XCTAssertEqual(pollsA.tally(of: closing)?.closed, true)
+        XCTAssertTrue(pollsA.isClosed(open))
+        XCTAssertFalse(pollsA.takesAnswers(open))
+    }
 }
