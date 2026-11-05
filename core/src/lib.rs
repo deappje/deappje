@@ -22,7 +22,7 @@
 //! drive). Beside them the derivations, pure functions over what the
 //! device holds that every shell shows and none computes: [`civil`]
 //! (dates), [`timeline`], [`calendar`], [`money`] (shares, balances,
-//! settle up).
+//! settle up), [`polls`] (tallies).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -42,6 +42,7 @@ pub mod keys;
 pub mod kratos;
 pub mod money;
 pub mod notes;
+pub mod polls;
 pub mod proto;
 pub mod rebase;
 pub mod relay;

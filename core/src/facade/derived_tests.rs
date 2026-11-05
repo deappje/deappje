@@ -308,3 +308,60 @@ fn f72_balances_per_pool_settle_up_and_archivable() {
     let pools = block_on(b.core.pool_balances(g));
     assert_eq!(pools.iter().map(|p| (p.pool_id, p.archived, p.settled, p.archivable)).collect::<Vec<_>>(), vec![(general, false, true, false), (hut, false, true, false), (ski, true, false, false)]);
 }
+
+// ---- F73: poll tallies ----
+
+fn answers(given: &[(Uuid, AnswerKind)]) -> ObjectBody {
+    ObjectBody::Vote(Vote { answers: given.iter().map(|(option_id, answer)| Answer { option_id: *option_id, answer: *answer }).collect() })
+}
+
+#[test]
+fn f73_poll_tallies_for_a_choice_and_for_dates() {
+    let (_server, a, b, g) = two_in_a_group();
+    let (pizza, sushi, fri, sat, sun) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4), Uuid::from_u128(5));
+    let option = |id, text: &str, slot, pos| PollOption { id, text: text.into(), slot, pos };
+    let food = a.create(g, None, ObjectBody::Poll(Poll { question: "What do we eat?".into(), kind: PollKind::Choice, options: vec![option(sushi, "Sushi", None, 2.0), option(pizza, "Pizza", None, 1.0)], multi: false, closes_at: Some(NOON + HOUR_MS) }));
+    let when = a.create(g, None, ObjectBody::Poll(Poll { question: "When?".into(), kind: PollKind::Dates, options: vec![option(fri, "", Some(at(2026, 11, 6, 19)), 1.0), option(sat, "", Some(at(2026, 11, 7, 19)), 2.0), option(sun, "", Some(at(2026, 11, 8, 19)), 3.0)], multi: true, closes_at: None }));
+    a.sync();
+    b.sync();
+    let empty = block_on(b.core.poll_tally(g, food)).unwrap();
+    assert_eq!((empty.voters, empty.voted, empty.leading.len(), empty.options.iter().map(|o| o.text.as_str()).collect::<Vec<_>>()), (0, false, 0, vec!["Pizza", "Sushi"]));
+
+    a.create(g, Some(food), answers(&[(pizza, AnswerKind::Yes)]));
+    b.create(g, Some(food), answers(&[(sushi, AnswerKind::Yes)]));
+    a.create(g, Some(when), answers(&[(fri, AnswerKind::Yes), (sat, AnswerKind::Yes), (sun, AnswerKind::No)]));
+    b.create(g, Some(when), answers(&[(fri, AnswerKind::Maybe), (sat, AnswerKind::Yes)]));
+    a.sync();
+    b.sync();
+    a.sync();
+
+    let (on_a, on_b) = (block_on(a.core.poll_tally(g, food)).unwrap(), block_on(b.core.poll_tally(g, food)).unwrap());
+    let counts = |t: &crate::polls::PollTally| t.options.iter().map(|o| (o.option_id, o.yes, o.maybe, o.no)).collect::<Vec<_>>();
+    assert_eq!(counts(&on_a), vec![(pizza, 1, 0, 1), (sushi, 1, 0, 1)]);
+    assert_eq!(counts(&on_a), counts(&on_b), "one tally for every device");
+    assert_eq!((on_a.voters, on_a.voted, on_a.kind, on_a.multi, on_a.closed), (2, true, PollKind::Choice, false, false));
+    assert_eq!(on_a.leading, vec![pizza, sushi], "a tie names both");
+    // One's own answer is one's own.
+    assert_eq!(on_a.options.iter().map(|o| o.mine).collect::<Vec<_>>(), vec![Some(AnswerKind::Yes), Some(AnswerKind::No)]);
+    assert_eq!(on_b.options.iter().map(|o| o.mine).collect::<Vec<_>>(), vec![Some(AnswerKind::No), Some(AnswerKind::Yes)]);
+    assert_eq!(on_a.options[0].yes_voters, vec![ANNA]);
+
+    let dates = block_on(b.core.poll_tally(g, when)).unwrap();
+    assert_eq!(counts(&dates), vec![(fri, 1, 1, 0), (sat, 2, 0, 0), (sun, 0, 0, 2)]);
+    assert_eq!((dates.kind, dates.leading.clone(), dates.options[0].slot), (PollKind::Dates, vec![sat], Some(at(2026, 11, 6, 19))));
+    assert_eq!(dates.options[0].maybe_voters, vec![BOB]);
+
+    // Voting again changes the vote and adds none.
+    b.create(g, Some(food), answers(&[(pizza, AnswerKind::Yes)]));
+    b.sync();
+    a.sync();
+    let after = block_on(a.core.poll_tally(g, food)).unwrap();
+    assert_eq!((counts(&after), after.voters, after.leading.clone()), (vec![(pizza, 2, 0, 0), (sushi, 0, 0, 2)], 2, vec![pizza]));
+    assert_eq!(after.options[0].yes_voters, vec![BOB, ANNA]);
+
+    // Closed is the device's clock against `closes_at`.
+    a.clock.advance(HOUR_MS);
+    assert!(block_on(a.core.poll_tally(g, food)).unwrap().closed);
+    assert!(!block_on(b.core.poll_tally(g, food)).unwrap().closed);
+    assert_eq!(block_on(a.core.poll_tally(g, Uuid::from_u128(99))), None);
+}

@@ -11,6 +11,7 @@ use super::{Core, CoreError};
 use crate::calendar::CalendarEntry;
 use crate::civil::{DAY_MS, Date};
 use crate::money::{ExpenseShare, PoolBalances};
+use crate::polls::PollTally;
 use crate::timeline::{TimelineEntry, TimelineKind};
 
 fn invalid(reason: &str) -> CoreError {
@@ -86,5 +87,17 @@ impl Core {
             Some(super::ObjectBody::Expense(expense)) => crate::money::split_expense(expense),
             _ => Vec::new(),
         }
+    }
+
+    // ---- Polls ----
+
+    /// A poll's tally ([`crate::polls`]): its options in order, each with
+    /// who said yes and maybe and the signed-in user's own answer, the
+    /// options in the lead, and whether it has closed by this device's
+    /// clock. The same for a `choice` and a `dates` poll; none when the
+    /// device holds no such poll.
+    pub async fn poll_tally(&self, group_id: Uuid, poll_id: Uuid) -> Option<PollTally> {
+        let inner = self.inner.lock().await;
+        crate::polls::tally(&inner.views(group_id), poll_id, inner.user_id, inner.now())
     }
 }

@@ -362,6 +362,43 @@ export interface PoolBalances {
     skipped: string[];
 }
 
+/** An answer on one option of a poll. */
+export type AnswerKind = "No" | "Yes" | "Maybe";
+
+/** The answers on one option of a poll; `yes + maybe + no` is the number of voters. */
+export interface OptionTally {
+    option_id: string;
+    /** Its text, for a choice. */
+    text: string;
+    /** Its slot, milliseconds since the epoch, for dates. */
+    slot?: number;
+    yes: number;
+    maybe: number;
+    /** Voters who said no or did not answer it. */
+    no: number;
+    yes_voters: string[];
+    maybe_voters: string[];
+    /** The signed-in user's answer on it; absent when they have not voted. */
+    mine?: AnswerKind;
+}
+
+/** A poll's tally, the same for a choice and for dates. */
+export interface PollTally {
+    poll_id: string;
+    kind: "Choice" | "Dates";
+    multi: boolean;
+    /** How many users voted. */
+    voters: number;
+    /** Whether the signed-in user voted. */
+    voted: boolean;
+    /** Whether `closes_at` has passed on this device's clock. */
+    closed: boolean;
+    /** The options in `pos` order. */
+    options: OptionTally[];
+    /** The options with the most yes and, among those, the most maybe; empty while nobody said either. */
+    leading: string[];
+}
+
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
     kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
@@ -988,6 +1025,17 @@ impl WasmCore {
     #[wasm_bindgen(js_name = expenseShares, unchecked_return_type = "ExpenseShare[]")]
     pub async fn expense_shares(&self, group_id: String, expense_id: String) -> Result<JsValue, JsValue> {
         serialize(&self.inner.expense_shares(id(&group_id, "groupId")?, id(&expense_id, "expenseId")?).await)
+    }
+
+    /// A poll's tally: its options in order with who said yes and maybe
+    /// and one's own answer, the options in the lead, whether it has
+    /// closed; undefined when the device holds no such poll.
+    #[wasm_bindgen(js_name = pollTally, unchecked_return_type = "PollTally | undefined")]
+    pub async fn poll_tally(&self, group_id: String, poll_id: String) -> Result<JsValue, JsValue> {
+        match self.inner.poll_tally(id(&group_id, "groupId")?, id(&poll_id, "pollId")?).await {
+            Some(found) => serialize(&found),
+            None => Ok(JsValue::UNDEFINED),
+        }
     }
 
     // ---- Notes ----
