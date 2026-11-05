@@ -221,7 +221,7 @@ public final class MoneyModel: SectionModel {
     /// Who holds a share: the member's name, or the name written down.
     public func holder(of share: ObjectView) -> String {
         guard let body = share.body.ticketShare else { return "" }
-        return body.holderUserId.map(name(of:)) ?? body.holderName
+        return body.holderUserId.map { name(of: $0) } ?? body.holderName
     }
 }
 
