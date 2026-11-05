@@ -677,7 +677,7 @@ describe("sections", () => {
     expect(await votes(b, where.id)).toHaveLength(1);
     expect(await answers(b, where.id, A)).toEqual([{ option_id: club, answer: "Yes" }]);
 
-    // Another member's vote is theirs: this screen shows one's own, and adds nothing up.
+    // Another member's vote is theirs: one's own answer stays one's own, and how they add up is the core's tally (F73).
     await b.core.createObject(g, where.id, body("Vote", { answers: [{ option_id: pub, answer: "Yes" }] }));
     await b.core.sync();
     focus();
@@ -685,7 +685,7 @@ describe("sections", () => {
     await settled();
     expect(poll("Where?").getByRole("status").textContent).toBe("Your answer: Club");
     expect(poll("Where?").getAllByRole("radio").map((r) => (r as HTMLInputElement).checked)).toEqual([false, true, false]);
-    expect(screen.getByRole("article", { name: "Where?" }).textContent).not.toMatch(/Bob|\d answers?|votes?/);
+    await waitFor(() => expect(poll("Where?").getByText("2 answered")).toBeDefined());
 
     // A dates poll: a yes, maybe or no on each date.
     fireEvent.change(form().getByLabelText("Kind"), { target: { value: "Dates" } });

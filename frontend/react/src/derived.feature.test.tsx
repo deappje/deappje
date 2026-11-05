@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { type CalendarEntry, type PoolBalances, splitExpense, type TimelineEntry } from "./core";
+import { type CalendarEntry, type PollTally, type PoolBalances, splitExpense, type TimelineEntry } from "./core";
 import { body, type Fields } from "./core/objects";
 import { addMember, type Browser, fields, HOUR_MS, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { formatAmount } from "./screens/group/amounts";
@@ -431,6 +431,111 @@ describe("derivations on the screens", () => {
     expect([again.settled, again.archived]).toEqual([false, true]);
     await waitFor(() => expect(drawn()).toEqual(said(again)));
     expect(region().queryByText("Everyone is even in this pool.")).toBeNull();
+    done();
+  });
+
+  it("F73 poll tallies: each option with who said yes and maybe, one's own answer, the options in the lead, as the core tallies them", async () => {
+    const { a, b, g, A, B, done } = await pair("Polls");
+    const [pub, club, home] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    // Options out of `pos` order in the value: the tally orders them.
+    const where = await a.core.createObject(g, undefined, body("Poll", { question: "Where?", kind: "Choice", options: [{ id: home, text: "Home", pos: 3 }, { id: pub, text: "Pub", pos: 1 }, { id: club, text: "Club", pos: 2 }], multi: false }));
+    const [d1, d2] = [crypto.randomUUID(), crypto.randomUUID()];
+    const closes = world.clock.nowMs() + 2 * HOUR_MS;
+    const when = await a.core.createObject(g, undefined, body("Poll", { question: "When?", kind: "Dates", options: [{ id: d1, text: "", slot: Date.UTC(2026, 11, 30, 19), pos: 1 }, { id: d2, text: "", slot: Date.UTC(2026, 11, 31, 19), pos: 2 }], multi: true, closes_at: closes }));
+    await syncAll(a, b);
+
+    const name = (id: string) => (id === A ? "Anna" : "Bob");
+    /** How the screen says the core's tally of one option. */
+    const said = (t: PollTally) =>
+      t.options.map((o) => {
+        const named = (n: number, word: string, who: string[]) => `${n} ${word}${who.length > 0 ? ` (${who.map(name).join(", ")})` : ""}`;
+        const parts = [named(o.yes, "yes", o.yes_voters)];
+        if (t.kind === "Dates" || o.maybe > 0) parts.push(named(o.maybe, "maybe", o.maybe_voters));
+        if (t.kind === "Dates") parts.push(`${o.no} no`);
+        return [o.option_id, `${parts.join(" · ")}${t.leading.includes(o.option_id) ? " · leading" : ""}`];
+      });
+    /** The same, read off the screen: every option in the order drawn, with what stands beside it. */
+    const drawn = (question: string) => [...screen.getByRole("article", { name: question }).querySelectorAll("[data-option]")].map((o) => [o.getAttribute("data-option"), o.querySelector(".tally")!.textContent]);
+    const poll = (question: string) => within(screen.getByRole("article", { name: question }));
+    const agrees = async (by: Browser, id: string, question: string) => {
+      const tally = (await by.core.pollTally(g, id))!;
+      await waitFor(() => expect(drawn(question)).toEqual(said(tally)));
+      expect(poll(question).getByText(tally.voters === 0 ? "Nobody has answered yet." : `${tally.voters} answered`)).toBeDefined();
+      return tally;
+    };
+
+    open(a, `/g/${g}/polls`);
+    await screen.findByRole("article", { name: "Where?" });
+    // Before a vote: every option at nothing, in `pos` order, none in the lead.
+    const empty = await agrees(a, where, "Where?");
+    expect(empty.options.map((o) => o.text)).toEqual(["Pub", "Club", "Home"]);
+    expect([empty.voters, empty.voted, empty.leading]).toEqual([0, false, []]);
+    expect(drawn("Where?").map((d) => d[1])).toEqual(["0 yes", "0 yes", "0 yes"]);
+
+    // Anna answers on the screen, Bob on his device: both get the same counts, each their own answer.
+    fireEvent.click(poll("Where?").getByRole("radio", { name: "Pub" }));
+    await waitFor(() => expect(poll("Where?").getByRole("status").textContent).toBe("Your answer: Pub"));
+    await settled();
+    await b.core.sync();
+    await b.core.createObject(g, where, body("Vote", { answers: [{ option_id: club, answer: "Yes" }] }));
+    await b.core.sync();
+    focus();
+    await waitFor(() => expect(poll("Where?").getByText("2 answered")).toBeDefined());
+    const tied = await agrees(a, where, "Where?");
+    // A tie names both in the lead; `mine` is one's own.
+    expect(tied.leading.sort()).toEqual([pub, club].sort());
+    expect(drawn("Where?").map((d) => d[1])).toEqual(["1 yes (Anna) · leading", "1 yes (Bob) · leading", "0 yes"]);
+    expect(tied.options.map((o) => o.mine)).toEqual(["Yes", "No", "No"]);
+    expect(poll("Where?").getAllByRole("radio").map((r) => (r as HTMLInputElement).checked)).toEqual([true, false, false]);
+    const bobs = (await b.core.pollTally(g, where))!;
+    expect(bobs.options.map((o) => [o.yes, o.maybe, o.no])).toEqual(tied.options.map((o) => [o.yes, o.maybe, o.no]));
+    expect(bobs.options.map((o) => o.mine)).toEqual(["No", "Yes", "No"]);
+    for (const o of tied.options) expect(o.yes + o.maybe + o.no).toBe(tied.voters);
+
+    // Voting again changes the tally and not the number who answered.
+    fireEvent.click(poll("Where?").getByRole("radio", { name: "Club" }));
+    await waitFor(() => expect(drawn("Where?").map((d) => d[1])).toEqual(["0 yes", "2 yes (Anna, Bob) · leading", "0 yes"]));
+    await settled();
+    const moved = await agrees(a, where, "Where?");
+    expect([moved.voters, moved.leading]).toEqual([2, [club]]);
+
+    // The dates poll leads by yes, then by maybe.
+    const slots = () => poll("When?").getAllByRole("group").map((slot) => within(slot));
+    fireEvent.click(slots()[0].getByRole("radio", { name: "Yes" }));
+    await waitFor(() => expect(slots()[0].getByRole("radio", { name: "Yes" })).toHaveProperty("checked", true));
+    await settled();
+    fireEvent.click(slots()[1].getByRole("radio", { name: "Yes" }));
+    await waitFor(() => expect(slots()[1].getByRole("radio", { name: "Yes" })).toHaveProperty("checked", true));
+    await settled();
+    await b.core.sync();
+    await b.core.createObject(g, when, body("Vote", { answers: [{ option_id: d1, answer: "No" }, { option_id: d2, answer: "Maybe" }] }));
+    await b.core.sync();
+    focus();
+    await waitFor(() => expect(poll("When?").getByText("2 answered")).toBeDefined());
+    const dates = await agrees(a, when, "When?");
+    expect(dates.leading).toEqual([d2]);
+    expect(drawn("When?").map((d) => d[1])).toEqual(["1 yes (Anna) · 0 maybe · 1 no", "1 yes (Anna) · 1 maybe (Bob) · 0 no · leading"]);
+    expect(dates.closed).toBe(false);
+
+    // On Bob's screen the same tally, with his own answers marked.
+    cleanup();
+    open(b, `/g/${g}/polls`);
+    await screen.findByRole("article", { name: "When?" });
+    await agrees(b, when, "When?");
+    await agrees(b, where, "Where?");
+    expect(slots().map((slot) => slot.getAllByRole("radio").map((r) => (r as HTMLInputElement).checked))).toEqual([[false, false, true], [false, true, false]]);
+    expect(poll("Where?").getByRole("status").textContent).toBe("Your answer: Club");
+
+    // Past `closes_at` by the device's clock the poll is closed: the tally stands, and the screen takes no more answers.
+    world.clock.advance(3 * HOUR_MS);
+    focus();
+    await waitFor(() => expect(poll("When?").getByText(/ · closed /)).toBeDefined());
+    expect((await b.core.pollTally(g, when))!.closed).toBe(true);
+    expect(slots().every((slot) => (slot.getAllByRole("radio")[0].closest("fieldset") as HTMLFieldSetElement).disabled)).toBe(true);
+    expect(poll("When?").queryByRole("button", { name: "Take my answer back" })).toBeNull();
+    await agrees(b, when, "When?");
+    // A poll without a closing time stays open.
+    expect((poll("Where?").getAllByRole("radio")[0].closest("fieldset") as HTMLFieldSetElement).disabled).toBe(false);
     done();
   });
 });

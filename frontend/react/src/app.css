@@ -110,6 +110,9 @@ pre.note { margin: 1rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .options { border: none; margin: 0.25rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; }
 .options legend { padding: 0; }
 ul.options { list-style: none; }
+.options.choice { flex-direction: column; gap: 0.25rem; }
+.option { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; }
+.leading { color: var(--accent); font-weight: 600; }
 .options .check { margin: 0; color: var(--text); }
 .options.slot legend { float: left; min-width: 12rem; margin-right: 1rem; }
 /* Money. */
