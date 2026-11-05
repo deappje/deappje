@@ -1,14 +1,173 @@
+import { type FormEvent, useState } from "react";
+import { body, type Fields, type Typed, type VenueCategory } from "../../core/objects";
 import type { SectionProps } from "./data";
+import { Byline, Comments, Reactions } from "./parts";
 
-/** A group's venues. */
-export function Places({ data }: SectionProps) {
-  const items = data.all("Venue");
-  if (items.length === 0) return <p className="notice">No places yet.</p>;
+/** The categories in the order the list shows them. */
+const CATEGORIES: { category: VenueCategory; title: string; one: string }[] = [
+  { category: "Bar", title: "Bars", one: "Bar" },
+  { category: "Pub", title: "Pubs", one: "Pub" },
+  { category: "Club", title: "Clubs", one: "Club" },
+  { category: "Restaurant", title: "Restaurants", one: "Restaurant" },
+  { category: "Other", title: "Other places", one: "Other" },
+];
+
+/** A venue's link as something to follow: a web address only, never a script. */
+function webLink(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A group's places: its venues by category, each with its comments and
+ * reactions. A list, and nothing else: no shell embeds a map of a third
+ * party, since whoever serves the tiles sees where a device looks
+ * (docs/01-deappje/07-shells.md). A venue's position is kept as it was
+ * written, for the map of the project's own tiles.
+ */
+export function Places(ctx: SectionProps) {
+  const { client, groupId, data, write } = ctx;
+  const venues = data.all("Venue").sort((a, b) => a.body.fields.name.localeCompare(b.body.fields.name));
+  const [editing, setEditing] = useState<string | undefined>();
+  const edited = data.one(editing, "Venue");
+
   return (
-    <ul className="list">
-      {items.map((o) => (
-        <li key={o.id}>{o.body.fields.name}</li>
-      ))}
-    </ul>
+    <>
+      {venues.length === 0 ? (
+        <p className="notice">No places yet.</p>
+      ) : (
+        CATEGORIES.filter(({ category }) => venues.some((v) => v.body.fields.category === category)).map(({ category, title }) => (
+          <section key={category} className="day" aria-labelledby={`places-${category}`}>
+            <h3 id={`places-${category}`}>{title}</h3>
+            <ul className="posts">
+              {venues
+                .filter((v) => v.body.fields.category === category)
+                .map((v) => {
+                  const f = v.body.fields;
+                  const link = webLink(f.url);
+                  return (
+                    <li key={v.id} className={v.pending ? "pending" : ""}>
+                      <article aria-label={f.name}>
+                        <p className="text">
+                          <strong>{f.name}</strong>
+                        </p>
+                        {f.address && <p className="text">{f.address}</p>}
+                        {f.url && (
+                          <p className="text">
+                            {link ? (
+                              <a href={link} target="_blank" rel="noopener noreferrer">
+                                {f.url}
+                              </a>
+                            ) : (
+                              f.url
+                            )}
+                          </p>
+                        )}
+                        {f.notes && <p className="text">{f.notes}</p>}
+                        <Byline of={v} data={data}>
+                          {" · "}
+                          <button type="button" className="link" onClick={() => setEditing(v.id)} aria-label={`Edit ${f.name}`} disabled={write.busy}>
+                            Edit
+                          </button>
+                          {" · "}
+                          <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, v.id))} aria-label={`Delete ${f.name}`} disabled={write.busy}>
+                            Delete
+                          </button>
+                        </Byline>
+                        <Reactions of={v.id} ctx={ctx} />
+                        <Comments of={v.id} ctx={ctx} />
+                      </article>
+                    </li>
+                  );
+                })}
+            </ul>
+          </section>
+        ))
+      )}
+      {/* Keyed by what it edits: another place, or none, is another form. */}
+      <VenueForm key={edited?.id ?? "new"} ctx={ctx} venue={edited} onDone={() => setEditing(undefined)} />
+    </>
+  );
+}
+
+function VenueForm({ ctx, venue, onDone }: { ctx: SectionProps; venue: Typed<"Venue"> | undefined; onDone: () => void }) {
+  const { client, groupId, write } = ctx;
+  const was = venue?.body.fields;
+  const [name, setName] = useState(was?.name ?? "");
+  const [category, setCategory] = useState<VenueCategory>(was?.category ?? "Bar");
+  const [address, setAddress] = useState(was?.address ?? "");
+  const [url, setUrl] = useState(was?.url ?? "");
+  const [notes, setNotes] = useState(was?.notes ?? "");
+  const [problem, setProblem] = useState<string | undefined>();
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return setProblem("The place needs a name.");
+    setProblem(undefined);
+    // What the form does not show, the position, stays as it was.
+    const fields: Fields["Venue"] = { ...was, name: name.trim(), category, address: address.trim(), url: url.trim(), notes: notes.trim() };
+    const value = body("Venue", fields);
+    const saved = await write.run(() => (venue ? client.core.editObject(groupId, venue.id, value) : client.core.createObject(groupId, undefined, value)));
+    if (!saved) return;
+    if (venue) {
+      onDone();
+    } else {
+      setName("");
+      setAddress("");
+      setUrl("");
+      setNotes("");
+    }
+  };
+
+  const title = venue ? `Edit ${was?.name}` : "A new place";
+  return (
+    <form className="fields" onSubmit={submit} aria-label={title}>
+      <h3>{title}</h3>
+      <label>
+        Name
+        <input value={name} onChange={(e) => setName(e.target.value)} disabled={write.busy} />
+      </label>
+      <label>
+        Category
+        <select value={category} onChange={(e) => setCategory(e.target.value as VenueCategory)} disabled={write.busy}>
+          {CATEGORIES.map((c) => (
+            <option key={c.category} value={c.category}>
+              {c.one}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Address
+        <input value={address} onChange={(e) => setAddress(e.target.value)} disabled={write.busy} />
+      </label>
+      <label>
+        Link
+        <input value={url} onChange={(e) => setUrl(e.target.value)} inputMode="url" disabled={write.busy} />
+      </label>
+      <label>
+        Notes
+        <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} disabled={write.busy} />
+      </label>
+      {problem && (
+        <p className="notice-error" role="alert">
+          {problem}
+        </p>
+      )}
+      <span className="actions">
+        <button type="submit" disabled={write.busy}>
+          {venue ? "Save the place" : "Add the place"}
+        </button>
+        {venue && (
+          <button type="button" onClick={onDone}>
+            Cancel
+          </button>
+        )}
+      </span>
+    </form>
   );
 }

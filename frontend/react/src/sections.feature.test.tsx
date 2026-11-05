@@ -861,4 +861,96 @@ describe("sections", () => {
     expect(world.server.hasBlob(`g/${g}/o/${share.id}/file`)).toBe(false);
     done();
   });
+
+  it("F84 places: venues by category; adding one shows it; a comment and a reaction under it", async () => {
+    const { a, b, g, done } = await pair("Places");
+    const venue = (name: string, category: Fields["Venue"]["category"], more: Partial<Fields["Venue"]> = {}) => a.core.createObject(g, undefined, body("Venue", { name, category, address: "", url: "", notes: "", ...more }));
+    const crown = await venue("The Crown", "Pub", { address: "1 High Street", geo: { lat: 52.37, lng: 4.9 }, url: "javascript:alert(1)" });
+    await venue("Zest", "Restaurant");
+    await venue("Alibi", "Bar");
+    await venue("Anchor", "Pub");
+    await syncAll(a, b);
+
+    open(a, `/g/${g}/places`);
+    await screen.findByRole("article", { name: "The Crown" });
+    /** The list as it reads: each category with the venues under it. */
+    const places = () => [...document.querySelectorAll("section.day")].map((c) => [c.querySelector("h3")!.textContent, ...[...c.querySelectorAll("article")].map((v) => v.getAttribute("aria-label"))]);
+    expect(places()).toEqual([
+      ["Bars", "Alibi"],
+      ["Pubs", "Anchor", "The Crown"],
+      ["Restaurants", "Zest"],
+    ]);
+    const place = (name: string) => within(screen.getByRole("article", { name }));
+    expect(place("The Crown").getByText("1 High Street")).toBeDefined();
+    // A link that is no web address is text, not something to follow.
+    expect(place("The Crown").getByText("javascript:alert(1)").closest("a")).toBeNull();
+
+    // Adding one shows it, under its category.
+    const form = within(screen.getByRole("form", { name: "A new place" }));
+    fireEvent.click(form.getByRole("button", { name: "Add the place" }));
+    expect(screen.getByRole("alert").textContent).toBe("The place needs a name.");
+    for (const [label, value] of Object.entries({ Name: "Paradiso", Category: "Club", Address: "Weteringschans 6", Link: "https://paradiso.example/agenda", Notes: "loud on Fridays" })) fireEvent.change(form.getByLabelText(label), { target: { value } });
+    fireEvent.click(form.getByRole("button", { name: "Add the place" }));
+    await waitFor(() =>
+      expect(places()).toEqual([
+        ["Bars", "Alibi"],
+        ["Pubs", "Anchor", "The Crown"],
+        ["Clubs", "Paradiso"],
+        ["Restaurants", "Zest"],
+      ]),
+    );
+    await settled();
+    expect(form.getByLabelText("Name")).toHaveProperty("value", "");
+    const link = place("Paradiso").getByRole("link", { name: "https://paradiso.example/agenda" });
+    expect([link.getAttribute("href"), link.getAttribute("rel")]).toEqual(["https://paradiso.example/agenda", "noopener noreferrer"]);
+    expect(place("Paradiso").getByText("loud on Fridays")).toBeDefined();
+    expect(place("Paradiso").getByText(/^Anna · /)).toBeDefined();
+    const paradiso = (await seenBy(b, g, "Venue")).find((v) => fields<Fields["Venue"]>(v).name === "Paradiso")!;
+    expect(fields<Fields["Venue"]>(paradiso)).toEqual({ name: "Paradiso", category: "Club", address: "Weteringschans 6", url: "https://paradiso.example/agenda", notes: "loud on Fridays" });
+
+    // A comment and a reaction under it, one's own and the other member's.
+    fireEvent.change(place("Paradiso").getByRole("textbox", { name: "Write a comment" }), { target: { value: "great sound" } });
+    fireEvent.click(place("Paradiso").getByRole("button", { name: "Comment" }));
+    await place("Paradiso").findByText("great sound");
+    await settled();
+    fireEvent.click(place("Paradiso").getByRole("button", { name: "React with 🎉" }));
+    await waitFor(() => expect(within(place("Paradiso").getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["🎉 Anna"]));
+    await settled();
+    await b.core.sync();
+    await b.core.createObject(g, paradiso.id, body("Comment", { text: "too loud" }));
+    await b.core.createObject(g, paradiso.id, body("Reaction", { emoji: "😮" }));
+    await b.core.sync();
+    focus();
+    await place("Paradiso").findByText("too loud");
+    expect(within(place("Paradiso").getByRole("list", { name: "Comments" })).getAllByRole("listitem").map((li) => li.querySelector("p.text")!.textContent)).toEqual(["great sound", "too loud"]);
+    expect(within(place("Paradiso").getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent).sort()).toEqual(["🎉 Anna", "😮 Bob"].sort());
+    expect(place("Alibi").queryByRole("list", { name: "Comments" })).toBeNull();
+    expect((await ofType(b, g, "Comment")).map((c) => c.parent_id)).toEqual([paradiso.id, paradiso.id]);
+
+    // An edit moves it to its new category and keeps the position the form does not show.
+    await settled();
+    fireEvent.click(place("The Crown").getByRole("button", { name: "Edit The Crown" }));
+    const edit = within(screen.getByRole("form", { name: "Edit The Crown" }));
+    expect(edit.getByLabelText("Category")).toHaveProperty("value", "Pub");
+    fireEvent.change(edit.getByLabelText("Category"), { target: { value: "Bar" } });
+    fireEvent.change(edit.getByLabelText("Link"), { target: { value: "" } });
+    fireEvent.click(edit.getByRole("button", { name: "Save the place" }));
+    await waitFor(() => expect(places().slice(0, 2)).toEqual([["Bars", "Alibi", "The Crown"], ["Pubs", "Anchor"]]));
+    await settled();
+    await b.core.sync();
+    expect(fields<Fields["Venue"]>(await b.core.readObject(g, crown))).toEqual({ name: "The Crown", category: "Bar", address: "1 High Street", geo: { lat: 52.37, lng: 4.9 }, url: "", notes: "" });
+
+    // The list is all there is: no map, and nothing of a third party's on the page.
+    expect(document.querySelector("iframe, canvas, script, link[rel='stylesheet'], img")).toBeNull();
+    expect([...document.querySelectorAll("section.section a[href]")].map((l) => l.getAttribute("href")).filter((h) => !h!.startsWith("/"))).toEqual(["https://paradiso.example/agenda"]);
+
+    // A place deleted takes what is under it along.
+    fireEvent.click(place("Paradiso").getByRole("button", { name: "Delete Paradiso" }));
+    await waitFor(() => expect(places().map((c) => c[0])).toEqual(["Bars", "Pubs", "Restaurants"]));
+    await settled();
+    expect(await seenBy(b, g, "Comment")).toEqual([]);
+    expect(await ofType(b, g, "Reaction")).toEqual([]);
+    expect((await ofType(b, g, "Venue")).map((v) => fields<Fields["Venue"]>(v).name).sort()).toEqual(["Alibi", "Anchor", "The Crown", "Zest"]);
+    done();
+  });
 });
