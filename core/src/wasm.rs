@@ -24,7 +24,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::Membership;
 use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, NoteSession, PendingRequestView, SyncReport};
-use crate::harness::ModelServer;
+use crate::harness::{ModelServer, ServerPart};
 use crate::kratos::{Identity, LoginStart};
 use crate::shell::{Clock, DeviceKey, Random, Secrets, SoftwareDeviceKey, Storage};
 use crate::transport::{Header, Request, Response, Transport, TransportError};
@@ -247,6 +247,9 @@ export interface NoteSession {
     /** Whether `text` differs from the text handed in: someone else's change is in it. */
     merged: boolean;
 }
+
+/** A part of the model server a test takes down by itself (`ModelServer.setOutageOf`). */
+export type ServerPart = "group" | "relay" | "device" | "storage" | "bucket" | "kratos";
 
 /** A file in the bucket, inside its object's value. Byte fields cross as number arrays. */
 export interface FileRef {
@@ -1441,10 +1444,36 @@ impl WasmModelServer {
         self.inner.sweep()
     }
 
-    /// The network is down (every call fails) or back.
+    /// The relay and the device service are down (their calls answer
+    /// `unavailable`) or back: what stops a sync. The rest keeps
+    /// answering; `setOutageOf` takes one part down, `setOffline` all.
     #[wasm_bindgen(js_name = setOutage)]
     pub fn set_outage(&self, outage: bool) {
         self.inner.set_outage(outage)
+    }
+
+    /// One part of the server is down or back: a service answers
+    /// `unavailable`, the bucket and Kratos HTTP 503.
+    #[wasm_bindgen(js_name = setOutageOf)]
+    pub fn set_outage_of(&self, #[wasm_bindgen(unchecked_param_type = "ServerPart")] part: String, outage: bool) -> Result<(), JsValue> {
+        let part = match part.as_str() {
+            "group" => ServerPart::Group,
+            "relay" => ServerPart::Relay,
+            "device" => ServerPart::Device,
+            "storage" => ServerPart::Storage,
+            "bucket" => ServerPart::Bucket,
+            "kratos" => ServerPart::Kratos,
+            other => return Err(invalid(&format!("no such part of the server: {other:?}"))),
+        };
+        self.inner.set_outage_of(part, outage);
+        Ok(())
+    }
+
+    /// The device has no network: no request gets an answer at all, the
+    /// sign-in, the bucket and every service alike.
+    #[wasm_bindgen(js_name = setOffline)]
+    pub fn set_offline(&self, offline: bool) {
+        self.inner.set_offline(offline)
     }
 
     /// The transport seam: one request, answered by the models.

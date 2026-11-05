@@ -5,7 +5,7 @@
 //! (`docs/01-deappje/03-testing.md`), so a shell signs in, pairs, pushes
 //! an object and sees it rendered without a server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use uuid::Uuid;
@@ -48,6 +48,25 @@ struct Groups {
 /// A slot's size cap, `full` and `file` alike (`config/base/slot.json`).
 pub const SLOT_MAX_BYTES: i64 = 25 * 1024 * 1024;
 
+/// A part of the server a test can take down by itself
+/// ([`ModelServer::set_outage_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ServerPart {
+    /// `group.v1.GroupService`: groups, members, invites.
+    Group,
+    /// `relay.v1.RelayService`: the log.
+    Relay,
+    /// `device.v1.DeviceService`: devices and keys.
+    Device,
+    /// `storage.v1.StorageService`: presigning.
+    Storage,
+    /// The bucket the presigned URLs point into.
+    Bucket,
+    /// Kratos: who the session is.
+    Kratos,
+}
+
 /// The server. Off the browser also a UniFFI object that is a
 /// [`Transport`], so a Swift or Kotlin test opens a
 /// [`crate::facade::Core`] over it and drives a whole group without a
@@ -61,6 +80,8 @@ pub struct ModelServer {
     groups: Mutex<Groups>,
     sessions: Mutex<BTreeMap<String, Uuid>>,
     bucket: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// The parts taken down one by one, and whether nothing is reachable.
+    down: Mutex<(BTreeSet<ServerPart>, bool)>,
     base_url: String,
 }
 
@@ -102,6 +123,7 @@ impl ModelServer {
             groups: Mutex::new(Groups::default()),
             sessions: Mutex::new(BTreeMap::new()),
             bucket: Mutex::new(BTreeMap::new()),
+            down: Mutex::new((BTreeSet::new(), false)),
             base_url: base_url.trim_end_matches('/').to_owned(),
         }
     }
@@ -153,14 +175,39 @@ impl ModelServer {
         self.relay.expire_requests();
     }
 
-    /// The network is down (every call fails) or back.
+    /// The relay and the device service are down (their calls answer
+    /// `unavailable`) or back: what stops a sync. The group and storage
+    /// services, the bucket and Kratos keep answering; `set_outage_of`
+    /// takes one of those down, `set_offline` everything.
     pub fn set_outage(&self, outage: bool) {
         self.relay.set_outage(outage);
         self.devices.set_outage(outage);
     }
+
+    /// One part of the server is down or back: a service answers
+    /// `unavailable`, the bucket and Kratos HTTP 503. Beside `set_outage`,
+    /// which it leaves as it is: a part is up when neither says down.
+    pub fn set_outage_of(&self, part: ServerPart, outage: bool) {
+        let mut down = self.down.lock().unwrap();
+        if outage {
+            down.0.insert(part);
+        } else {
+            down.0.remove(&part);
+        }
+    }
+
+    /// The device has no network: no request gets an answer at all, the
+    /// sign-in, the bucket and every service alike (the transport fails,
+    /// as a phone's does in a tunnel).
+    pub fn set_offline(&self, offline: bool) {
+        self.down.lock().unwrap().1 = offline;
+    }
 }
 
 impl ModelServer {
+    fn is_down(&self, part: ServerPart) -> bool {
+        self.down.lock().unwrap().0.contains(&part)
+    }
 
     /// The models all learn of a membership.
     fn set_member(&self, group_id: Uuid, user_id: Uuid, role: Role, now: i64) {
@@ -724,15 +771,17 @@ fn wrapped_key_to(k: crate::keys::WrappedKey) -> proto::WrappedKey {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl Transport for ModelServer {
     async fn send(&self, request: Request) -> Result<Response, TransportError> {
-        if !request.url.starts_with(&self.base_url) {
+        let offline = self.down.lock().unwrap().1;
+        if offline || !request.url.starts_with(&self.base_url) {
             return Err(TransportError::Network(format!("no route to {}", request.url)));
         }
         let path = &request.url[self.base_url.len()..];
+        let down = |status: u16| Response { status, headers: Vec::new(), body: Vec::new() };
         if path.starts_with("/.ory/") {
-            return Ok(self.kratos_request(&request));
+            return Ok(if self.is_down(ServerPart::Kratos) { down(503) } else { self.kratos_request(&request) });
         }
         if path.starts_with("/bucket/") {
-            return Ok(self.bucket_request(&request));
+            return Ok(if self.is_down(ServerPart::Bucket) { down(503) } else { self.bucket_request(&request) });
         }
         let Some(rest) = path.strip_prefix("/api/") else {
             return Ok(Response { status: 404, headers: Vec::new(), body: Vec::new() });
@@ -743,6 +792,16 @@ impl Transport for ModelServer {
         let Some(user) = user else {
             return Ok(Self::error_response(err(Code::PermissionDenied, "unauthenticated")));
         };
+        let part = match service {
+            "group.v1.GroupService" => Some(ServerPart::Group),
+            "relay.v1.RelayService" => Some(ServerPart::Relay),
+            "device.v1.DeviceService" => Some(ServerPart::Device),
+            "storage.v1.StorageService" => Some(ServerPart::Storage),
+            _ => None,
+        };
+        if part.is_some_and(|p| self.is_down(p)) {
+            return Ok(Self::error_response(err(Code::Unavailable, "the service is down")));
+        }
         let result = match service {
             "group.v1.GroupService" => self.group_call(user, method, &request.body).await,
             "relay.v1.RelayService" => self.relay_call(method, &request.body).await,

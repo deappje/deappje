@@ -1470,7 +1470,9 @@ impl Core {
         Ok(FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec() })
     }
 
-    /// Downloads and decrypts a file of an object.
+    /// Downloads and decrypts a file of an object. `not_found` when the
+    /// bucket does not have the file (it keeps one for 28 days),
+    /// `unavailable` when the bucket or the presign could not be reached.
     pub async fn download_file(&self, group_id: Uuid, object_id: Uuid, file: FileRef) -> Result<Vec<u8>, CoreError> {
         let inner = self.inner.lock().await;
         let key = blob_key(group_id, object_id, &file.slot);
@@ -1481,8 +1483,12 @@ impl Core {
             .send(Request { method: "GET".to_owned(), url: grant.url, headers: Vec::new(), body: Vec::new() })
             .await
             .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
+        // The bucket answers 404 for a file that is not there (never
+        // uploaded, or expired: `02-storage.md`); anything else is the
+        // bucket failing, and says nothing about the file.
         if response.status != 200 {
-            return Err(CoreError::Api { code: "not_found".into(), detail: format!("download: HTTP {}", response.status) });
+            let code = if response.status == 404 { "not_found" } else { "unavailable" };
+            return Err(CoreError::Api { code: code.into(), detail: format!("download: HTTP {}", response.status) });
         }
         if sha256(&response.body).as_slice() != file.sha256.as_slice() {
             return Err(CoreError::Crypto { detail: "the file's bytes are not the ones the object names".into() });

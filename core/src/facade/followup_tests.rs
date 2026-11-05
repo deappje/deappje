@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::derived_tests::{BOB, CARL, Device, NOON, api_code, two_in_a_group};
 use super::*;
-use crate::harness::block_on;
+use crate::harness::{ServerPart, block_on};
 
 fn post(text: &str) -> ObjectBody {
     ObjectBody::Post(Post { text: text.into() })
@@ -14,6 +14,83 @@ fn post(text: &str) -> ObjectBody {
 
 fn pending(device: &Device, g: Uuid) -> Vec<Uuid> {
     block_on(device.core.list_objects(g)).into_iter().filter(|o| o.pending).map(|o| o.id).collect()
+}
+
+// ---- F18: parts of the server down, and no network at all ----
+
+#[test]
+fn f18_each_part_of_the_server_can_be_down_by_itself() {
+    let (server, a, _b, g) = two_in_a_group();
+    let album = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    let photo = a.create(g, Some(album), ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() }));
+    let file = block_on(a.core.upload_file(g, photo, "full".into(), vec![7; 100])).unwrap();
+    a.sync();
+    let other = a.create(g, Some(album), ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() }));
+    let unavailable = |result: Result<(), CoreError>| assert_eq!(api_code(result), "unavailable");
+
+    // Presigning down: no upload, no download; the rest goes on.
+    server.set_outage_of(ServerPart::Storage, true);
+    unavailable(block_on(a.core.upload_file(g, other, "full".into(), vec![1; 10])).map(|_| ()));
+    unavailable(block_on(a.core.download_file(g, photo, file.clone())).map(|_| ()));
+    assert!(!server.bucket_has(&blob_key(g, other, "full")));
+    a.sync();
+    server.set_outage_of(ServerPart::Storage, false);
+
+    // The bucket down: the presign answers, the bytes do not move, and a
+    // file that is there is not told gone.
+    server.set_outage_of(ServerPart::Bucket, true);
+    unavailable(block_on(a.core.upload_file(g, other, "full".into(), vec![1; 10])).map(|_| ()));
+    unavailable(block_on(a.core.download_file(g, photo, file.clone())).map(|_| ()));
+    assert!(!server.bucket_has(&blob_key(g, other, "full")));
+    server.set_outage_of(ServerPart::Bucket, false);
+    assert_eq!(block_on(a.core.download_file(g, photo, file.clone())).unwrap(), vec![7; 100]);
+    assert_eq!(api_code(block_on(a.core.download_file(g, other, FileRef { slot: "full".into(), ..Default::default() }))), "not_found", "a file that was never there");
+
+    // The group service down: the lists fail and so does a sync, which
+    // starts with the groups; what the device holds is still read.
+    server.set_outage_of(ServerPart::Group, true);
+    unavailable(block_on(a.core.list_groups()).map(|_| ()));
+    unavailable(block_on(a.core.list_members(g)).map(|_| ()));
+    unavailable(block_on(a.core.sync()).map(|_| ()));
+    assert!(block_on(a.core.read_object(g, photo)).is_some());
+    server.set_outage_of(ServerPart::Group, false);
+
+    // The device service down stops a sync at the keys; the relay down
+    // fails each group's sync and says so per group.
+    server.set_outage_of(ServerPart::Device, true);
+    unavailable(block_on(a.core.sync()).map(|_| ()));
+    server.set_outage_of(ServerPart::Device, false);
+    server.set_outage_of(ServerPart::Relay, true);
+    let report = block_on(a.core.sync()).unwrap();
+    assert!(report.failed.len() == 1 && report.failed[0].contains("Unavailable"), "{report:?}");
+    server.set_outage_of(ServerPart::Relay, false);
+
+    // Kratos down: the session cannot be asked about; it is not ended.
+    server.set_outage_of(ServerPart::Kratos, true);
+    assert!(matches!(block_on(a.core.restore_session()), Err(CoreError::Login { .. })));
+    server.set_outage_of(ServerPart::Kratos, false);
+    assert!(block_on(a.core.restore_session()).unwrap().is_some());
+
+    // No network at all: nothing answers, and everything is back after.
+    let late = a.create(g, None, post("written in a tunnel"));
+    server.set_offline(true);
+    unavailable(block_on(a.core.sync()).map(|_| ()));
+    unavailable(block_on(a.core.list_groups()).map(|_| ()));
+    unavailable(block_on(a.core.upload_file(g, other, "full".into(), vec![1; 10])).map(|_| ()));
+    unavailable(block_on(a.core.download_file(g, photo, file.clone())).map(|_| ()));
+    assert!(block_on(a.core.restore_session()).is_err());
+    assert_eq!(pending(&a, g), vec![late], "the outbox keeps the write");
+    server.set_offline(false);
+    let report = a.sync();
+    assert!(report.changed.contains(&g) && pending(&a, g).is_empty());
+
+    // `set_outage` means what it did: the relay and the device service.
+    server.set_outage(true);
+    unavailable(block_on(a.core.sync()).map(|_| ()));
+    assert!(block_on(a.core.list_groups()).is_ok() && block_on(a.core.list_members(g)).is_ok());
+    assert_eq!(block_on(a.core.download_file(g, photo, file)).unwrap(), vec![7; 100]);
+    server.set_outage(false);
+    a.sync();
 }
 
 // ---- F36: who may put a file into the bucket ----
