@@ -80,7 +80,9 @@ editing different fields of one object offline both keep their edits; the same f
 later push; a tombstone returned during a retry ends the edit; an invalid rebase result is
 shown, not pushed), notes
 (two devices typing offline produce two `note_update` children that combine to the same text in
-either order), the cascade (deleting a parent batches the children the device holds; a child of
+either order), the derivations (each a pure function with vectors of its own: the timeline's
+folding, the calendar's yearly expansion, shares to the minor unit, settle up, tallies, unread
+markers, the export archive, the pairing code; and F70-F79 below through the whole facade), the cascade (deleting a parent batches the children the device holds; a child of
 a tombstoned parent that arrives later is dead and gets tombstoned), the
 invite tag, and a simulated multi-device sync harness that drives random
 push/pull/ack/offline interleavings, with eviction and a simulated holder serving history,
@@ -264,8 +266,96 @@ grows: a manifest and cells a test makes from a few fixture tiles)
   a calendar seam (a memory calendar in the test) and removes what left it; the browser's
   `.ics` holds the same events.
 
-**Derivations** (the core's, F70-F79: written with the core's work, `07-shells.md`, "Order";
-a shell tests them once it shows them)
+**Derivations** (the core's, F70-F79, `07-shells.md`, "Order": what a screen shows that no
+object holds comes from one call of the core, the same on every device; the core's own suite
+carries each scenario over `ModelServer` in `core/src/facade/derived_tests.rs`, a shell tests
+it once it shows it and asserts what the call answers, never a number of its own)
+- F70 timeline: B puts a photo, a comment and a reaction under A's post and thirteen photos
+  into an album, twelve within the hour and one more than an hour after the first;
+  `timeline(group, kinds, offset, limit)` answers the same entries on A and B, newest first:
+  `photo_added` with `count` 1, `photo_added` with `count` 12 (its `object_ids` newest first,
+  `actor` B, `subject_id` the album, `subject_title` its title), the `post` (its `photo_ids`,
+  `comment_ids` and `reactions`, `mine` only for who reacted) and `album_created`. `kinds`
+  keeps only the kinds named, `offset` and `limit` page. A post in a subgroup shows in the
+  parent's timeline with the subgroup's `group_id` on a device that holds both, not on one
+  that does not, and still does after a restart without the server. A deleted album leaves no
+  entry.
+- F71 calendar: a timed event, an all-day event over four days (an all-day event's `starts`
+  and `ends` are midnight UTC of its first and of its last day, both inclusive), a yearly
+  all-day event from 1950 and two member profiles with birthdays (one with a year, one on 29
+  February without);
+  `calendar(group, firstDay, lastDay, fromMs, toMs)` for November answers the same on A and
+  B, by start: the birthday (`kind` `birthday`, `key` `<profile>@2026`, `years` the age), the
+  event with its instants, the all-day one with `first_day` and `last_day`, the yearly
+  occurrence with `years` 76. The 29 February falls on the 28th in 2027 and on the 29th in
+  2028. A range whose instants run into the next UTC day does not get the all-day event that
+  starts then (a reader west of UTC). A day that is no date, a range that runs backwards and
+  instants that are not the days named are refused with `invalid`. An edit moves the entry on
+  the other device, a delete takes it away.
+- F72 balances: a pool with an `equal` expense of 100.01 for two (`expenseShares` gives the
+  odd cent to the lower user id), a `weights` one 1:2 and an `exact` one; `splitExpense` of a
+  form gives the same shares before anything is written and none for a form without
+  participants. `poolBalances(group)` answers the same on A and B, the general pool first:
+  per currency `total`, each `Balance` (`paid`, `share`, `sent`, `received`, `net`) and
+  `settle_up`; `balances(group, pool)` is one of them. Recording the settlement it names makes
+  the pool `settled` on both and `archivable`; the general pool is never `archivable`; an
+  archived pool sorts last and a new expense in it makes it unsettled again.
+- F73 poll tallies: a `choice` poll (options out of `pos` order in the value) and a `dates`
+  poll; before a vote `pollTally(group, poll)` has no `leading`. After A and B vote, both get
+  the same counts (`yes`, `maybe`, `no` sum to `voters` on every option), `mine` is each
+  one's own answer, a tie names both options in `leading`, the dates poll leads by `yes`
+  then `maybe`. Voting again changes the tally and not `voters`. `closed` follows the
+  device's clock past `closes_at`.
+- F74 unread: after joining, `unread(group)` is zero on both (history is not news). A posts
+  and sends two messages: zero on A before and after its sync, `timeline` 1 and `chat` 2 on
+  B, and `unreadCounts()` lists the group. `markSeen(group, "chat")` clears that section and
+  holds after a restart; `markSeen(group)` clears the group. A comment under the post counts
+  in `timeline`, a reaction does not count. B's todo item ticked by A is unread in `lists` on
+  B and not on A; unticked by B it is unread on A. A's second device starts at zero after its
+  catch-up and counts what comes after, whatever A's first device has seen. Leaving the group
+  forgets the markers.
+- F75 message retention: a message with a photo (its file uploaded), a comment and, seven
+  months on, a reply in its thread; a day short of twelve months after it nothing happens; a
+  day past, the first device to `sync` reports `retention_swept` with the group and 2
+  messages, holds none of the four objects and nothing pending, the file is gone from the
+  bucket, a post and a newer message stay; the other device's sync reports none and holds
+  the same. With `message_retention_months` 0 nothing goes however old; set to 1 the next
+  sync takes what is older. A viewer's sync deletes nothing and leaves nothing pending.
+- F76 export: `exportGroup(group)` with the server unreachable answers `file_name`
+  `deappje-<name>-<date>.zip`, `mime_type` `application/zip` and `bytes` that are a ZIP
+  archive: `README.txt`, `index.html`, `<name>-<id>/index.html` (every section, members'
+  names for ids, what a member wrote escaped, the tally and the balances), `data.json`
+  (`format` `deappje-export`, `version` 1, every object but the invite's secret with its
+  `type`, `parent_id`, `author`, times, `seq` and `fields`; a thumbnail as the path of its
+  file, a file's key in hexadecimal; the note's text under `notes`) and `media/<object>.<ext>`
+  with the bytes of the avatar and the thumbnail. The other device's `data.json` has the same
+  objects. `exportAll()` holds every group the device has a key of, a subgroup named under its
+  parent; a group it holds nothing of is refused with `no_key`.
+- F77 pairing: A2 signs in and registers; `pairingCode()` is `deappje://pair/<device>/<hash>`
+  and the same at every call. Scanned before A2 has synced, `approvePairing(text)` on A fails
+  `no_request`. After A2's sync one scan approves its requests in both of A's groups and
+  answers them (fingerprint as A2 shows it), A2's next sync has `keys_received` for both, a
+  second scan fails `no_request`, and text that is no code fails `not_a_code`. With another
+  public key under a third device's id on the server the scan fails `mismatch` with the
+  fingerprint shown and the one offered, the requests stay pending and the device gets no
+  key. With the server unreachable a good code fails as `api` / `unavailable`.
+- F78 devices: `listDevices(group)` lists every holder with user, platform, fingerprint and
+  `this_device`. Another user's `removeDevice` is refused `permission_denied`. A removes A2
+  and is answered the group to rotate; after `rotateKeys` and a post, B reads it and A2's
+  sync fails. A browser that removes itself answers no groups, holds no row and no key in its
+  storage, is gone from `listDevices`, and after `logout` has no session.
+- F79 deleting: `addMember` on a top-level group and for a user outside the parent fails
+  `failed_precondition`, as `admin` `invalid_argument`, by a non-member `permission_denied`;
+  a member of the parent added to a subgroup syncs, is approved and holds it. `deleteGroup`
+  by a member is refused; by the admin it empties `listGroups`, this device's storage, the
+  server's log and keys of the group and its subgroup, and the bucket. B's next sync reports
+  both in `groups_gone` with `deleted` true, once, and B still holds and can export them (a
+  server's word deletes nothing on a device) until `forgetGroup(group)` empties its storage
+  of them; `forgetGroup` of a group that is still B's is refused `forbidden`. A group B was
+  removed from is reported with `deleted` false. `deleteAccount()` answers a purge id, leaves A signed out with
+  nothing in its storage; on the server the group A was the only admin of has its earliest
+  member as admin, the group A was alone in is gone, A is in no member list and holds no key,
+  and the others, told to rotate, write on.
 
 ## CI gate
 

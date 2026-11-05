@@ -23,7 +23,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::Membership;
-use crate::facade::{Core, CoreError, GroupView, JoinResult, PendingRequestView, SyncReport};
+use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, PendingRequestView, SyncReport};
 use crate::harness::ModelServer;
 use crate::kratos::{Identity, LoginStart};
 use crate::shell::{Clock, DeviceKey, Random, Secrets, SoftwareDeviceKey, Storage};
@@ -134,6 +134,17 @@ export interface Membership {
     joined_at_ms: number;
 }
 
+/** A device that holds a group's keys. */
+export interface DeviceView {
+    device_id: string;
+    user_id: string;
+    platform: string;
+    /** The fingerprint of its public key, what its own screen shows. */
+    fingerprint: string;
+    /** Whether it is the device asking. */
+    this_device: boolean;
+}
+
 /** What joining through a link did: the key request waits for a holder's approval. */
 export interface JoinResult {
     group_id: string;
@@ -186,6 +197,24 @@ export interface SyncReport {
     history_served: number;
     /** Edits dropped because their object was deleted meanwhile. */
     edits_dropped: DroppedEdit[];
+    /** Messages this sync deleted for their age (`message_retention_months`), per group. */
+    retention_swept: RetentionSweep[];
+    /** Groups this device holds that are not the user's any more, told once per run; what it holds of them stays until `forgetGroup`. */
+    groups_gone: GoneGroup[];
+}
+
+/** A group this device holds rows or keys of that is not the user's any more. */
+export interface GoneGroup {
+    group_id: string;
+    /** An admin deleted it; otherwise the user left it elsewhere or was removed. */
+    deleted: boolean;
+}
+
+/** Messages a sync deleted because they outlived the group's retention: this device was the first to notice. */
+export interface RetentionSweep {
+    group_id: string;
+    /** How many messages went, thread replies under them included. */
+    messages: number;
 }
 
 /** A file in the bucket, inside its object's value. Byte fields cross as number arrays. */
@@ -221,6 +250,228 @@ export interface ObjectView {
     /** Whether a write of this device is not yet accepted. */
     pending: boolean;
     body: ObjectBody;
+}
+
+/** What an entry of the timeline is. */
+export type TimelineKind =
+    | "post" | "photo_added" | "album_created" | "commented" | "reacted" | "list_created" | "todo_added" | "todo_ticked"
+    | "note_created" | "note_edited" | "pool_created" | "expense_added" | "settled" | "event_created" | "poll_started"
+    | "voted" | "message_sent" | "thread_reply" | "venue_added";
+
+/** How many reacted with one emoji. */
+export interface ReactionCount {
+    emoji: string;
+    count: number;
+    /** Whether the signed-in user is one of them. */
+    mine: boolean;
+}
+
+/** One entry of the timeline: a post, or activity folded into one line ("Anna added 12 photos to Summer"). */
+export interface TimelineEntry {
+    /** Where it happened: the group asked for, or a subgroup of it. */
+    group_id: string;
+    kind: TimelineKind;
+    /** Who did it; absent where the value cannot say (`todo_ticked`). */
+    actor?: string;
+    /** The newest event folded in: entries sort by it, newest first. */
+    at_ms: number;
+    first_at_ms: number;
+    /** How many events were folded in. */
+    count: number;
+    /** The objects of those events, newest first; a post's own id. */
+    object_ids: string[];
+    /** The parent the events share: the album, the list, the note, the pool, the poll, the thread, what was commented on. */
+    subject_id?: string;
+    /** The subject's type, empty without one or when the device does not hold it. */
+    subject_type: ObjectTypeName | "";
+    /** The subject's title, question or first line. */
+    subject_title: string;
+    /** A post only: edited after it was made. */
+    edited: boolean;
+    /** A post only: its photos, oldest first. */
+    photo_ids: string[];
+    /** A post only: its comments, oldest first. */
+    comment_ids: string[];
+    /** A post only: its reactions per emoji, the most used first. */
+    reactions: ReactionCount[];
+}
+
+/** A position on the map, degrees. */
+export interface Geo {
+    lat: number;
+    lng: number;
+}
+
+/**
+ * One entry of the calendar: an event, one occurrence of a yearly event, or a member's birthday in one year.
+ * An all-day entry is its days (`first_day` to `last_day`, both inclusive, wherever the reader is); a timed
+ * one its instants, and which local day it falls on is the shell's to say.
+ */
+export interface CalendarEntry {
+    /** Names the entry among a group's, the same on every device: the object's id, with `@<year>` for a yearly occurrence. */
+    key: string;
+    kind: "event" | "birthday";
+    /** The event, or the member profile the birthday comes from. */
+    object_id: string;
+    /** A birthday only: whose. */
+    user_id?: string;
+    /** The event's title; a birthday's is the member's display name. */
+    title: string;
+    all_day: boolean;
+    /** The instant, or midnight UTC of `first_day`. */
+    starts_ms: number;
+    /** The instant, or midnight UTC of `last_day`. */
+    ends_ms: number;
+    /** `YYYY-MM-DD`: an all-day entry's own first day; a timed one's UTC date. */
+    first_day: string;
+    /** `YYYY-MM-DD`, inclusive. */
+    last_day: string;
+    location: string;
+    geo?: Geo;
+    /** One occurrence of an entry that recurs every year. */
+    yearly: boolean;
+    /** A yearly entry only: the years since its first; the age a birthday brings, absent without a birth year. */
+    years?: number;
+}
+
+/** What one participant bears of an expense, in minor units. */
+export interface ExpenseShare {
+    user_id: string;
+    amount: number;
+}
+
+/** One person's standing in a pool, in one currency, in minor units. */
+export interface Balance {
+    user_id: string;
+    /** What they paid for expenses. */
+    paid: number;
+    /** What they bear of the expenses. */
+    share: number;
+    /** What they handed others in settlements. */
+    sent: number;
+    /** What others handed them in settlements. */
+    received: number;
+    /** `paid - share + sent - received`: positive is owed, negative owes. */
+    net: number;
+}
+
+/** A payment that would settle part of a pool: `from` pays `to`. */
+export interface Transfer {
+    from: string;
+    to: string;
+    amount: number;
+}
+
+/** A pool's standing in one currency (nothing is converted). */
+export interface CurrencyBalances {
+    currency: string;
+    /** The sum of the pool's expenses in it. */
+    total: number;
+    /** Everyone who paid, shared, sent or received in it, by user id. */
+    balances: Balance[];
+    /** The payments that would bring every balance to zero ("settle up"). */
+    settle_up: Transfer[];
+}
+
+/** An expense pool with its balances. */
+export interface PoolBalances {
+    pool_id: string;
+    title: string;
+    archived: boolean;
+    /** The group's general pool. */
+    general: boolean;
+    expenses: number;
+    settlements: number;
+    /** Every balance in it is zero. */
+    settled: boolean;
+    /** Settled, not empty, not archived yet and not the general pool: the shell may offer to archive it. */
+    archivable: boolean;
+    currencies: CurrencyBalances[];
+    /** Expenses and settlements left out because their value breaks the type's invariants. */
+    skipped: string[];
+}
+
+/** An answer on one option of a poll. */
+export type AnswerKind = "No" | "Yes" | "Maybe";
+
+/** The answers on one option of a poll; `yes + maybe + no` is the number of voters. */
+export interface OptionTally {
+    option_id: string;
+    /** Its text, for a choice. */
+    text: string;
+    /** Its slot, milliseconds since the epoch, for dates. */
+    slot?: number;
+    yes: number;
+    maybe: number;
+    /** Voters who said no or did not answer it. */
+    no: number;
+    yes_voters: string[];
+    maybe_voters: string[];
+    /** The signed-in user's answer on it; absent when they have not voted. */
+    mine?: AnswerKind;
+}
+
+/** A poll's tally, the same for a choice and for dates. */
+export interface PollTally {
+    poll_id: string;
+    kind: "Choice" | "Dates";
+    multi: boolean;
+    /** How many users voted. */
+    voters: number;
+    /** Whether the signed-in user voted. */
+    voted: boolean;
+    /** Whether `closes_at` has passed on this device's clock. */
+    closed: boolean;
+    /** The options in `pos` order. */
+    options: OptionTally[];
+    /** The options with the most yes and, among those, the most maybe; empty while nobody said either. */
+    leading: string[];
+}
+
+/** The sections of a group's screen, in the order the shells show them. */
+export type GroupSection = "timeline" | "chat" | "photos" | "lists" | "notes" | "calendar" | "polls" | "money" | "places";
+
+export interface SectionUnread {
+    section: GroupSection;
+    count: number;
+}
+
+/** A group's unread counts: what others made or changed since this device last looked. */
+export interface GroupUnread {
+    group_id: string;
+    /** The sum over its sections. */
+    total: number;
+    /** Every section in order, zeros included. */
+    sections: SectionUnread[];
+}
+
+/**
+ * An export: a ZIP archive a person reads without the app (`index.html` per group, the objects as `data.json`,
+ * avatars and thumbnails as image files; `README.txt` in it says what is where).
+ */
+export interface ExportBundle {
+    /** `deappje-<group>-<date>.zip`. */
+    file_name: string;
+    /** `application/zip`. */
+    mime_type: string;
+    bytes: Uint8Array;
+    groups: number;
+    objects: number;
+}
+
+/**
+ * How `approvePairing` refuses a scan (its `name` is `PairingError`; a failure to approve a good code is a
+ * `CoreError` like any other).
+ */
+export interface PairingError extends Error {
+    /** The text is no pairing code; the device has no request this one may approve; the server offers another key than the device showed. */
+    kind: "not_a_code" | "no_request" | "mismatch";
+    /** The device scanned, but for `not_a_code`. */
+    device_id?: string;
+    /** `mismatch` only: the fingerprint of the key the QR was made from. */
+    shown?: string;
+    /** `mismatch` only: the fingerprint of the key the request carries. */
+    offered?: string;
 }
 
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
@@ -452,6 +703,10 @@ fn membership_to_js(m: &Membership) -> JsValue {
     Obj::new().id("id", m.id).id("group_id", m.group_id).id("user_id", m.user_id).set("role", m.role.as_str()).ms("joined_at_ms", m.joined_at_ms).done()
 }
 
+fn device_to_js(d: &DeviceView) -> JsValue {
+    Obj::new().id("device_id", d.device_id).id("user_id", d.user_id).set("platform", d.platform.as_str()).set("fingerprint", d.fingerprint.as_str()).set("this_device", d.this_device).done()
+}
+
 fn join_to_js(j: &JoinResult) -> JsValue {
     Obj::new().id("group_id", j.group_id).id("request_id", j.request_id).done()
 }
@@ -473,6 +728,8 @@ fn report_to_js(r: &SyncReport) -> JsValue {
     let invalid: Array = r.invalid.iter().map(|w| Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("reason", w.reason.as_str()).done()).collect();
     let pins: Array = r.pin_alerts.iter().map(|p| Obj::new().id("device_id", p.device_id).set("pinned", p.pinned.as_str()).set("offered", p.offered.as_str()).done()).collect();
     let dropped: Array = r.edits_dropped.iter().map(|d| Obj::new().id("group_id", d.group_id).id("object_id", d.object_id).done()).collect();
+    let gone: Array = r.groups_gone.iter().map(|g| Obj::new().id("group_id", g.group_id).set("deleted", g.deleted).done()).collect();
+    let swept: Array = r.retention_swept.iter().map(|w| Obj::new().id("group_id", w.group_id).set("messages", f64::from(w.messages)).done()).collect();
     Obj::new()
         .ids("changed", &r.changed)
         .ids("keys_received", &r.keys_received)
@@ -482,7 +739,13 @@ fn report_to_js(r: &SyncReport) -> JsValue {
         .strings("failed", &r.failed)
         .set("history_served", f64::from(r.history_served))
         .set("edits_dropped", dropped)
+        .set("retention_swept", swept)
+        .set("groups_gone", gone)
         .done()
+}
+
+fn export_to_js(e: &crate::export::ExportBundle) -> JsValue {
+    Obj::new().set("file_name", e.file_name.as_str()).set("mime_type", e.mime_type.as_str()).set("bytes", Uint8Array::from(e.bytes.as_slice())).set("groups", f64::from(e.groups)).set("objects", f64::from(e.objects)).done()
 }
 
 fn list<T>(items: &[T], one: impl Fn(&T) -> JsValue) -> JsValue {
@@ -494,23 +757,44 @@ fn list<T>(items: &[T], one: impl Fn(&T) -> JsValue) -> JsValue {
 /// A failure as the shell catches it: an `Error` with the message, a
 /// `kind` naming the variant and, for the server's refusals, its `code`.
 fn js_error(e: CoreError) -> JsValue {
-    let (kind, code) = match &e {
-        CoreError::Api { code, .. } => ("api", Some(code.clone())),
-        CoreError::NotSignedIn => ("not_signed_in", None),
-        CoreError::NoKey { .. } => ("no_key", None),
-        CoreError::Invalid { .. } => ("invalid", None),
-        CoreError::Forbidden { .. } => ("forbidden", None),
-        CoreError::Unknown { .. } => ("unknown", None),
-        CoreError::Login { .. } => ("login", None),
-        CoreError::Link => ("link", None),
-        CoreError::Crypto { .. } => ("crypto", None),
-        CoreError::Pin { .. } => ("pin", None),
+    let code = match &e {
+        CoreError::Api { code, .. } => Some(code.clone()),
+        _ => None,
     };
-    let error = js_sys::Error::new(&e.to_string());
+    core_error(e.kind(), code, &e.to_string())
+}
+
+fn core_error(kind: &str, code: Option<String>, message: &str) -> JsValue {
+    let error = js_sys::Error::new(message);
     error.set_name("CoreError");
     Reflect::set(&error, &JsValue::from_str("kind"), &JsValue::from_str(kind)).expect("an Error takes a property");
     if let Some(code) = code {
         Reflect::set(&error, &JsValue::from_str("code"), &JsValue::from_str(&code)).expect("an Error takes a property");
+    }
+    error.into()
+}
+
+/// A refused scan as the shell catches it: an `Error` named
+/// `PairingError` with its `kind`; a failed approval is a `CoreError`.
+fn pairing_error(e: crate::pairing::PairingError) -> JsValue {
+    use crate::pairing::PairingError;
+    let message = e.to_string();
+    let (kind, device_id, fingerprints) = match e {
+        PairingError::NotACode => ("not_a_code", None, None),
+        PairingError::NoRequest { device_id } => ("no_request", Some(device_id), None),
+        PairingError::Mismatch { device_id, shown, offered } => ("mismatch", Some(device_id), Some((shown, offered))),
+        PairingError::Failed { kind, code, detail } => return core_error(&kind, code, &detail),
+    };
+    let error = js_sys::Error::new(&message);
+    error.set_name("PairingError");
+    let set = |name: &str, value: &str| Reflect::set(&error, &JsValue::from_str(name), &JsValue::from_str(value)).expect("an Error takes a property");
+    set("kind", kind);
+    if let Some(device_id) = device_id {
+        set("device_id", &device_id.to_string());
+    }
+    if let Some((shown, offered)) = fingerprints {
+        set("shown", &shown);
+        set("offered", &offered);
     }
     error.into()
 }
@@ -681,6 +965,56 @@ impl WasmCore {
         Ok(done())
     }
 
+    /// Drops what this device holds of a group that is not the user's any
+    /// more (`SyncReport.groups_gone`). Only this device; `forbidden` for a
+    /// group the last sync did not find gone.
+    #[wasm_bindgen(js_name = forgetGroup, unchecked_return_type = "undefined")]
+    pub async fn forget_group(&self, group_id: String) -> Result<JsValue, JsValue> {
+        self.inner.forget_group(id(&group_id, "groupId")?).await.map_err(js_error)?;
+        Ok(done())
+    }
+
+    /// Adds a member of the parent group to a subgroup, as `member` or
+    /// `viewer`, without an invite. Their devices ask for its keys at their
+    /// next sync.
+    #[wasm_bindgen(js_name = addMember, unchecked_return_type = "Membership")]
+    pub async fn add_member(&self, group_id: String, user_id: String, role: String) -> Result<JsValue, JsValue> {
+        Ok(membership_to_js(&self.inner.add_member(id(&group_id, "groupId")?, id(&user_id, "userId")?, role).await.map_err(js_error)?))
+    }
+
+    /// Deletes a group and its subgroups for everyone, an admin's call;
+    /// this device forgets them at once.
+    #[wasm_bindgen(js_name = deleteGroup, unchecked_return_type = "undefined")]
+    pub async fn delete_group(&self, group_id: String) -> Result<JsValue, JsValue> {
+        self.inner.delete_group(id(&group_id, "groupId")?).await.map_err(js_error)?;
+        Ok(done())
+    }
+
+    /// The devices that hold a key of the group, with their fingerprints.
+    #[wasm_bindgen(js_name = listDevices, unchecked_return_type = "DeviceView[]")]
+    pub async fn list_devices(&self, group_id: String) -> Result<JsValue, JsValue> {
+        Ok(list(&self.inner.list_devices(id(&group_id, "groupId")?).await.map_err(js_error)?, device_to_js))
+    }
+
+    /// Removes one of the signed-in user's devices from the server.
+    /// Answers the groups whose keys it held and this device can rotate
+    /// (`rotateKeys`). Removing this very device (a browser that is not
+    /// remembered, before it signs out) makes it forget every group and
+    /// key; the answer is empty then.
+    #[wasm_bindgen(js_name = removeDevice, unchecked_return_type = "string[]")]
+    pub async fn remove_device(&self, device_id: String) -> Result<JsValue, JsValue> {
+        let groups = self.inner.remove_device(id(&device_id, "deviceId")?).await.map_err(js_error)?;
+        Ok(groups.iter().map(|g| JsValue::from_str(&g.to_string())).collect::<Array>().into())
+    }
+
+    /// Deletes the signed-in user's account for good; answers the id of
+    /// the purge that does it. This device forgets every group and key and
+    /// is signed out.
+    #[wasm_bindgen(js_name = deleteAccount, unchecked_return_type = "string")]
+    pub async fn delete_account(&self) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_str(&self.inner.delete_account().await.map_err(js_error)?))
+    }
+
     /// An invite link (`/join/<code>#<secret>`, to be prefixed with the
     /// origin). `expiresAtMs` 0 never expires, `maxUses` 0 is unbounded.
     #[wasm_bindgen(js_name = createInvite, unchecked_return_type = "string")]
@@ -802,6 +1136,121 @@ impl WasmCore {
         Ok(self.inner.general_pool_id(id(&group_id, "groupId")?).to_string())
     }
 
+    // ---- The derivations ----
+
+    /// A group's timeline, newest first: posts with their photos, comments
+    /// and reactions, interleaved with everything else folded per author,
+    /// kind and parent within an hour; a subgroup's entries come with its
+    /// parent's. `kinds` keeps only those kinds (none is every kind);
+    /// `offset` and `limit` page (a `limit` of 0 or none is all).
+    #[wasm_bindgen(unchecked_return_type = "TimelineEntry[]")]
+    pub async fn timeline(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "TimelineKind[] | undefined")] kinds: JsValue, offset: Option<u32>, limit: Option<u32>) -> Result<JsValue, JsValue> {
+        let kinds = if kinds.is_undefined() || kinds.is_null() { Vec::new() } else { deserialize(kinds, "kinds")? };
+        serialize(&self.inner.timeline(id(&group_id, "groupId")?, kinds, offset.unwrap_or(0), limit.unwrap_or(0)).await)
+    }
+
+    /// A group's calendar over a range: events and member birthdays,
+    /// `yearly` expanded, by start. `firstDay` and `lastDay` are the local
+    /// days shown (`YYYY-MM-DD`, inclusive: all-day entries are matched
+    /// against them); `fromMs` and `toMs` the instants those days begin
+    /// and end at here (`toMs` exclusive: timed entries are matched
+    /// against them).
+    #[wasm_bindgen(unchecked_return_type = "CalendarEntry[]")]
+    pub async fn calendar(&self, group_id: String, first_day: String, last_day: String, from_ms: f64, to_ms: f64) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.calendar(id(&group_id, "groupId")?, first_day, last_day, from_ms as i64, to_ms as i64).await.map_err(js_error)?)
+    }
+
+    /// Every expense pool of a group with its balances per currency, the
+    /// payments that would settle it and whether it may be archived: the
+    /// general pool first, then the open pools, then the archived ones.
+    #[wasm_bindgen(js_name = poolBalances, unchecked_return_type = "PoolBalances[]")]
+    pub async fn pool_balances(&self, group_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.pool_balances(id(&group_id, "groupId")?).await)
+    }
+
+    /// One pool's balances; undefined when the device holds no such pool.
+    #[wasm_bindgen(unchecked_return_type = "PoolBalances | undefined")]
+    pub async fn balances(&self, group_id: String, pool_id: String) -> Result<JsValue, JsValue> {
+        match self.inner.balances(id(&group_id, "groupId")?, id(&pool_id, "poolId")?).await {
+            Some(found) => serialize(&found),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// What each participant bears of an expense the device holds, in the
+    /// order of its participants; `splitExpense` answers the same for an
+    /// expense that is still a form.
+    #[wasm_bindgen(js_name = expenseShares, unchecked_return_type = "ExpenseShare[]")]
+    pub async fn expense_shares(&self, group_id: String, expense_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.expense_shares(id(&group_id, "groupId")?, id(&expense_id, "expenseId")?).await)
+    }
+
+    /// A poll's tally: its options in order with who said yes and maybe
+    /// and one's own answer, the options in the lead, whether it has
+    /// closed; undefined when the device holds no such poll.
+    #[wasm_bindgen(js_name = pollTally, unchecked_return_type = "PollTally | undefined")]
+    pub async fn poll_tally(&self, group_id: String, poll_id: String) -> Result<JsValue, JsValue> {
+        match self.inner.poll_tally(id(&group_id, "groupId")?, id(&poll_id, "pollId")?).await {
+            Some(found) => serialize(&found),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    }
+
+    /// What changed in a group since this device last looked, per section
+    /// of the group's screen. The markers are this device's own.
+    #[wasm_bindgen(unchecked_return_type = "GroupUnread")]
+    pub async fn unread(&self, group_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.unread(id(&group_id, "groupId")?).await)
+    }
+
+    /// The unread counts of every group this device holds rows of: what
+    /// the groups list shows beside each.
+    #[wasm_bindgen(js_name = unreadCounts, unchecked_return_type = "GroupUnread[]")]
+    pub async fn unread_counts(&self) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.unread_counts().await)
+    }
+
+    /// Marks a section of a group seen, or with no section the whole group.
+    #[wasm_bindgen(js_name = markSeen, unchecked_return_type = "undefined")]
+    pub async fn mark_seen(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "GroupSection | undefined")] section: JsValue) -> Result<JsValue, JsValue> {
+        let section = if section.is_undefined() || section.is_null() { None } else { Some(deserialize(section, "section")?) };
+        self.inner.mark_seen(id(&group_id, "groupId")?, section).await;
+        Ok(done())
+    }
+
+    /// Everything this device holds of one group, as a ZIP archive a
+    /// person can read without the app. Asks the server nothing.
+    #[wasm_bindgen(js_name = exportGroup, unchecked_return_type = "ExportBundle")]
+    pub async fn export_group(&self, group_id: String) -> Result<JsValue, JsValue> {
+        Ok(export_to_js(&self.inner.export_group(id(&group_id, "groupId")?).await.map_err(js_error)?))
+    }
+
+    /// Everything this device holds, every group in one archive.
+    #[wasm_bindgen(js_name = exportAll, unchecked_return_type = "ExportBundle")]
+    pub async fn export_all(&self) -> Result<JsValue, JsValue> {
+        Ok(export_to_js(&self.inner.export_all().await))
+    }
+
+    // ---- Pairing ----
+
+    /// What this device's pairing QR says: `deappje://pair/<device
+    /// id>/<hash of its public key>`, for the shell to draw.
+    #[wasm_bindgen(js_name = pairingCode, unchecked_return_type = "string")]
+    pub async fn pairing_code(&self) -> JsValue {
+        JsValue::from_str(&self.inner.pairing_code().await)
+    }
+
+    /// The holder's side of a scan: approves the open key requests of the
+    /// device the scanned text names, when the key each carries hashes to
+    /// what the text says. Rejects with a `PairingError` when the text is
+    /// no code, the device has no request, or the server offers another
+    /// key (nothing is approved then); with a `CoreError` when approving
+    /// itself failed.
+    #[wasm_bindgen(js_name = approvePairing, unchecked_return_type = "PendingRequestView[]")]
+    pub async fn approve_pairing(&self, scanned: String) -> Result<JsValue, JsValue> {
+        Ok(list(&self.inner.approve_pairing(scanned).await.map_err(pairing_error)?, pending_to_js))
+    }
+
     // ---- Notes ----
 
     /// A note's body: its `note_update` children combined.
@@ -833,6 +1282,16 @@ impl WasmCore {
         let bytes = self.inner.download_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, file).await.map_err(js_error)?;
         Ok(Uint8Array::from(bytes.as_slice()).into())
     }
+}
+
+// ---- Derivations that need no device ----
+
+/// The shares of an expense as a form shows them before it is saved (the
+/// `fields` of an `Expense` body): in the order of its participants, empty
+/// while the expense breaks its invariants.
+#[wasm_bindgen(js_name = splitExpense, unchecked_return_type = "ExpenseShare[]")]
+pub fn split_expense(#[wasm_bindgen(unchecked_param_type = "Record<string, unknown>")] expense: JsValue) -> Result<JsValue, JsValue> {
+    serialize(&crate::money::split_expense(deserialize(expense, "expense")?))
 }
 
 // ---- A device key in software ----

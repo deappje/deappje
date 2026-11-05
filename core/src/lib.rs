@@ -19,15 +19,23 @@
 //! [`notes`] (the note CRDT), [`proto`] (the API's messages), [`transport`]
 //! (HTTP as the shell does it), [`connect`] (the server over Connect),
 //! [`kratos`] (signing in), [`harness`] (the in-memory models the tests
-//! drive).
+//! drive). Beside them the derivations, pure functions over what the
+//! device holds that every shell shows and none computes: [`civil`]
+//! (dates), [`timeline`], [`calendar`], [`money`] (shares, balances,
+//! settle up), [`polls`] (tallies), [`unread`] (counts against this
+//! device's markers), [`export`] (the bundle a person reads without the
+//! app, a [`zip`] written by hand), [`pairing`] (what a device's QR says).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod api;
+pub mod calendar;
+pub mod civil;
 pub mod connect;
 pub mod crypto;
 pub mod envelope;
+pub mod export;
 pub mod facade;
 pub mod harness;
 pub mod ids;
@@ -35,7 +43,10 @@ pub mod invite;
 pub mod keyring;
 pub mod keys;
 pub mod kratos;
+pub mod money;
 pub mod notes;
+pub mod pairing;
+pub mod polls;
 pub mod proto;
 pub mod rebase;
 pub mod relay;
@@ -44,11 +55,14 @@ pub mod schema;
 pub mod shell;
 pub mod store;
 pub mod sync;
+pub mod timeline;
 pub mod transport;
 pub mod trust;
 pub mod types;
+pub mod unread;
 pub mod wasm;
 pub mod wire;
+pub mod zip;
 
 #[cfg(not(target_arch = "wasm32"))]
 uniffi::setup_scaffolding!();

@@ -114,6 +114,24 @@ impl fmt::Display for CoreError {
 
 impl std::error::Error for CoreError {}
 
+impl CoreError {
+    /// The variant's name as the browser's bindings carry it (`kind`).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            CoreError::Api { .. } => "api",
+            CoreError::NotSignedIn => "not_signed_in",
+            CoreError::NoKey { .. } => "no_key",
+            CoreError::Invalid { .. } => "invalid",
+            CoreError::Forbidden { .. } => "forbidden",
+            CoreError::Unknown { .. } => "unknown",
+            CoreError::Login { .. } => "login",
+            CoreError::Link => "link",
+            CoreError::Crypto { .. } => "crypto",
+            CoreError::Pin { .. } => "pin",
+        }
+    }
+}
+
 fn code_name(code: Code) -> &'static str {
     match code {
         Code::InvalidArgument => "invalid_argument",
@@ -297,6 +315,22 @@ pub struct PendingRequestView {
     pub created_at_ms: i64,
 }
 
+/// A device that holds a group's keys, as the members' screen lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct DeviceView {
+    /// The device.
+    pub device_id: Uuid,
+    /// Its user.
+    pub user_id: Uuid,
+    /// `ios`, `android` or `web`.
+    pub platform: String,
+    /// The fingerprint of its public key, what its own screen shows.
+    pub fingerprint: String,
+    /// Whether it is the device asking.
+    pub this_device: bool,
+}
+
 /// A write parked because its rebase broke the type's invariants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -331,6 +365,30 @@ pub struct PinAlert {
     pub offered: String,
 }
 
+/// Messages a sync deleted because they outlived the group's
+/// `message_retention_months`: this device was the first to notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct RetentionSweep {
+    /// The group.
+    pub group_id: Uuid,
+    /// How many messages went, thread replies under them included; their
+    /// photos, comments and reactions went with them.
+    pub messages: u32,
+}
+
+/// A group this device holds rows or keys of that is not the user's any
+/// more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct GoneGroup {
+    /// The group.
+    pub group_id: Uuid,
+    /// Whether an admin deleted it; otherwise the user left it on another
+    /// device or was removed from it.
+    pub deleted: bool,
+}
+
 /// What a sync did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -351,6 +409,15 @@ pub struct SyncReport {
     pub history_served: u32,
     /// Edits dropped because their object was deleted meanwhile.
     pub edits_dropped: Vec<DroppedEdit>,
+    /// Messages this sync deleted for their age, per group
+    /// (`group_profile.message_retention_months`); empty when another
+    /// device got there first or nothing was due.
+    pub retention_swept: Vec<RetentionSweep>,
+    /// Groups this device holds that are not the user's any more, told
+    /// once per run of the app: deleted by an admin, or left or removed
+    /// from elsewhere. What the device holds of them stays (member devices
+    /// are the store; it can still be exported) until `forget_group`.
+    pub groups_gone: Vec<GoneGroup>,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -381,6 +448,16 @@ struct Inner {
     /// The caller's role per group, as the server last said (`list_groups`,
     /// `create_group`, `join`): what refuses a viewer's write locally.
     roles: std::collections::BTreeMap<Uuid, String>,
+    /// A subgroup's parent, as the server last said, kept in the storage:
+    /// what puts a subgroup's activity in its parent's timeline offline.
+    parents: std::collections::BTreeMap<Uuid, Uuid>,
+    /// What this device has seen of each group it holds, kept in the
+    /// storage and never synced: the unread counts' memory.
+    seen: std::collections::BTreeMap<Uuid, crate::unread::Seen>,
+    /// Groups the device holds that are not the user's any more, and
+    /// whether they were deleted: asked about once, not at every sync, and
+    /// what `forget_group` may drop.
+    gone: std::collections::BTreeMap<Uuid, bool>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -389,6 +466,10 @@ fn key_path(group_id: Uuid, key_id: u32) -> String {
 
 fn pin_path(device_id: Uuid) -> String {
     format!("p/{device_id}")
+}
+
+fn parent_path(group_id: Uuid) -> String {
+    format!("t/{group_id}")
 }
 
 impl Inner {
@@ -456,13 +537,137 @@ impl Inner {
         out
     }
 
-    /// Keeps what the server said about the caller's role in each group.
+    /// Keeps what the server said about the caller's role in each group,
+    /// and which group is whose subgroup.
     fn remember_roles(&mut self, groups: &[crate::connect::Group]) {
         for g in groups {
             if !g.role.is_empty() {
                 self.roles.insert(g.id, g.role.clone());
             }
+            if let Some(parent) = g.parent_group_id {
+                self.remember_parent(g.id, parent);
+            }
         }
+    }
+
+    fn remember_parent(&mut self, group_id: Uuid, parent: Uuid) {
+        if self.parents.insert(group_id, parent) != Some(parent) {
+            self.storage.put(parent_path(group_id), parent.as_bytes().to_vec());
+        }
+    }
+
+    fn load_parents(storage: &dyn Storage) -> std::collections::BTreeMap<Uuid, Uuid> {
+        let mut parents = std::collections::BTreeMap::new();
+        for key in storage.keys("t/".to_owned()) {
+            let Some(group_id) = key.strip_prefix("t/").and_then(|s| s.parse::<Uuid>().ok()) else { continue };
+            if let Some(parent) = storage.get(key.clone()).and_then(|b| Uuid::from_slice(&b).ok()) {
+                parents.insert(group_id, parent);
+            }
+        }
+        parents
+    }
+
+    /// Forgets a group entirely: its rows and outbox, its keys, and what
+    /// the device kept beside them. What leaving it, its deletion and the
+    /// removal of this device all end in.
+    fn forget_group(&mut self, group_id: Uuid) {
+        self.store.forget_group(group_id);
+        self.keyring.forget_group(group_id);
+        for key in self.storage.keys(format!("k/{group_id}/")) {
+            self.storage.delete(key);
+        }
+        self.forget_local(group_id);
+    }
+
+    /// Forgets every group the device holds rows or keys of.
+    fn forget_every_group(&mut self) {
+        let mut groups = self.store.groups();
+        groups.extend(self.keyring.groups());
+        groups.extend(self.parents.keys().copied());
+        groups.sort();
+        groups.dedup();
+        for group_id in groups {
+            self.forget_group(group_id);
+        }
+    }
+
+    /// The group and every subgroup under it that the device knows of.
+    fn subtree(&self, group_id: Uuid) -> Vec<Uuid> {
+        let mut out = vec![group_id];
+        let mut at = 0;
+        while at < out.len() {
+            let parent = out[at];
+            let children: Vec<Uuid> = self.parents.iter().filter(|(child, p)| **p == parent && !out.contains(child)).map(|(child, _)| *child).collect();
+            out.extend(children);
+            at += 1;
+        }
+        out
+    }
+
+    /// Everything the device keeps of a group beside its rows and keys.
+    fn forget_local(&mut self, group_id: Uuid) {
+        self.roles.remove(&group_id);
+        if self.parents.remove(&group_id).is_some() {
+            self.storage.delete(parent_path(group_id));
+        }
+        self.forget_seen(group_id);
+    }
+
+    /// The group and the subgroups under it that the device holds, the
+    /// group first.
+    fn with_subgroups(&self, group_id: Uuid) -> Vec<Uuid> {
+        self.subtree(group_id).into_iter().filter(|g| *g == group_id || self.store.group(*g).is_some()).collect()
+    }
+
+    /// Every live object of a group this device can read.
+    fn views(&self, group_id: Uuid) -> Vec<ObjectView> {
+        let Some(group) = self.store.group(group_id) else { return Vec::new() };
+        group.rows.keys().filter_map(|id| self.view(group_id, *id)).collect()
+    }
+
+    /// Folds what a group's sync did into the report; whether the group's
+    /// rows changed.
+    fn fold_events(&mut self, group_id: Uuid, events: Vec<SyncEvent>, report: &mut SyncReport) -> bool {
+        let mut changed = false;
+        for e in events {
+            match e {
+                SyncEvent::Applied { .. } | SyncEvent::BecameHolder => changed = true,
+                SyncEvent::Accepted { id, seq } => {
+                    self.own_write(group_id, id, seq);
+                    changed = true;
+                }
+                SyncEvent::EditDropped { id } => {
+                    report.edits_dropped.push(DroppedEdit { group_id, object_id: id });
+                    changed = true;
+                }
+                SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id, object_id: id, reason }),
+                SyncEvent::StartedOver => {
+                    report.started_over.push(group_id);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    /// The retention sweep of one group (the scope ledger's "Auto-delete
+    /// of old messages"): a holder that may write deletes every message
+    /// older than the group profile's `message_retention_months` (12 when
+    /// the profile does not say, 0 for never), with the children it holds.
+    /// Nothing without a profile the device can read: it cannot know the
+    /// setting. Answers how many messages went into the outbox.
+    fn sweep_retention(&mut self, group_id: Uuid) -> Result<u32, CoreError> {
+        if self.store.group(group_id).is_none_or(|g| g.phase != Phase::Holder) || self.may_write(group_id).is_err() {
+            return Ok(0);
+        }
+        let Some(ObjectBody::GroupProfile(profile)) = self.view(group_id, ids::group_profile(group_id)).map(|v| v.body) else { return Ok(0) };
+        let months = profile.retention_months();
+        if months == 0 {
+            return Ok(0);
+        }
+        let cutoff = crate::civil::months_before(self.now(), months);
+        Ok(self.syncer().sweep_messages(group_id, cutoff)?)
     }
 
     /// A viewer reads only: its write is refused here, before the outbox,
@@ -530,7 +735,15 @@ impl Core {
         let mut keyring = Keyring::new();
         let mut pins = crate::trust::Pins::new();
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
-        Arc::new(Core { inner: Mutex::new(Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new() }) })
+        let parents = Inner::load_parents(&*storage);
+        let seen = Inner::load_seen(&*storage);
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen, gone: std::collections::BTreeMap::new() };
+        // A group held before this device kept markers starts with all of
+        // it seen.
+        for group_id in inner.store.groups() {
+            inner.settle_seen(group_id);
+        }
+        Arc::new(Core { inner: Mutex::new(inner) })
     }
 
     /// This device's id.
@@ -664,6 +877,9 @@ impl Core {
         inner.persist_trust(Some(group.id));
         inner.store.ensure(group.id);
         inner.roles.insert(group.id, "admin".to_owned());
+        if let Some(parent) = group.parent_group_id {
+            inner.remember_parent(group.id, parent);
+        }
         Ok(group.id)
     }
 
@@ -688,12 +904,112 @@ impl Core {
     pub async fn leave_group(&self, group_id: Uuid) -> Result<(), CoreError> {
         let mut inner = self.inner.lock().await;
         inner.connect.leave_group(group_id).await?;
-        inner.store.forget_group(group_id);
-        inner.keyring.forget_group(group_id);
-        for key in inner.storage.keys(format!("k/{group_id}/")) {
-            inner.storage.delete(key);
+        inner.forget_group(group_id);
+        Ok(())
+    }
+
+    /// Drops what this device holds of a group that is not the user's any
+    /// more (`SyncReport.groups_gone`): its rows, its outbox, its keys.
+    /// Only this device: nothing is asked of the server. `Forbidden` for a
+    /// group the last sync did not find gone; a group one is in is left
+    /// with `leave_group`.
+    pub async fn forget_group(&self, group_id: Uuid) -> Result<(), CoreError> {
+        let mut inner = self.inner.lock().await;
+        if inner.gone.remove(&group_id).is_none() {
+            return Err(CoreError::Forbidden { reason: "the group is still the user's: leave it instead".into() });
+        }
+        inner.forget_group(group_id);
+        Ok(())
+    }
+
+    /// Adds a member of the parent group to a subgroup, as `member` or
+    /// `viewer`, without an invite (`02-group.md`): the caller is an admin
+    /// or member of the subgroup. The new member's devices ask for the
+    /// subgroup's keys at their next sync, and a holder approves them like
+    /// any other request.
+    pub async fn add_member(&self, group_id: Uuid, user_id: Uuid, role: String) -> Result<Membership, CoreError> {
+        Ok(self.inner.lock().await.connect.add_member(group_id, user_id, &role).await?)
+    }
+
+    /// Deletes a group and its subgroups for everyone, an admin's call:
+    /// the server stops answering any membership of them and purges their
+    /// rows, files and keys. This device forgets them at once; another is
+    /// told at its next sync (`SyncReport.groups_gone`) and keeps what it
+    /// holds until its user drops it (`forget_group`).
+    pub async fn delete_group(&self, group_id: Uuid) -> Result<(), CoreError> {
+        let mut inner = self.inner.lock().await;
+        // The subgroups as the server has them now, so each is forgotten.
+        let groups = inner.connect.list_groups().await?;
+        inner.remember_roles(&groups);
+        inner.connect.delete_group(group_id).await?;
+        for group_id in inner.subtree(group_id) {
+            inner.forget_group(group_id);
         }
         Ok(())
+    }
+
+    /// The devices that hold a key of the group, with their fingerprints:
+    /// the caller's own and the other members'. The calling device must
+    /// hold one itself.
+    pub async fn list_devices(&self, group_id: Uuid) -> Result<Vec<DeviceView>, CoreError> {
+        let inner = self.inner.lock().await;
+        let devices = crate::keys::Devices::list_devices(&inner.connect, inner.device_id, group_id).await?;
+        Ok(devices
+            .into_iter()
+            .map(|d| DeviceView {
+                device_id: d.id,
+                user_id: d.user_id,
+                platform: d.platform,
+                fingerprint: <[u8; 32]>::try_from(d.public_key.as_slice()).map(|pk| fingerprint(&pk)).unwrap_or_default(),
+                this_device: d.id == inner.device_id,
+            })
+            .collect())
+    }
+
+    /// Removes one of the signed-in user's devices from the server: its
+    /// wrapped keys and key requests go with it. Answers the groups this
+    /// device holds in which the removed one held a key: rotate their keys
+    /// (`rotate_keys`) to keep a lost device out of what is written next.
+    /// Removing this very device (what a browser that is not remembered
+    /// does before it signs out) makes it forget every group and key it
+    /// held, so it starts as a new device if it registers again; the
+    /// answer is empty then.
+    pub async fn remove_device(&self, device_id: Uuid) -> Result<Vec<Uuid>, CoreError> {
+        let mut inner = self.inner.lock().await;
+        let myself = device_id == inner.device_id;
+        let mut held = Vec::new();
+        if !myself {
+            for group_id in inner.keyring.groups() {
+                // A group this device cannot list (it left, it was removed)
+                // is not one it could rotate either.
+                if let Ok(devices) = crate::keys::Devices::list_devices(&inner.connect, inner.device_id, group_id).await
+                    && devices.iter().any(|d| d.id == device_id)
+                {
+                    held.push(group_id);
+                }
+            }
+        }
+        inner.connect.remove_device(device_id).await?;
+        if myself {
+            inner.forget_every_group();
+        }
+        Ok(held)
+    }
+
+    /// Deletes the signed-in user's account, for good: the server takes
+    /// them out of every group (a group they were alone in is deleted, one
+    /// they were the only admin of gets another), removes their devices
+    /// and deletes the identity. Answers the id of the purge that does it.
+    /// This device forgets every group and key at once and is signed out;
+    /// export first what should be kept.
+    pub async fn delete_account(&self) -> Result<String, CoreError> {
+        let mut inner = self.inner.lock().await;
+        let purge_id = inner.connect.delete_account().await?;
+        inner.forget_every_group();
+        inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
+        inner.connect.set_session_token(None);
+        inner.user_id = None;
+        Ok(purge_id)
     }
 
     /// An invite link (`/join/<code>#<secret>`, to be prefixed with the
@@ -801,6 +1117,7 @@ impl Core {
             }
         }
         inner.persist_trust(None);
+        let listed: Vec<Uuid> = groups.iter().map(|g| g.id).collect();
         for g in groups {
             if !inner.keyring.holds(g.id) {
                 let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
@@ -810,36 +1127,67 @@ impl Core {
                 continue;
             }
             inner.store.ensure(g.id);
-            let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
-            match syncer.sync_group(&inner.connect, g.id).await {
-                Ok(events) => {
-                    let mut changed = false;
-                    for e in events {
-                        match e {
-                            SyncEvent::Applied { .. } | SyncEvent::Accepted { .. } | SyncEvent::BecameHolder => changed = true,
-                            SyncEvent::EditDropped { id } => {
-                                report.edits_dropped.push(DroppedEdit { group_id: g.id, object_id: id });
-                                changed = true;
-                            }
-                            SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id: g.id, object_id: id, reason }),
-                            SyncEvent::StartedOver => {
-                                report.started_over.push(g.id);
-                                changed = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                    if changed {
-                        report.changed.push(g.id);
+            // The group's sync, and once more when the retention sweep that
+            // follows it found messages to delete, so they go in this sync.
+            let mut changed = false;
+            for pass in 0..2 {
+                let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
+                match syncer.sync_group(&inner.connect, g.id).await {
+                    Ok(events) => changed |= inner.fold_events(g.id, events, &mut report),
+                    Err(e) => {
+                        report.failed.push(format!("{}: {e}", g.id));
+                        break;
                     }
                 }
-                Err(e) => report.failed.push(format!("{}: {e}", g.id)),
+                if pass > 0 {
+                    break;
+                }
+                match inner.sweep_retention(g.id) {
+                    Ok(0) => break,
+                    Ok(messages) => {
+                        report.retention_swept.push(RetentionSweep { group_id: g.id, messages });
+                        changed = true;
+                    }
+                    Err(e) => {
+                        report.failed.push(format!("{}: retention: {e}", g.id));
+                        break;
+                    }
+                }
+            }
+            inner.settle_seen(g.id);
+            if changed {
+                report.changed.push(g.id);
             }
             let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
             match syncer.serve_history(&inner.connect, g.id).await {
                 Ok(events) => report.history_served += events.iter().filter(|e| matches!(e, SyncEvent::HistoryServed { .. })).count() as u32,
                 Err(e) => report.failed.push(format!("{}: history: {e}", g.id)),
             }
+        }
+        // What the device holds of a group that is not the user's any more
+        // is told, never dropped on the server's word: the server says
+        // `not_found` for a group an admin deleted (`02-group.md`,
+        // `group_purge`) and `permission_denied` for one the user left or
+        // was removed from.
+        let mut held = inner.store.groups();
+        held.extend(inner.keyring.groups());
+        held.sort();
+        held.dedup();
+        for group_id in held {
+            if listed.contains(&group_id) {
+                inner.gone.remove(&group_id);
+                continue;
+            }
+            if inner.gone.contains_key(&group_id) {
+                continue;
+            }
+            let deleted = match inner.connect.get_group(group_id).await {
+                Err(e) if e.code == Code::NotFound => true,
+                Err(e) if e.code == Code::PermissionDenied => false,
+                _ => continue,
+            };
+            inner.gone.insert(group_id, deleted);
+            report.groups_gone.push(GoneGroup { group_id, deleted });
         }
         Ok(report)
     }
@@ -848,9 +1196,7 @@ impl Core {
 
     /// Every live object of a group this device can read.
     pub async fn list_objects(&self, group_id: Uuid) -> Vec<ObjectView> {
-        let inner = self.inner.lock().await;
-        let Some(group) = inner.store.group(group_id) else { return Vec::new() };
-        group.rows.keys().filter_map(|id| inner.view(group_id, *id)).collect()
+        self.inner.lock().await.views(group_id)
     }
 
     /// One object, if held and readable.
@@ -1042,10 +1388,13 @@ impl Core {
 /// Types only their author edits: posts, comments and messages (other
 /// members add children), a member's own profile, and every per-user
 /// singleton (`06-object-types.md`, "Merge strategy per type").
-fn author_owned(object_type: ObjectType) -> bool {
+pub(crate) fn author_owned(object_type: ObjectType) -> bool {
     matches!(object_type, ObjectType::Post | ObjectType::Comment | ObjectType::Message | ObjectType::MemberProfile) || matches!(object_type.strategy(), crate::schema::Strategy::PerUserSingleton)
 }
 
+mod derived;
+#[cfg(test)]
+mod derived_tests;
 
 #[cfg(test)]
 mod tests {

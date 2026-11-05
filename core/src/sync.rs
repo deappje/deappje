@@ -286,6 +286,32 @@ impl Syncer<'_> {
         Ok(())
     }
 
+    /// The retention sweep (`06-object-types.md`, `group_profile`): every
+    /// live `message` the device holds that was authored before
+    /// `cutoff_ms` is deleted with the children the device holds, into the
+    /// outbox, so the next push carries them as one batch. A message the
+    /// device cannot open is left alone: it cannot tell its age. Answers
+    /// how many messages went, thread replies under a swept message
+    /// included.
+    pub fn sweep_messages(&mut self, group_id: Uuid, cutoff_ms: i64) -> Result<u32, SyncError> {
+        let live_messages = |store: &Store| store.group(group_id).map_or(Vec::new(), |g| g.rows.iter().filter(|(_, r)| !r.deleted && r.object_type == Some(ObjectType::Message)).map(|(id, _)| *id).collect::<Vec<Uuid>>());
+        let before = live_messages(self.store);
+        let mut expired = Vec::new();
+        for id in &before {
+            let Ok(Some(plain)) = self.read(group_id, *id) else { continue };
+            if Meta::decode(&plain).is_ok_and(|meta| meta.authored_at < cutoff_ms) {
+                expired.push(*id);
+            }
+        }
+        for id in expired {
+            // A reply may have gone with its thread a moment ago.
+            if self.store.row(group_id, id).is_some_and(|r| !r.deleted) {
+                self.delete(group_id, id)?;
+            }
+        }
+        Ok((before.len() - live_messages(self.store).len()) as u32)
+    }
+
     // ---- Applying rows ----
 
     fn apply_entry(&mut self, group_id: Uuid, entry: &Entry, events: &mut Vec<Event>) {
