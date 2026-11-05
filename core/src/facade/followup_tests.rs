@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::derived_tests::{ANNA, BOB, CARL, Device, NOON, api_code, two_in_a_group};
 use super::*;
-use crate::harness::{ServerPart, block_on};
+use crate::harness::{ModelServer, ServerPart, block_on};
 use crate::kratos::Identity;
 use crate::shell::Secrets as _;
 
@@ -368,6 +368,85 @@ fn f52_an_app_started_without_a_network_opens_on_what_the_device_holds() {
     assert_eq!(block_on(offline.known_session()).unwrap(), None);
     server.set_offline(false);
     assert_eq!(block_on(a.core.known_session()).unwrap().map(|k| k.identity.id), Some(ANNA.to_string()));
+}
+
+// ---- F53: the rotation after a member is gone ----
+
+/// The key generation the group's newest row on the server is sealed
+/// under.
+fn newest_key_id(server: &ModelServer, g: Uuid) -> u32 {
+    let log = server.relay.log(g);
+    let newest = log.iter().rev().find_map(|e| e.value.as_ref()).expect("a live row");
+    crate::envelope::Envelope::peek(newest).unwrap().key_id
+}
+
+#[test]
+fn f53_a_sync_mints_the_next_key_when_a_member_is_gone() {
+    let (server, a, b, g) = two_in_a_group();
+    let c = Device::new(&server, 3, CARL, NOON);
+    super::derived_tests::join(&a, &c, g);
+    b.sync();
+    let device = |d: &Device| block_on(d.core.device_id());
+    a.create(g, None, post("while Carl is here"));
+    assert!(a.sync().keys_rotated.is_empty(), "a joiner brings no rotation");
+    assert_eq!(newest_key_id(&server, g), 1);
+
+    // Carl leaves by himself: no admin's screen rotates. The next holder
+    // to sync does, once, and what it writes from then on is under the
+    // new key (a write that was waiting in the outbox was sealed when it
+    // was made, and goes as it is).
+    block_on(c.core.leave_group(g)).unwrap();
+    let report = a.sync();
+    assert_eq!(report.keys_rotated, vec![g], "{report:?}");
+    assert!(!server.devices.holders(g).contains(&device(&c)));
+    a.create(g, None, post("after Carl"));
+    assert!(a.sync().keys_rotated.is_empty());
+    assert_eq!(newest_key_id(&server, g), 2);
+
+    // The other holder receives the generation and mints none.
+    let report = b.sync();
+    assert_eq!((report.keys_received.clone(), report.keys_rotated.clone()), (vec![g], vec![]), "{report:?}");
+    b.sync();
+    assert_eq!(block_on(b.core.list_objects(g)).len(), block_on(a.core.list_objects(g)).len());
+    b.create(g, None, post("Bob, under the new key"));
+    b.sync();
+    assert_eq!(newest_key_id(&server, g), 2);
+
+    // Whoever syncs first after the next departure mints; the other does
+    // not mint a second.
+    let d = Device::new(&server, 4, Uuid::from_u128(0xD0), NOON);
+    super::derived_tests::join(&a, &d, g);
+    b.sync();
+    block_on(d.core.leave_group(g)).unwrap();
+    assert_eq!(b.sync().keys_rotated, vec![g]);
+    let report = a.sync();
+    assert_eq!((report.keys_received.clone(), report.keys_rotated.clone()), (vec![g], vec![]), "{report:?}");
+    a.create(g, None, post("under the third"));
+    a.sync();
+    assert_eq!(newest_key_id(&server, g), 3);
+
+    // An admin's removal followed by the screen's `rotate_keys` is one
+    // rotation, not two; a member taking one of their own devices out is
+    // none (that is `remove_device`'s answer, a person's call).
+    let e = Device::new(&server, 5, Uuid::from_u128(0xE0), NOON);
+    super::derived_tests::join(&a, &e, g);
+    b.sync();
+    block_on(a.core.remove_member(g, e.user)).unwrap();
+    block_on(a.core.rotate_keys(g)).unwrap();
+    assert!(a.sync().keys_rotated.is_empty());
+    let report = b.sync();
+    assert_eq!((report.keys_received.clone(), report.keys_rotated.clone()), (vec![g], vec![]), "{report:?}");
+    let b2 = Device::new(&server, 6, BOB, NOON);
+    super::derived_tests::pair(&b, &b2);
+    assert_eq!(block_on(b.core.remove_device(device(&b2))).unwrap(), vec![g]);
+    assert!(a.sync().keys_rotated.is_empty() && b.sync().keys_rotated.is_empty());
+
+    // The device keeps who was here under the latest key across restarts.
+    let f = Device::new(&server, 7, Uuid::from_u128(0xF0), NOON);
+    super::derived_tests::join(&a, &f, g);
+    block_on(f.core.leave_group(g)).unwrap();
+    let reopened = a.reopened(&server);
+    assert_eq!(block_on(reopened.sync()).unwrap().keys_rotated, vec![g]);
 }
 
 // ---- F36: who may put a file into the bucket ----

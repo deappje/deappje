@@ -238,8 +238,8 @@ impl Core {
     }
 
     /// A group's members, from the server when it answers and otherwise
-    /// as it last listed them (`list_members` and `known_members` keep
-    /// that list), with `fresh` saying which. Their
+    /// as it last listed them (`list_members`, `known_members` and every
+    /// sync of the group keep that list), with `fresh` saying which. Their
     /// names are the group's `member_profile` objects, which the device
     /// holds. When the server cannot be reached and never listed this
     /// group to this device, the failure stands; so does a refusal (the

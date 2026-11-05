@@ -228,6 +228,8 @@ export interface SyncReport {
     files_wanted: FileWanted[];
     /** What became of this device's `requestFile`s. */
     files_answered: FileAnswer[];
+    /** Groups this sync minted the next key generation for, because a member is gone since the last one. */
+    keys_rotated: string[];
 }
 
 /** An object another device misses the file of (the bucket keeps a file for 28 days). */
@@ -829,6 +831,7 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .set("writes_refused", refused)
         .set("files_wanted", wanted)
         .set("files_answered", answered)
+        .ids("keys_rotated", &r.keys_rotated)
         .done())
 }
 

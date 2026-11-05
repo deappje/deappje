@@ -486,6 +486,11 @@ pub struct SyncReport {
     /// back (download it again), or nobody did while the relay kept the
     /// request.
     pub files_answered: Vec<FileAnswer>,
+    /// Groups this sync minted the next key generation for, because
+    /// someone who was a member under the last one is gone: what is
+    /// written from here on is not theirs to read. The other holders
+    /// receive it at their next sync (`keys_received`).
+    pub keys_rotated: Vec<Uuid>,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -722,6 +727,7 @@ impl Inner {
     fn forget_local(&mut self, group_id: Uuid) {
         self.note_sessions.retain(|_, s| s.group_id != group_id);
         self.forget_file_requests(group_id);
+        self.forget_generation(group_id);
         self.forget_heard(group_id);
         if self.parents.remove(&group_id).is_some() {
             self.storage.delete(parent_path(group_id));
@@ -1361,6 +1367,13 @@ impl Core {
                 continue;
             }
             inner.store.ensure(g.id);
+            // Before anything is sealed for the group in this sync: the
+            // next key generation, when a member is gone since the last.
+            match inner.rotate_if_due(g.id).await {
+                Ok(true) => report.keys_rotated.push(g.id),
+                Ok(false) => {}
+                Err(e) => report.failed.push(format!("{}: rotation: {e}", g.id)),
+            }
             // The group's sync, and once more when the retention sweep that
             // follows it found messages to delete, so they go in this sync.
             let mut changed = false;
@@ -1694,6 +1707,7 @@ mod derived;
 mod derived_tests;
 mod files;
 mod offline;
+mod rotation;
 pub use files::{FileAnswer, FileWanted};
 pub use offline::{KnownGroups, KnownMembers, KnownSession, SECRET_IDENTITY};
 #[cfg(test)]
