@@ -199,8 +199,15 @@ export interface SyncReport {
     edits_dropped: DroppedEdit[];
     /** Messages this sync deleted for their age (`message_retention_months`), per group. */
     retention_swept: RetentionSweep[];
-    /** Groups this device held that an admin deleted: forgotten here too. */
-    groups_deleted: string[];
+    /** Groups this device holds that are not the user's any more, told once per run; what it holds of them stays until `forgetGroup`. */
+    groups_gone: GoneGroup[];
+}
+
+/** A group this device holds rows or keys of that is not the user's any more. */
+export interface GoneGroup {
+    group_id: string;
+    /** An admin deleted it; otherwise the user left it elsewhere or was removed. */
+    deleted: boolean;
 }
 
 /** Messages a sync deleted because they outlived the group's retention: this device was the first to notice. */
@@ -721,6 +728,7 @@ fn report_to_js(r: &SyncReport) -> JsValue {
     let invalid: Array = r.invalid.iter().map(|w| Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("reason", w.reason.as_str()).done()).collect();
     let pins: Array = r.pin_alerts.iter().map(|p| Obj::new().id("device_id", p.device_id).set("pinned", p.pinned.as_str()).set("offered", p.offered.as_str()).done()).collect();
     let dropped: Array = r.edits_dropped.iter().map(|d| Obj::new().id("group_id", d.group_id).id("object_id", d.object_id).done()).collect();
+    let gone: Array = r.groups_gone.iter().map(|g| Obj::new().id("group_id", g.group_id).set("deleted", g.deleted).done()).collect();
     let swept: Array = r.retention_swept.iter().map(|w| Obj::new().id("group_id", w.group_id).set("messages", f64::from(w.messages)).done()).collect();
     Obj::new()
         .ids("changed", &r.changed)
@@ -732,7 +740,7 @@ fn report_to_js(r: &SyncReport) -> JsValue {
         .set("history_served", f64::from(r.history_served))
         .set("edits_dropped", dropped)
         .set("retention_swept", swept)
-        .ids("groups_deleted", &r.groups_deleted)
+        .set("groups_gone", gone)
         .done()
 }
 
@@ -954,6 +962,15 @@ impl WasmCore {
     #[wasm_bindgen(js_name = leaveGroup, unchecked_return_type = "undefined")]
     pub async fn leave_group(&self, group_id: String) -> Result<JsValue, JsValue> {
         self.inner.leave_group(id(&group_id, "groupId")?).await.map_err(js_error)?;
+        Ok(done())
+    }
+
+    /// Drops what this device holds of a group that is not the user's any
+    /// more (`SyncReport.groups_gone`). Only this device; `forbidden` for a
+    /// group the last sync did not find gone.
+    #[wasm_bindgen(js_name = forgetGroup, unchecked_return_type = "undefined")]
+    pub async fn forget_group(&self, group_id: String) -> Result<JsValue, JsValue> {
+        self.inner.forget_group(id(&group_id, "groupId")?).await.map_err(js_error)?;
         Ok(done())
     }
 

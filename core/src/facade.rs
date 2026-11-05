@@ -377,6 +377,18 @@ pub struct RetentionSweep {
     pub messages: u32,
 }
 
+/// A group this device holds rows or keys of that is not the user's any
+/// more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct GoneGroup {
+    /// The group.
+    pub group_id: Uuid,
+    /// Whether an admin deleted it; otherwise the user left it on another
+    /// device or was removed from it.
+    pub deleted: bool,
+}
+
 /// What a sync did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -401,10 +413,11 @@ pub struct SyncReport {
     /// (`group_profile.message_retention_months`); empty when another
     /// device got there first or nothing was due.
     pub retention_swept: Vec<RetentionSweep>,
-    /// Groups this device held that an admin deleted: forgotten here too,
-    /// rows, outbox and keys. A group the user left or was removed from on
-    /// another device is not among them; what the device held of it stays.
-    pub groups_deleted: Vec<Uuid>,
+    /// Groups this device holds that are not the user's any more, told
+    /// once per run of the app: deleted by an admin, or left or removed
+    /// from elsewhere. What the device holds of them stays (member devices
+    /// are the store; it can still be exported) until `forget_group`.
+    pub groups_gone: Vec<GoneGroup>,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -441,9 +454,10 @@ struct Inner {
     /// What this device has seen of each group it holds, kept in the
     /// storage and never synced: the unread counts' memory.
     seen: std::collections::BTreeMap<Uuid, crate::unread::Seen>,
-    /// Groups the device holds that are not the user's any more and not
-    /// deleted either: asked about once, not at every sync.
-    unlisted: std::collections::BTreeSet<Uuid>,
+    /// Groups the device holds that are not the user's any more, and
+    /// whether they were deleted: asked about once, not at every sync, and
+    /// what `forget_group` may drop.
+    gone: std::collections::BTreeMap<Uuid, bool>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -723,7 +737,7 @@ impl Core {
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
         let parents = Inner::load_parents(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen, unlisted: std::collections::BTreeSet::new() };
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen, gone: std::collections::BTreeMap::new() };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -894,6 +908,20 @@ impl Core {
         Ok(())
     }
 
+    /// Drops what this device holds of a group that is not the user's any
+    /// more (`SyncReport.groups_gone`): its rows, its outbox, its keys.
+    /// Only this device: nothing is asked of the server. `Forbidden` for a
+    /// group the last sync did not find gone; a group one is in is left
+    /// with `leave_group`.
+    pub async fn forget_group(&self, group_id: Uuid) -> Result<(), CoreError> {
+        let mut inner = self.inner.lock().await;
+        if inner.gone.remove(&group_id).is_none() {
+            return Err(CoreError::Forbidden { reason: "the group is still the user's: leave it instead".into() });
+        }
+        inner.forget_group(group_id);
+        Ok(())
+    }
+
     /// Adds a member of the parent group to a subgroup, as `member` or
     /// `viewer`, without an invite (`02-group.md`): the caller is an admin
     /// or member of the subgroup. The new member's devices ask for the
@@ -905,8 +933,9 @@ impl Core {
 
     /// Deletes a group and its subgroups for everyone, an admin's call:
     /// the server stops answering any membership of them and purges their
-    /// rows, files and keys. This device forgets them at once; another
-    /// learns of it when the group is no longer among its groups.
+    /// rows, files and keys. This device forgets them at once; another is
+    /// told at its next sync (`SyncReport.groups_gone`) and keeps what it
+    /// holds until its user drops it (`forget_group`).
     pub async fn delete_group(&self, group_id: Uuid) -> Result<(), CoreError> {
         let mut inner = self.inner.lock().await;
         // The subgroups as the server has them now, so each is forgotten.
@@ -1135,32 +1164,30 @@ impl Core {
                 Err(e) => report.failed.push(format!("{}: history: {e}", g.id)),
             }
         }
-        // What the device holds of a group that is not the user's any more:
-        // a deleted group is forgotten here as everywhere (`02-group.md`,
-        // `group_purge`); one the user left or was removed from elsewhere
-        // answers `permission_denied` and stays.
+        // What the device holds of a group that is not the user's any more
+        // is told, never dropped on the server's word: the server says
+        // `not_found` for a group an admin deleted (`02-group.md`,
+        // `group_purge`) and `permission_denied` for one the user left or
+        // was removed from.
         let mut held = inner.store.groups();
         held.extend(inner.keyring.groups());
         held.sort();
         held.dedup();
         for group_id in held {
             if listed.contains(&group_id) {
-                inner.unlisted.remove(&group_id);
+                inner.gone.remove(&group_id);
                 continue;
             }
-            if inner.unlisted.contains(&group_id) {
+            if inner.gone.contains_key(&group_id) {
                 continue;
             }
-            match inner.connect.get_group(group_id).await {
-                Err(e) if e.code == Code::NotFound => {
-                    inner.forget_group(group_id);
-                    report.groups_deleted.push(group_id);
-                }
-                Err(e) if e.code == Code::PermissionDenied => {
-                    inner.unlisted.insert(group_id);
-                }
-                _ => {}
-            }
+            let deleted = match inner.connect.get_group(group_id).await {
+                Err(e) if e.code == Code::NotFound => true,
+                Err(e) if e.code == Code::PermissionDenied => false,
+                _ => continue,
+            };
+            inner.gone.insert(group_id, deleted);
+            report.groups_gone.push(GoneGroup { group_id, deleted });
         }
         Ok(report)
     }

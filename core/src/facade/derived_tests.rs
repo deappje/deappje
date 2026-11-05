@@ -807,25 +807,32 @@ fn f79_deleting_a_group_and_an_account() {
     assert!(a.storage.keys("g/".to_owned()).is_empty() && a.storage.keys("k/".to_owned()).is_empty() && a.storage.keys("t/".to_owned()).is_empty());
     assert!(!server.bucket_has(&blob_key(g, picture, "file")));
     assert!(server.relay.log(g).is_empty() && server.devices.holders(g).is_empty() && server.devices.holders(sub).is_empty());
-    // Bob's phone learns of it at its next sync and forgets both too.
-    assert!(!block_on(b.core.list_objects(g)).is_empty());
+    // Bob's phone is told at its next sync, once, and keeps what it holds
+    // until Bob drops it: a server's word deletes nothing on a device.
     let report = b.sync();
-    let mut deleted = report.groups_deleted.clone();
-    deleted.sort();
-    let mut expected = vec![g, sub];
-    expected.sort();
-    assert_eq!(deleted, expected, "{report:?}");
+    let mut gone = report.groups_gone.clone();
+    gone.sort_by_key(|g| g.group_id);
+    let mut expected = vec![GoneGroup { group_id: g, deleted: true }, GoneGroup { group_id: sub, deleted: true }];
+    expected.sort_by_key(|g| g.group_id);
+    assert_eq!(gone, expected, "{report:?}");
+    assert!(!block_on(b.core.list_objects(g)).is_empty() && block_on(b.core.export_all()).groups == 2);
+    assert!(b.sync().groups_gone.is_empty(), "once");
+    block_on(b.core.forget_group(g)).unwrap();
+    block_on(b.core.forget_group(sub)).unwrap();
     assert!(block_on(b.core.list_objects(g)).is_empty() && b.storage.keys("g/".to_owned()).is_empty() && b.storage.keys("k/".to_owned()).is_empty());
-    assert!(b.sync().groups_deleted.is_empty(), "once");
+    assert!(matches!(block_on(b.core.forget_group(g)), Err(CoreError::Forbidden { .. })), "nothing left to forget");
 
-    // A group one was removed from is not deleted: what the device held stays.
+    // A group one was removed from is gone and not deleted; one that is
+    // still the user's is not forgotten this way.
     let kept = block_on(a.core.create_group(None)).unwrap();
     a.create(kept, None, ObjectBody::GroupProfile(GroupProfile { name: "Kept".into(), ..Default::default() }));
     a.sync();
     join(&a, &b, kept);
+    assert!(matches!(block_on(b.core.forget_group(kept)), Err(CoreError::Forbidden { .. })));
     block_on(a.core.remove_member(kept, BOB)).unwrap();
     let report = b.sync();
-    assert!(report.groups_deleted.is_empty() && !block_on(b.core.list_objects(kept)).is_empty(), "{report:?}");
+    assert_eq!(report.groups_gone, vec![GoneGroup { group_id: kept, deleted: false }], "{report:?}");
+    assert!(!block_on(b.core.list_objects(kept)).is_empty());
 
     // Account deletion. Anna is the only admin of `kept` (Carol a member,
     // Bob back as a viewer), the only member of `alone`, and a plain member
