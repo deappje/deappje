@@ -1,34 +1,16 @@
 import { type FormEvent, useState } from "react";
 import { body, type Fields, type Typed } from "../../core/objects";
 import type { SectionProps } from "./data";
-import { dayOf, dayValue } from "./Lists";
-
-const DAY = 24 * 60 * 60 * 1000;
+import { DAY, dayOf, dayTitle, dayValue, minuteOf, minuteValue } from "./dates";
 
 // An event's times are milliseconds. A timed event is entered and shown
 // in this browser's time zone. An all-day event is a day whoever looks at
 // it: it starts at that day's midnight UTC and ends at the midnight after
-// its last day, as an expense's date is a day.
-
-/** A `datetime-local` field's value for a moment, in this browser's time zone. */
-function minuteValue(ms: number): string {
-  const d = new Date(ms);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
-}
-
-function minuteOf(value: string): number | undefined {
-  const ms = new Date(value).getTime();
-  return Number.isNaN(ms) ? undefined : ms;
-}
+// its last day, as an expense's date is a day (dates.ts).
 
 /** The day an event is listed under, `YYYY-MM-DD`. */
 function dayKey(event: Fields["Event"]): string {
   return event.all_day ? dayValue(event.starts) : minuteValue(event.starts).slice(0, 10);
-}
-
-function dayTitle(key: string): string {
-  return new Date(`${key}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
 }
 
 function clock(ms: number): string {

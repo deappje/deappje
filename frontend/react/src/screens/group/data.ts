@@ -22,8 +22,9 @@ export class GroupData {
     readonly unreachable: string | undefined,
     /** Every live object the device holds, oldest first. */
     readonly objects: ObjectView[],
-    /** The profile's id, as the core derives it. */
+    /** The ids of the group's two singletons, as the core derives them: its profile and its general expense pool. */
     private readonly profileId: string,
+    readonly generalPoolId: string,
   ) {
     for (const o of objects) {
       this.byId.set(o.id, o);
@@ -104,7 +105,7 @@ export function useGroup(client: Client, groupId: string, sync: SyncState): { re
         if (isClientClosed(e)) throw e;
         unreachable = describeError(e);
       }
-      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId));
+      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId));
     },
     [client, groupId],
   );

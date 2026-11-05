@@ -102,6 +102,15 @@ textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; lin
 .options legend { padding: 0; }
 .options .check { margin: 0; color: var(--text); }
 .options.slot legend { float: left; min-width: 12rem; margin-right: 1rem; }
+/* Money. */
+.entries > li { flex-wrap: wrap; }
+.amount { color: var(--accent); margin-left: 0.5rem; white-space: nowrap; }
+.section h4 { margin: 1.25rem 0 0; color: var(--muted); }
+.tickets { flex-basis: 100%; padding-left: 1rem; border-left: 2px solid var(--border); }
+.tickets ul { list-style: none; margin: 0; padding: 0; }
+.tickets li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.35rem 0; border: none; }
+.tickets .row { flex-wrap: wrap; align-items: center; margin: 0.5rem 0 0; }
+.tickets .row input { flex: 0 1 auto; }
 /* A group: the sections beside the one that is open; under the title at a phone's width. */
 .panel:has(.group) { max-width: 64rem; }
 .group { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 0 2rem; }

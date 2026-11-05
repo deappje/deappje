@@ -2,17 +2,7 @@ import { type FormEvent, useState } from "react";
 import { body, type Fields, type Typed } from "../../core/objects";
 import { navigate, useLinkClick } from "../../router";
 import type { SectionProps } from "./data";
-
-/** A date field's value, `YYYY-MM-DD`, for a day kept as its midnight UTC. */
-export function dayValue(ms: number | undefined): string {
-  return ms === undefined ? "" : new Date(ms).toISOString().slice(0, 10);
-}
-
-/** The midnight UTC of a date field's value; nothing for an empty field. */
-export function dayOf(value: string): number | undefined {
-  const ms = Date.parse(`${value}T00:00:00Z`);
-  return Number.isNaN(ms) ? undefined : ms;
-}
+import { dayOf, dayValue } from "./dates";
 
 /** A list's items in the order their `pos` gives; two at one position keep a steady order by id. */
 function ordered(items: Typed<"TodoItem">[]): Typed<"TodoItem">[] {

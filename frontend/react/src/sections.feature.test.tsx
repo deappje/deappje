@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { body, type Fields } from "./core/objects";
 import { addMember, type Browser, fields, newGroup, ofType, syncAll, World } from "./core/testing";
 import { fixedImage } from "./media/testing";
+import { formatAmount } from "./screens/group/amounts";
 import { focus, indicator, leave, open, PNG } from "./screens/testing";
 
 // Feature suite, "Screens", the sections of a group (F67-F69, F80-F84 of
@@ -653,6 +654,211 @@ describe("sections", () => {
     await b.core.sync();
     expect((await votes(b, theirs)).map((v) => v.author)).toEqual([A]);
     expect((await votes(b, where.id)).map((v) => v.author).sort()).toEqual([A, B].sort());
+    done();
+  });
+
+  it("F83 money: the pools with the general pool first; an expense in each split; a settlement; an edit of a settlement is not offered", async () => {
+    const { a, b, g, A, B, done } = await pair("Money");
+    // A pool made before the general one was ever written: the general pool still comes first.
+    const ski = await a.core.createObject(g, undefined, body("ExpensePool", { title: "Ski trip", archived: false }));
+    await syncAll(a, b);
+    const general = a.core.generalPoolId(g);
+
+    open(a, `/g/${g}/money`);
+    await screen.findByRole("link", { name: "Ski trip" });
+    const pools = () => within(section().getByRole("list")).getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")]);
+    expect(pools()).toEqual([["General", `/g/${g}/money/${general}`], ["Ski trip", `/g/${g}/money/${ski}`]]);
+    expect(await a.core.readObject(g, general)).toBeUndefined();
+    fireEvent.change(screen.getByRole("textbox", { name: "A new pool's title" }), { target: { value: "Dinners" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(pools().map((p) => p[0])).toEqual(["General", "Ski trip", "Dinners"]));
+    await settled();
+
+    // The general pool at its own path, empty; an expense split equally writes the pool with it.
+    fireEvent.click(screen.getByRole("link", { name: "General" }));
+    expect(window.location.pathname).toBe(`/g/${g}/money/${general}`);
+    expect(screen.getByRole("heading", { name: "General", level: 3 })).toBeDefined();
+    expect(screen.getByText("No expenses in this pool yet.")).toBeDefined();
+    const form = (name: string) => within(screen.getByRole("form", { name }));
+    const fill = (f: ReturnType<typeof within>, values: Record<string, string>) => {
+      for (const [label, value] of Object.entries(values)) fireEvent.change(f.getByLabelText(label), { target: { value } });
+    };
+    const expenses = () => within(screen.getByRole("list", { name: "Expenses" }));
+    const expense = (what: string) => within(expenses().getByText(what, { selector: "strong" }).closest("li") as HTMLElement);
+    const stored = async (by: Browser, what: string) => fields<Fields["Expense"]>((await ofType(by, g, "Expense")).find((e) => fields<Fields["Expense"]>(e).description === what));
+    const day = Date.UTC(2026, 10, 1);
+
+    const add = form("A new expense");
+    expect(add.getByLabelText("Paid by")).toHaveProperty("value", A);
+    expect(add.getByLabelText("Currency")).toHaveProperty("value", "EUR");
+    expect(within(add.getByRole("group", { name: "Who takes part" })).getAllByRole("checkbox").map((c) => [c.closest("label")!.textContent, (c as HTMLInputElement).checked])).toEqual([["Anna", true], ["Bob", true]]);
+    fill(add, { "What for": "dinner", Amount: "30", Date: "2026-11-01" });
+    fireEvent.click(add.getByRole("button", { name: "Add the expense" }));
+    await waitFor(() => expect(expense("dinner").getByText(formatAmount(3000, "EUR"))).toBeDefined());
+    expect(expense("dinner").getByText(/ · paid by Anna · split equally: Anna, Bob$/)).toBeDefined();
+    await settled();
+    expect(await a.core.readObject(g, general)).toMatchObject({ id: general, author: A, body: { type: "ExpensePool", fields: { title: "General", archived: false } } });
+    expect(await stored(a, "dinner")).toEqual({ amount: 3000, currency: "EUR", paid_by: A, participants: [{ user_id: A, share: 0 }, { user_id: B, share: 0 }], split: "Equal", kind: "Expense", description: "dinner", date: day });
+    expect((await ofType(a, g, "Expense")).map((e) => e.parent_id)).toEqual([general]);
+
+    // By weight: each one's weight beside their name.
+    fill(form("A new expense"), { "What for": "taxi", Amount: "12,00", Date: "2026-11-02", Split: "Weights" });
+    fill(form("A new expense"), { "Weight of Anna": "1", "Weight of Bob": "2" });
+    fireEvent.click(form("A new expense").getByRole("button", { name: "Add the expense" }));
+    await waitFor(() => expect(expense("taxi").getByText(/ · by weight: Anna 1, Bob 2$/)).toBeDefined());
+    await settled();
+    expect(await stored(a, "taxi")).toMatchObject({ amount: 1200, split: "Weights", participants: [{ user_id: A, share: 1 }, { user_id: B, share: 2 }], date: day + 86_400_000 });
+
+    // Exact amounts: the core takes them when they add up to the amount, and says so when they do not.
+    fill(form("A new expense"), { "What for": "tickets", Amount: "30.00", Split: "Exact" });
+    fill(form("A new expense"), { "Share of Anna": "10", "Share of Bob": "10" });
+    fireEvent.click(form("A new expense").getByRole("button", { name: "Add the expense" }));
+    await screen.findByText("the exact shares do not sum to the amount");
+    expect(await ofType(a, g, "Expense")).toHaveLength(2);
+    expect(expenses().queryByText("tickets")).toBeNull();
+    await waitFor(() => expect(form("A new expense").getByRole("button", { name: "Add the expense" })).toHaveProperty("disabled", false));
+    fill(form("A new expense"), { "Share of Bob": "20.00" });
+    fireEvent.click(form("A new expense").getByRole("button", { name: "Add the expense" }));
+    await waitFor(() => expect(expense("tickets").getByText(new RegExp(` · Anna ${formatAmount(1000, "EUR").replace(/[.$]/g, "\\$&")}, Bob ${formatAmount(2000, "EUR").replace(/[.$]/g, "\\$&")}$`))).toBeDefined());
+    expect(screen.queryByText("the exact shares do not sum to the amount")).toBeNull();
+    await settled();
+    expect(await stored(a, "tickets")).toMatchObject({ amount: 3000, split: "Exact", participants: [{ user_id: A, share: 1000 }, { user_id: B, share: 2000 }] });
+    // Newest day first; nothing is added up on this screen.
+    expect(expenses().getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["tickets", "taxi", "dinner"]);
+    expect(section().queryByText(/owes|balance|settle up/i)).toBeNull();
+
+    // A settlement: written down, taken back, never edited.
+    expect(screen.queryByRole("list", { name: "Settlements" })).toBeNull();
+    const settle = form("A settlement");
+    fireEvent.click(settle.getByRole("button", { name: "Write the settlement down" }));
+    expect(screen.getByRole("alert").textContent).toBe("Choose who was paid.");
+    fill(settle, { "Who paid": B, "Who was paid": A, "Amount paid": "15", "Paid on": "2026-11-03" });
+    fireEvent.click(settle.getByRole("button", { name: "Write the settlement down" }));
+    const settlements = within(await screen.findByRole("list", { name: "Settlements" }));
+    const row = within(settlements.getByText("Bob paid Anna").closest("li") as HTMLElement);
+    expect(row.getByText(formatAmount(1500, "EUR"))).toBeDefined();
+    await settled();
+    expect((await ofType(a, g, "Settlement")).map((o) => [o.parent_id, o.author, o.body.fields])).toEqual([[general, A, { from: B, to: A, amount: 1500, currency: "EUR", date: day + 2 * 86_400_000 }]]);
+    expect(row.queryByRole("button", { name: /Edit/ })).toBeNull();
+    expect(row.getAllByRole("button").map((x) => x.textContent)).toEqual(["Take back"]);
+    // An expense is edited in the form it was made in.
+    expect(expense("dinner").getByRole("button", { name: "Edit dinner" })).toBeDefined();
+    fireEvent.click(expense("dinner").getByRole("button", { name: "Edit dinner" }));
+    const edit = form("Edit dinner");
+    expect(edit.getByLabelText("Amount")).toHaveProperty("value", "30.00");
+    expect(edit.getByLabelText("Date")).toHaveProperty("value", "2026-11-01");
+    fill(edit, { Amount: "36" });
+    fireEvent.click(edit.getByRole("button", { name: "Save the expense" }));
+    await waitFor(() => expect(expense("dinner").getByText(formatAmount(3600, "EUR"))).toBeDefined());
+    expect(screen.queryByRole("form", { name: "Edit dinner" })).toBeNull();
+    await settled();
+
+    // The other device has all of it; the pools still start with the general one.
+    await b.core.sync();
+    expect((await ofType(b, g, "Expense")).map((e) => fields<Fields["Expense"]>(e)).map((f) => [f.description, f.amount, f.split]).sort()).toEqual([["dinner", 3600, "Equal"], ["taxi", 1200, "Weights"], ["tickets", 3000, "Exact"]]);
+    expect(await ofType(b, g, "Settlement")).toHaveLength(1);
+    expect((await ofType(b, g, "ExpensePool")).map((p) => fields<Fields["ExpensePool"]>(p).title).sort()).toEqual(["Dinners", "General", "Ski trip"]);
+    fireEvent.click(row.getByRole("button", { name: "Take back that Bob paid Anna" }));
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Settlements" })).toBeNull());
+    await settled();
+    expect(await seenBy(b, g, "Settlement")).toEqual([]);
+    fireEvent.click(section().getByRole("link", { name: "Pools" }));
+    expect(pools().map((p) => p[0])).toEqual(["General", "Ski trip", "Dinners"]);
+    done();
+  });
+
+  it("F83 money, tickets: a ticket expense with a share and a file for each person", async () => {
+    const { a, b, g, A, B, done } = await pair("Tickets");
+    const general = a.core.generalPoolId(g);
+    open(a, `/g/${g}/money/${general}`);
+    await screen.findByText("No expenses in this pool yet.");
+    const add = within(screen.getByRole("form", { name: "A new expense" }));
+    fireEvent.change(add.getByLabelText("What for"), { target: { value: "concert" } });
+    fireEvent.change(add.getByLabelText("Amount"), { target: { value: "90" } });
+    fireEvent.click(add.getByLabelText("Tickets, one for each who takes part"));
+    // Tickets split equally: the split is not a choice.
+    expect(add.getByLabelText("Split")).toHaveProperty("disabled", true);
+    expect(add.getByLabelText("Split")).toHaveProperty("value", "Equal");
+    // Only Anna takes part for now.
+    fireEvent.click(within(add.getByRole("group", { name: "Who takes part" })).getByRole("checkbox", { name: "Bob" }));
+    fireEvent.click(add.getByRole("button", { name: "Add the expense" }));
+    await screen.findByText("No ticket handed out yet.");
+    await settled();
+    const concert = (await ofType(a, g, "Expense"))[0];
+    expect(fields<Fields["Expense"]>(concert)).toMatchObject({ kind: "Ticket", split: "Equal", amount: 9000, participants: [{ user_id: A, share: 0 }] });
+    expect(screen.getByText(/ · tickets for Anna$/)).toBeDefined();
+
+    // A ticket for Anna, with its file: encrypted and uploaded by the core into the share's slot.
+    const hand = () => within(screen.getByRole("form", { name: "Hand out a ticket of concert" }));
+    const pdf = Uint8Array.from([0x25, 0x50, 0x44, 0x46, ...Array.from({ length: 300 }, (_, i) => (i * 13) % 256)]);
+    expect(hand().getByRole("button", { name: "Hand out" })).toHaveProperty("disabled", true);
+    fireEvent.change(hand().getByRole("combobox", { name: "Who gets the ticket" }), { target: { value: A } });
+    fireEvent.change(hand().getByLabelText("The ticket's file"), { target: { files: [new File([pdf], "ticket.pdf", { type: "application/pdf" })] } });
+    fireEvent.click(hand().getByRole("button", { name: "Hand out" }));
+    const tickets = () => within(screen.getByRole("list", { name: "Tickets of concert" }));
+    await waitFor(() => expect(tickets().getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["Anna"]));
+    await settled();
+    const share = (await ofType(a, g, "TicketShare"))[0];
+    const held = fields<Fields["TicketShare"]>(share);
+    expect(share.parent_id).toBe(concert.id);
+    expect(held).toMatchObject({ holder_user_id: A, holder_name: "", status: "Held", file: { slot: "file" } });
+    expect(world.server.hasBlob(`g/${g}/o/${share.id}/file`)).toBe(true);
+    await b.core.sync();
+    expect(await b.core.downloadFile(g, share.id, fields<Fields["TicketShare"]>(await b.core.readObject(g, share.id)).file!)).toEqual(pdf);
+
+    // The file comes back through the core when it is asked for.
+    const shown: Blob[] = [];
+    URL.createObjectURL = (blob: Blob) => `blob:test/${shown.push(blob)}`;
+    URL.revokeObjectURL = () => {};
+    fireEvent.click(tickets().getByRole("button", { name: "Fetch the ticket of Anna" }));
+    const link = await tickets().findByRole("link", { name: "Open the ticket of Anna" });
+    expect(link.getAttribute("href")).toBe("blob:test/1");
+    expect(shown[0].type).toBe("application/pdf");
+    expect(new Uint8Array(await shown[0].arrayBuffer())).toEqual(pdf);
+
+    // Where it stands, and a transfer: the holder changes and, on the expense, the one who takes part.
+    fireEvent.change(tickets().getByRole("combobox", { name: "Where the ticket of Anna stands" }), { target: { value: "Offered" } });
+    await waitFor(async () => expect(fields<Fields["TicketShare"]>(await a.core.readObject(g, share.id)).status).toBe("Offered"));
+    await settled();
+    fireEvent.change(tickets().getByRole("combobox", { name: "Holder of the ticket of Anna" }), { target: { value: B } });
+    await waitFor(() => expect(tickets().getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["Bob"]));
+    await settled();
+    await b.core.sync();
+    expect(fields<Fields["TicketShare"]>(await b.core.readObject(g, share.id))).toEqual({ ...held, holder_user_id: B, status: "Offered" });
+    expect(fields<Fields["Expense"]>(await b.core.readObject(g, concert.id)).participants).toEqual([{ user_id: B, share: 0 }]);
+    expect(screen.getByText(/ · tickets for Bob$/)).toBeDefined();
+    fireEvent.change(tickets().getByRole("combobox", { name: "Where the ticket of Bob stands" }), { target: { value: "Used" } });
+    await waitFor(async () => expect(fields<Fields["TicketShare"]>(await a.core.readObject(g, share.id)).status).toBe("Used"));
+    await settled();
+
+    // Someone who is not in the app holds by name; the file can follow later.
+    fireEvent.change(hand().getByRole("combobox", { name: "Who gets the ticket" }), { target: { value: "guest" } });
+    fireEvent.change(hand().getByRole("textbox", { name: "Their name" }), { target: { value: "Bob's cousin" } });
+    fireEvent.click(hand().getByRole("button", { name: "Hand out" }));
+    await waitFor(() => expect(tickets().getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["Bob", "Bob's cousin"]));
+    await settled();
+    const cousin = (await ofType(a, g, "TicketShare")).find((s) => s.id !== share.id)!;
+    expect(fields<Fields["TicketShare"]>(cousin)).toEqual({ holder_name: "Bob's cousin", status: "Held" });
+    expect(within(tickets().getByText("Bob's cousin", { selector: "strong" }).closest("li") as HTMLElement).getByText("no file yet")).toBeDefined();
+    const png = new File([PNG], "ticket.png", { type: "image/png" });
+    fireEvent.change(tickets().getByLabelText("The file of the ticket of Bob's cousin"), { target: { files: [png] } });
+    await tickets().findByRole("button", { name: "Fetch the ticket of Bob's cousin" });
+    await settled();
+    await b.core.sync();
+    const theirs = fields<Fields["TicketShare"]>(await b.core.readObject(g, cousin.id));
+    expect(theirs).toMatchObject({ holder_name: "Bob's cousin", status: "Held", file: { slot: "file" } });
+    expect(await b.core.downloadFile(g, cousin.id, theirs.file!)).toEqual(PNG);
+
+    // A ticket taken back is gone, and its file with it; the expense deleted takes the rest.
+    fireEvent.click(tickets().getByRole("button", { name: "Take back the ticket of Bob's cousin" }));
+    await waitFor(() => expect(tickets().getAllByRole("listitem")).toHaveLength(1));
+    await settled();
+    expect(world.server.hasBlob(`g/${g}/o/${cousin.id}/file`)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Delete concert" }));
+    await screen.findByText("No expenses in this pool yet.");
+    await settled();
+    expect(await seenBy(b, g, "TicketShare")).toEqual([]);
+    expect(world.server.hasBlob(`g/${g}/o/${share.id}/file`)).toBe(false);
     done();
   });
 });
