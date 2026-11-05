@@ -27,6 +27,7 @@ import com.deappje.android.model.GroupState
 import com.deappje.android.model.UiState
 import com.deappje.android.model.deletePost
 import com.deappje.android.model.editPost
+import com.deappje.android.model.openPhoto
 import com.deappje.android.model.post
 import uniffi.deappje_core.Uuid
 
@@ -79,7 +80,7 @@ fun TimelineSection(state: UiState, group: GroupState, run: Run) {
                                 TextButton(onClick = { run { deletePost(post.id) } }) { Text("Delete") }
                             }
                         }
-                        PhotoStrip(post.photos) { }
+                        PhotoStrip(post.photos) { photo -> run { openPhoto(photo.id) } }
                         Reactions(post.id, post.reactions, group.canWrite, run)
                         Comments(post.id, post.comments, group.canWrite, run)
                     }

@@ -19,9 +19,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.UiState
+import com.deappje.android.model.back
 import com.deappje.android.model.dismissInvite
 import com.deappje.android.model.invite
 import com.deappje.android.model.showSection
@@ -40,7 +40,7 @@ fun GroupScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
         topBar = {
             TopAppBar(
                 title = { Text(group.name ?: "Group") },
-                navigationIcon = { TextButton(onClick = { run { open(Screen.Groups) } }) { Text("Back") } },
+                navigationIcon = { TextButton(onClick = { run { back() } }) { Text("Back") } },
                 actions = { TextButton(onClick = { run { invite() } }, enabled = !state.busy) { Text("Invite") } },
             )
         },
@@ -57,7 +57,10 @@ fun GroupScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                     )
                 }
             }
-            when (group.section) {
+            // A photo opened anywhere (a post, a message, an album) is shown over the section it hangs in.
+            val photo = group.photo
+            if (photo != null) PhotoViewer(group, photo, run)
+            else when (group.section) {
                 Section.Timeline -> TimelineSection(state, group, run)
                 Section.Chat -> ChatSection(state, group, run)
                 Section.Photos -> PhotosSection(state, group, run)

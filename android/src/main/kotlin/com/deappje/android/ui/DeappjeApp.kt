@@ -7,23 +7,29 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Stage
+import com.deappje.android.model.back
 import kotlinx.coroutines.Job
 
 /** How a screen asks the model for something: launched in the app's scope, in order. */
 typealias Run = (suspend AppModel.() -> Unit) -> Job
 
+/** The model, for the few things a screen tells it as they happen (what is typed in the note editor). */
+val LocalModel = staticCompositionLocalOf<AppModel> { error("no model in this composition") }
+
 /** The screens, one at a time by the model's state; notices as snackbars. */
 @Composable
-fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) {
+fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLocalProvider(LocalModel provides model) {
     val state by model.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
@@ -36,7 +42,7 @@ fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) {
         Stage.SignIn -> SignInScreen(state, onSignIn, snackbar)
         Stage.SignedIn -> {
             val screen = state.screen
-            BackHandler(enabled = screen != Screen.Groups) { run { open(Screen.Groups) } }
+            BackHandler(enabled = screen != Screen.Groups) { run { back() } }
             when (screen) {
                 Screen.Groups -> GroupsScreen(state, run, snackbar)
                 Screen.Approvals -> ApprovalsScreen(state, run, snackbar)

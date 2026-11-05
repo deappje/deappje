@@ -123,6 +123,12 @@ class AppModel(
     /** The push token the platform handed over before the device was registered. */
     private var pushToken: Pair<String, String>? = null
 
+    /** The open note's text as the store has it, as far as the editor knows (Notes.kt). */
+    @Volatile internal var noteKnown: String? = null
+
+    /** What the editor holds of the open note that the store does not have yet; the editor writes it as it is typed. */
+    @Volatile internal var noteDraft: String? = null
+
     // ---- Signing in ----
 
     /** What the app does first: the device's own facts, then the kept session if it still signs in. */
@@ -200,7 +206,7 @@ class AppModel(
     }
 
     /** Runs [call]; an unreachable server is the offline state, not an error to show. */
-    private suspend fun reaching(call: suspend () -> Unit): Boolean = try {
+    internal suspend fun reaching(call: suspend () -> Unit): Boolean = try {
         call()
         true
     } catch (e: CoreException.Api) {
@@ -210,11 +216,15 @@ class AppModel(
     }
 
     internal suspend fun refreshNow() {
+        // What is being written in the note editor goes into the store first: it is
+        // saved against the text it was written on, before a sync changes that text.
+        flushNote()
         var report: SyncReport? = null
         if (reaching { report = core.sync() }) {
             val failed = report?.failed.orEmpty()
             mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
             reloadLists()
+            reloadMembers()
         }
         reloadGroup()
         report?.let(::tell)
@@ -290,8 +300,13 @@ class AppModel(
 
     /** Goes to [screen]; a group opens on its timeline, read from what the phone holds. */
     suspend fun open(screen: Screen) = quiet {
+        flushNote()
+        noteDraft = null
+        noteKnown = null
         val group = (screen as? Screen.Group)?.let { GroupState(id = it.id, uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id)))) }
         mutable.update { it.copy(screen = screen, group = group) }
+        reloadGroup()
+        if (group != null) reaching { reloadMembers() }
         reloadGroup()
     }
 

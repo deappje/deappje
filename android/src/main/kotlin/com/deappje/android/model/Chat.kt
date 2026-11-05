@@ -1,5 +1,6 @@
 package com.deappje.android.model
 
+import uniffi.deappje_core.Message
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Uuid
 
@@ -20,6 +21,8 @@ data class MessageRow(
     /** What it answers, when it is a reply; the quoted message may be gone. */
     val replyTo: ReplyExcerpt?,
     val photos: List<PhotoRow>,
+    /** Whether replies hang in its thread: they go with it when it is deleted (the core's cascade). */
+    val hasReplies: Boolean,
 )
 
 /** How much of a quoted message a reply shows. */
@@ -41,8 +44,27 @@ internal fun chat(held: Held): List<MessageRow> = held.objects
             }
             MessageRow(
                 o.id, message.v1.text, o.author, held.name(o.author), held.own(o), o.authoredAtMs, o.editedAtMs > o.authoredAtMs, o.pending,
-                quoted, held.photos(o.id),
+                quoted, held.photos(o.id), held.under(o.id).any { it.body is ObjectBody.Message },
             )
         }
     }
     .sortedBy { it.authoredAtMs }
+
+/**
+ * A message, with the photos picked for it. A reply quotes [replyTo] and
+ * hangs in its thread: under the thread's first message
+ * (docs/01-deappje/06-object-types.md, `message`).
+ */
+suspend fun AppModel.sendMessage(text: String, replyTo: Uuid? = null, photos: List<ByteArray> = emptyList()) = write { g ->
+    val quoted = replyTo?.let { core.readObject(g, it) }?.takeIf { it.body is ObjectBody.Message }
+    val id = core.createObject(g, quoted?.let { it.parentId ?: it.id }, ObjectBody.Message(Message(text.trim(), quoted?.id)))
+    attach(g, id, photos)
+}
+
+/** Changes one's own message; what it quotes stays. The core refuses another member's. */
+suspend fun AppModel.editMessage(id: Uuid, text: String) = write { g ->
+    val current = core.readObject(g, id)?.body as? ObjectBody.Message ?: return@write
+    core.editObject(g, id, ObjectBody.Message(current.v1.copy(text = text.trim())))
+}
+
+suspend fun AppModel.deleteMessage(id: Uuid) = write { g -> core.deleteObject(g, id) }

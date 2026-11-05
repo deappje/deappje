@@ -43,10 +43,45 @@ data class GroupState(
     val inviteLink: String? = null,
     /** What a photo is resized to before it is uploaded into this group from this phone; null follows the phone's default. */
     val uploadQuality: UploadQuality? = null,
+    /** The members as the server lists them, with the names they gave themselves. */
+    val members: List<MemberRow> = emptyList(),
+    /** The album whose photos are shown, if one is open. */
+    val openAlbum: Uuid? = null,
+    /** The photo shown full size, if one is open, wherever it hangs. */
+    val openPhoto: Uuid? = null,
+    /** The open photo's file, once it is downloaded and decrypted. */
+    val photoFull: ByteArray? = null,
+    /** The todo list whose items are shown, if one is open. */
+    val openList: Uuid? = null,
+    /** The note in the editor, if one is open. */
+    val note: NoteDetail? = null,
 ) {
     /** A viewer reads only (the core refuses its writes): the screens offer it none. */
     val canWrite: Boolean get() = role != "viewer"
+
+    val album: AlbumRow? get() = albums.firstOrNull { it.id == openAlbum }
+
+    val list: TodoListRow? get() = lists.firstOrNull { it.id == openList }
+
+    /** The open photo, found wherever photos hang: in an album, under a post, on a message. */
+    val photo: PhotoRow?
+        get() = openPhoto?.let { id ->
+            (albums.asSequence().flatMap { it.photos } + timeline.asSequence().flatMap { it.photos } + chat.asSequence().flatMap { it.photos })
+                .firstOrNull { it.id == id }
+        }
 }
+
+/** A member of the group. */
+data class MemberRow(
+    val userId: Uuid,
+    /** `admin`, `member` or `viewer`. */
+    val role: String,
+    val joinedAtMs: Long,
+    /** The name the member gave themselves, or the start of their id until they do. */
+    val name: String,
+    /** Whether this is the reader. */
+    val me: Boolean,
+)
 
 /**
  * The objects of a group as the sections read them: by id, by parent, the
@@ -77,24 +112,60 @@ internal suspend fun AppModel.reloadGroup() {
     val held = Held(core.listObjects(id), mutable.value.userId)
     val profile = held[core.groupProfileId(id)]?.body as? ObjectBody.GroupProfile
     val general = core.generalPoolId(id)
+    val note = reloadNote(id, held)
     mutable.update { s ->
         val group = s.group?.takeIf { it.id == id } ?: return@update s
         val row = s.groups.firstOrNull { it.view.id == id }
+        val next = group.copy(
+            name = profile?.v1?.name?.takeIf { it.isNotBlank() } ?: row?.name,
+            role = row?.view?.role ?: group.role,
+            members = group.members.map { it.copy(name = held.name(it.userId)) },
+            timeline = timeline(held),
+            chat = chat(held),
+            albums = albums(held),
+            lists = todoLists(held),
+            notes = notes(held),
+            days = days(held, zone),
+            polls = polls(held),
+            pools = pools(held, general),
+            places = places(held),
+            note = note,
+        )
+        // What was open and is gone (deleted here or elsewhere) closes.
+        val photoGone = next.openPhoto != null && next.photo == null
         s.copy(
-            group = group.copy(
-                name = profile?.v1?.name?.takeIf { it.isNotBlank() } ?: row?.name,
-                role = row?.view?.role ?: group.role,
-                timeline = timeline(held),
-                chat = chat(held),
-                albums = albums(held),
-                lists = todoLists(held),
-                notes = notes(held),
-                days = days(held, zone),
-                polls = polls(held),
-                pools = pools(held, general),
-                places = places(held),
+            group = next.copy(
+                openAlbum = next.openAlbum?.takeIf { next.album != null },
+                openList = next.openList?.takeIf { next.list != null },
+                openPhoto = next.openPhoto?.takeIf { !photoGone },
+                photoFull = next.photoFull?.takeIf { !photoGone },
             ),
         )
+    }
+}
+
+/** The members as the server lists them; kept as they were while it cannot be reached. */
+internal suspend fun AppModel.reloadMembers() {
+    val id = mutable.value.group?.id ?: return
+    val me = mutable.value.userId
+    val members = core.listMembers(id)
+    inGroup { g -> if (g.id == id) g.copy(members = members.map { MemberRow(it.userId, it.role, it.joinedAtMs, it.userId.take(8), it.userId == me) }) else g }
+}
+
+/**
+ * One step back inside a group: what is open closes (a photo, the note in
+ * the editor with what was written kept, an album, a list), and from the
+ * sections the way is back to the groups.
+ */
+suspend fun AppModel.back() {
+    val group = mutable.value.group
+    when {
+        group == null -> open(Screen.Groups)
+        group.openPhoto != null -> openPhoto(null)
+        group.note != null -> closeNote()
+        group.openAlbum != null -> openAlbum(null)
+        group.openList != null -> openList(null)
+        else -> open(Screen.Groups)
     }
 }
 

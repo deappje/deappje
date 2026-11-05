@@ -1,23 +1,33 @@
 package com.deappje.android.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.deappje.android.model.UiState
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
@@ -64,4 +74,52 @@ fun TextDialog(title: String, label: String, initial: String, onDismiss: () -> U
         confirmButton = { TextButton(onClick = { onSave(text.trim()) }, enabled = text.isNotBlank()) { Text(save) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+private val dayFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+
+/** A day as this phone writes it. */
+fun day(ms: Long): String = dayFormat.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+
+/** One of a few, chosen from a menu. */
+@Composable
+fun <T> Choice(label: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text("$label: ${options.firstOrNull { it.first == selected }?.second ?: ""}") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (value, title) ->
+                DropdownMenuItem(text = { Text(title) }, onClick = { onSelect(value); open = false })
+            }
+        }
+    }
+}
+
+/** A day, or none: the platform's date picker behind a button. The day is midnight in this phone's zone. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DateField(label: String, ms: Long?, allowNone: Boolean = true, onChange: (Long?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { open = true }) { Text("$label: ${ms?.let(::day) ?: "no date"}") }
+        if (ms != null && allowNone) TextButton(onClick = { onChange(null) }) { Text("Clear") }
+    }
+    if (open) {
+        val zone = ZoneId.systemDefault()
+        // The picker speaks in UTC midnights; the field in this phone's.
+        val initial = ms?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
+        val picker = rememberDatePickerState(initialSelectedDateMillis = initial)
+        DatePickerDialog(
+            onDismissRequest = { open = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    picker.selectedDateMillis?.let { utc ->
+                        onChange(Instant.ofEpochMilli(utc).atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli())
+                    }
+                    open = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+        ) { DatePicker(picker) }
+    }
 }

@@ -23,22 +23,6 @@ private fun Titles(rows: List<Triple<String, String, String?>>, empty: String) {
 }
 
 @Composable
-fun ChatSection(state: UiState, group: GroupState, run: Run) =
-    Titles(group.chat.map { Triple(it.id, it.text, byline(if (it.own) "you" else it.authorName, it.authoredAtMs, it.edited, it.pending)) }, "No messages yet.")
-
-@Composable
-fun PhotosSection(state: UiState, group: GroupState, run: Run) =
-    Titles(group.albums.map { Triple(it.id, it.title, null) }, "No albums yet.")
-
-@Composable
-fun ListsSection(state: UiState, group: GroupState, run: Run) =
-    Titles(group.lists.map { Triple(it.id, it.title, it.items.joinToString { item -> item.text }.ifEmpty { null }) }, "No lists yet.")
-
-@Composable
-fun NotesSection(state: UiState, group: GroupState, run: Run) =
-    Titles(group.notes.map { Triple(it.id, it.title.ifBlank { "Untitled note" }, null) }, "No notes yet.")
-
-@Composable
 fun CalendarSection(state: UiState, group: GroupState, run: Run) =
     Titles(group.days.flatMap { day -> day.events.map { Triple(it.id, it.title, day.date.toString()) } }, "Nothing planned yet.")
 
