@@ -328,4 +328,103 @@ final class DerivedFeatureTests: XCTestCase {
         XCTAssertFalse(mirror.isOn(g))
         XCTAssertTrue(phoneCalendar.calendars.isEmpty)
     }
+
+    func testF72Balances() async throws {
+        let (a, b, g) = try await pair("Money")
+        let moneyA = MoneyModel(context: context(a, g, role: "admin"))
+        let moneyB = MoneyModel(context: context(b, g))
+        moneyA.calendar = Days.utc
+        moneyB.calendar = Days.utc
+        let (userA, userB) = (a.userId, b.userId)
+        func day(_ n: Int64) -> Date { Date(timeIntervalSince1970: Double(n * dayMs) / 1000) }
+        try await moneyA.ensureGeneralPool()
+        let general = moneyA.generalPoolId
+        let trip = try await moneyA.createPool(title: "Ski trip")
+        let both = [Participant(userId: userA, share: 0), Participant(userId: userB, share: 0)]
+
+        // The form shows what each would bear before anything is written:
+        // the core's split of the form as it stands, the odd cent included;
+        // nothing for a form that does not hold together.
+        let dinnerForm = ExpenseDraft(description: "Dinner", amount: 10001, paidBy: userA, participants: both, split: .equal, date: day(100))
+        let preview = moneyA.shares(of: dinnerForm)
+        XCTAssertEqual(preview.map(\.userId), [userA, userB])
+        XCTAssertEqual(preview.map(\.amount), [5001, 5000], "the odd cent goes to the lower user id, says the core")
+        XCTAssertEqual(moneyA.shares(of: ExpenseDraft(description: "Nobody's", amount: 10001, paidBy: userA, participants: [], date: day(100))), [])
+        XCTAssertEqual(moneyA.shares(of: ExpenseDraft(description: "Short", amount: 9000, paidBy: userA, participants: [Participant(userId: userA, share: 4000), Participant(userId: userB, share: 4000)], split: .exact, date: day(100))), [])
+        XCTAssertEqual(moneyA.balances(of: trip)?.expenses, 0, "nothing was written")
+
+        // Written, the expense's page shows the same shares, the core's.
+        let dinner = try await moneyA.addExpense(to: trip, dinnerForm)
+        await moneyA.loadShares(of: dinner)
+        XCTAssertEqual(moneyA.expenseShares[dinner], preview)
+        let sharesFromCore = await a.core.expenseShares(groupId: g, expenseId: dinner)
+        XCTAssertEqual(moneyA.expenseShares[dinner], sharesFromCore)
+        let taxi = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Taxi", amount: 2400, paidBy: userB, participants: [Participant(userId: userA, share: 1), Participant(userId: userB, share: 2)], split: .weights, date: day(101)))
+        let rooms = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Rooms", amount: 9000, paidBy: userB, participants: [Participant(userId: userA, share: 4000), Participant(userId: userB, share: 5000)], split: .exact, date: day(102)))
+        await moneyA.loadShares(of: taxi)
+        await moneyA.loadShares(of: rooms)
+        XCTAssertEqual(moneyA.expenseShares[taxi]?.map(\.amount), [800, 1600])
+        XCTAssertEqual(moneyA.expenseShares[rooms]?.map(\.amount), [4000, 5000])
+
+        // The balances are what the core answers, the same on both phones,
+        // the general pool first.
+        await moneyB.settle()
+        let fromCore = await a.core.poolBalances(groupId: g)
+        XCTAssertEqual(moneyA.balances, fromCore)
+        XCTAssertEqual(moneyB.balances, moneyA.balances)
+        XCTAssertEqual(moneyA.balances.map(\.poolId), [general, trip])
+        XCTAssertEqual(moneyA.balances.map(\.general), [true, false])
+        XCTAssertEqual(moneyA.pools.map(MoneyModel.title(of:)), ["General", "Ski trip"])
+        let one = await a.core.balances(groupId: g, poolId: trip)
+        XCTAssertEqual(moneyA.balances(of: trip), one)
+        let pool = try XCTUnwrap(moneyA.balances(of: trip))
+        XCTAssertEqual(pool.expenses, 3)
+        XCTAssertFalse(pool.settled)
+        XCTAssertFalse(pool.archivable)
+        let euros = try XCTUnwrap(pool.currencies.first)
+        XCTAssertEqual(pool.currencies.map(\.currency), ["EUR"])
+        XCTAssertEqual(euros.total, 10001 + 2400 + 9000)
+        XCTAssertEqual(euros.balances.map(\.userId), [userA, userB])
+        // What the list says of oneself is that member's `net`, in words.
+        let netOfA = try XCTUnwrap(euros.balances.first { $0.userId == userA }).net
+        XCTAssertEqual(moneyA.myNet(in: trip).map(\.net), [netOfA])
+        XCTAssertEqual(moneyB.myNet(in: trip).map(\.net), [-netOfA])
+        XCTAssertEqual(euros.settleUp.count, 1)
+        let proposed = try XCTUnwrap(euros.settleUp.first)
+        XCTAssertEqual(proposed.amount, abs(netOfA))
+        XCTAssertFalse(moneyA.canArchive(trip))
+
+        // "Settle up": the payment the core names, written down once it was
+        // made, makes the pool settled on both phones, and archivable.
+        let settlement = try await moneyB.record(proposed, in: trip, currency: "EUR", date: day(103))
+        XCTAssertEqual(moneyB.snapshot[settlement]?.body.settlement, Settlement(from: proposed.from, to: proposed.to, amount: proposed.amount, currency: "EUR", date: 103 * dayMs))
+        await moneyA.settle()
+        for money in [moneyA, moneyB] {
+            let settled = try XCTUnwrap(money.balances(of: trip))
+            XCTAssertTrue(settled.settled)
+            XCTAssertTrue(settled.archivable)
+            XCTAssertEqual(settled.currencies.first?.settleUp, [])
+            XCTAssertEqual(money.myNet(in: trip).map(\.net), [0])
+            XCTAssertTrue(money.canArchive(trip))
+        }
+        // The general pool is never archivable; a viewer is offered nothing.
+        XCTAssertEqual(moneyA.balances(of: general)?.archivable, false)
+        XCTAssertFalse(moneyA.canArchive(general))
+        let viewer = MoneyModel(context: context(a, g, role: "viewer"))
+        await viewer.load()
+        XCTAssertFalse(viewer.canArchive(trip))
+
+        // A pool put away sorts last; a new expense in it makes it
+        // unsettled again.
+        let dinners = try await moneyA.createPool(title: "Dinners")
+        XCTAssertEqual(moneyA.balances.map(\.poolId), [general, trip, dinners])
+        try await moneyA.setArchived(trip, true)
+        XCTAssertEqual(moneyA.balances.map(\.poolId), [general, dinners, trip])
+        XCTAssertEqual(moneyA.pools.map(MoneyModel.title(of:)), ["General", "Dinners", "Ski trip"])
+        _ = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Late bill", amount: 1000, paidBy: userA, participants: both, date: day(104)))
+        XCTAssertEqual(moneyA.balances(of: trip)?.settled, false)
+        XCTAssertEqual(moneyA.balances(of: trip)?.archivable, false)
+        await moneyB.settle()
+        XCTAssertEqual(moneyB.balances, moneyA.balances)
+    }
 }

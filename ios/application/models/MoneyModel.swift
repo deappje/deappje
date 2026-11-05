@@ -37,9 +37,12 @@ public struct ExpenseDraft: Equatable, Sendable {
     }
 }
 
-/// One group's money: the pools, the general pool first, and in each its
-/// expenses and settlements as they were entered. What anyone owes is the
-/// core's balance derivation and is not shown until it exists.
+/// One group's money: the pools in the core's order (the general pool,
+/// the open ones, the ones put away), and in each its expenses and
+/// settlements. What anyone bears of an expense, what anyone is owed, who
+/// would pay whom to settle and whether a pool may be put away are the
+/// core's (`poolBalances`, `expenseShares`, `splitExpense`): the model
+/// shows them and writes what the person does about them.
 @MainActor
 @Observable
 public final class MoneyModel: SectionModel {
@@ -51,13 +54,65 @@ public final class MoneyModel: SectionModel {
         core.generalPoolId(groupId: groupId)
     }
 
-    /// The pools, the general pool first, the others oldest first.
-    public var pools: [ObjectView] {
-        let general = generalPoolId
-        return snapshot.all(.expensePool).sorted { a, b in
-            if (a.id == general) != (b.id == general) { return a.id == general }
-            return GroupSnapshot.oldestFirst(a, b)
+    /// Every pool with its balances, as the core answered them: the
+    /// general pool first, then the open pools, then the ones put away.
+    public private(set) var balances: [PoolBalances] = []
+    /// What each participant bears of the expenses looked at, as the core
+    /// splits them.
+    public private(set) var expenseShares: [Uuid: [ExpenseShare]] = [:]
+
+    /// Reads the group, then its pools' balances out of the core.
+    public override func load() async {
+        await super.load()
+        balances = await core.poolBalances(groupId: groupId)
+        var shares: [Uuid: [ExpenseShare]] = [:]
+        for expense in expenseShares.keys where snapshot[expense] != nil {
+            shares[expense] = await core.expenseShares(groupId: groupId, expenseId: expense)
         }
+        expenseShares = shares
+    }
+
+    /// The pools in the core's order.
+    public var pools: [ObjectView] {
+        balances.compactMap { snapshot[$0.poolId] }
+    }
+
+    /// One pool's balances.
+    public func balances(of pool: Uuid) -> PoolBalances? {
+        balances.first { $0.poolId == pool }
+    }
+
+    /// Whether the screen offers to put a pool away: when the core says
+    /// it may be, which it never says of the general pool.
+    public func canArchive(_ pool: Uuid) -> Bool {
+        context.canWrite && (balances(of: pool)?.archivable ?? false)
+    }
+
+    /// What the signed-in member is owed in a pool, per currency
+    /// (negative: what they owe), as the core counts it.
+    public func myNet(in pool: Uuid) -> [(currency: String, net: Int64)] {
+        (balances(of: pool)?.currencies ?? []).compactMap { currency in
+            currency.balances.first { $0.userId == userId }.map { (currency.currency, $0.net) }
+        }
+    }
+
+    /// Reads what each participant bears of an expense out of the core.
+    public func loadShares(of expense: Uuid) async {
+        expenseShares[expense] = await core.expenseShares(groupId: groupId, expenseId: expense)
+    }
+
+    /// What each participant would bear of an expense that is still a
+    /// form, as the core splits it; none while the form does not hold
+    /// together.
+    public func shares(of draft: ExpenseDraft) -> [ExpenseShare] {
+        splitExpense(expense: expense(from: draft))
+    }
+
+    /// Writes down one of the payments the core proposes to settle a pool,
+    /// as made today.
+    @discardableResult
+    public func record(_ transfer: Transfer, in pool: Uuid, currency: String, date: Date = Date()) async throws -> Uuid {
+        try await addSettlement(to: pool, from: transfer.from, to: transfer.to, amount: transfer.amount, currency: currency, date: date)
     }
 
     /// The pool's title.
