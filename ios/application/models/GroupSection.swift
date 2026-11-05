@@ -63,8 +63,9 @@ public final class GroupScreenModel {
     public let money: MoneyModel
     public let places: PlacesModel
 
-    public init(context: GroupContext) {
+    public init(context: GroupContext, section: GroupSection = .timeline) {
         self.context = context
+        self.section = section
         timeline = TimelineModel(context: context)
         chat = ChatModel(context: context)
         photos = PhotosModel(context: context)

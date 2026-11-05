@@ -4,16 +4,17 @@ import SwiftUI
 /// One group: its title, under it the scrolling bar of sections in their
 /// fixed order (docs/01-deappje/07-shells.md, "Screen map"), and the open
 /// section. A device without the group's keys sees its code instead.
-struct GroupScreen: View {
+public struct GroupScreen: View {
     @Bindable var model: AppModel
     let groupId: Uuid
     @State private var screen: GroupScreenModel
     @State private var inviteLink: String?
 
-    init(model: AppModel, groupId: Uuid) {
+    /// `section` is the one to open on; the timeline unless said.
+    public init(model: AppModel, groupId: Uuid, section: GroupSection = .timeline) {
         self.model = model
         self.groupId = groupId
-        _screen = State(initialValue: GroupScreenModel(context: model.context(for: groupId)))
+        _screen = State(initialValue: GroupScreenModel(context: model.context(for: groupId), section: section))
     }
 
     private var group: GroupView? {
@@ -24,7 +25,7 @@ struct GroupScreen: View {
         group?.holdsKeys ?? false
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(spacing: 0) {
             if holdsKeys {
                 SectionBar(sections: screen.sections, selected: screen.section) { section in
@@ -44,6 +45,7 @@ struct GroupScreen: View {
                 }
             }
         }
+        .environment(model)
         .navigationTitle(model.groupNames[groupId] ?? "Group")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -79,13 +81,13 @@ struct GroupScreen: View {
         case .timeline:
             TimelineView(timeline: screen.timeline)
         case .chat:
-            TitleList(titles: screen.chat.messages.map { $0.body.message?.text ?? "" }, empty: "No messages yet")
+            ChatView(chat: screen.chat)
         case .photos:
-            TitleList(titles: screen.photos.albums.map { $0.body.album?.title ?? "" }, empty: "No albums yet")
+            PhotosView(photos: screen.photos)
         case .lists:
-            TitleList(titles: screen.lists.lists.map { $0.body.todoList?.title ?? "" }, empty: "No lists yet")
+            ListsView(lists: screen.lists)
         case .notes:
-            TitleList(titles: screen.notes.notes.map { $0.body.note?.title ?? "" }, empty: "No notes yet")
+            NotesView(notes: screen.notes)
         case .calendar:
             TitleList(titles: screen.calendar.events.map { $0.body.event?.title ?? "" }, empty: "No events yet")
         case .polls:
@@ -131,6 +133,7 @@ struct SectionBar: View {
             .onChange(of: selected) { _, section in
                 withAnimation { proxy.scrollTo(section, anchor: .center) }
             }
+            .onAppear { proxy.scrollTo(selected, anchor: .center) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sections")

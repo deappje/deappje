@@ -60,13 +60,14 @@ public final class World: @unchecked Sendable {
     public static let origin = "https://app.example"
 
     public let server: ModelServer
-    public let clock = TickingClock(nowMs: 1_700_000_000_000)
+    public let clock: TickingClock
     private let lock = NSLock()
     private var phones: UInt64 = 0
     private var people = 0
 
-    public init(seed: UInt8) {
+    public init(seed: UInt8, nowMs: Int64 = 1_700_000_000_000) {
         server = ModelServer.open(baseUrl: World.origin, seed: Data(repeating: seed, count: 32))
+        clock = TickingClock(nowMs: nowMs)
     }
 
     private func nextPhone() -> UInt64 {

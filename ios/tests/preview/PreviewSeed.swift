@@ -1,0 +1,64 @@
+import CoreGraphics
+import DeappjeApp
+import DeappjeCore
+import Foundation
+import ImageIO
+import TestSupport
+import UniformTypeIdentifiers
+
+/// The preview's group: two members, something in every section, written
+/// through the same core calls the screens make.
+enum PreviewSeed {
+    struct Seeded {
+        let me: Phone
+        let other: Phone
+        let group: Uuid
+    }
+
+    /// A picture to look at: a diagonal gradient between two colours.
+    static func picture(_ width: Int, _ height: Int, from: (CGFloat, CGFloat, CGFloat), to: (CGFloat, CGFloat, CGFloat)) -> Data {
+        let space = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let colors = [CGColor(red: from.0, green: from.1, blue: from.2, alpha: 1), CGColor(red: to.0, green: to.1, blue: to.2, alpha: 1)] as CFArray
+        let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1])!
+        context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height), options: [])
+        let out = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return out as Data
+    }
+
+    @MainActor
+    static func make(_ world: World) async throws -> Seeded {
+        let (userA, userB, _) = world.users()
+        let me = try await world.phone(userA)
+        let other = try await world.phone(userB)
+        let g = try await newGroup(me, "Weekend crew")
+        try await addMember(me, other, g)
+        _ = try await me.core.createObject(groupId: g, parentId: nil, body: .memberProfile(MemberProfile(displayName: "Anna", avatar: Data(), birthday: Birthday(month: 5, day: 17, year: nil))))
+        _ = try await other.core.createObject(groupId: g, parentId: nil, body: .memberProfile(MemberProfile(displayName: "Bob", avatar: Data(), birthday: nil)))
+        try await syncAll(me, other, me)
+
+        let mine = GroupContext(core: me.core, groupId: g, userId: userA, role: "admin")
+        let theirs = GroupContext(core: other.core, groupId: g, userId: userB, role: "member")
+        let sunset = try Media.prepare(picture(1600, 1200, from: (0.98, 0.55, 0.2), to: (0.35, 0.15, 0.5)), quality: .standard)
+        let sea = try Media.prepare(picture(1200, 1600, from: (0.1, 0.5, 0.8), to: (0.8, 0.95, 1)), quality: .standard)
+
+        // Timeline.
+        let timelineB = TimelineModel(context: theirs)
+        let timelineA = TimelineModel(context: mine)
+        _ = try await timelineA.post("Who is in for the lake on Saturday?")
+        world.clock.advance(ms: 20 * 60 * 1000)
+        let photoPost = try await timelineB.post("Last time looked like this", photos: [sunset, sea])
+        await timelineA.settle()
+        _ = try await timelineA.comment(on: photoPost, text: "That light!")
+        _ = try await timelineA.react(to: photoPost, emoji: "❤️")
+        _ = try await timelineB.react(to: photoPost, emoji: "🎉")
+        world.clock.advance(ms: 20 * 60 * 1000)
+
+        try await seedSections(world, me: me, other: other, g: g, mine: mine, theirs: theirs, pictures: [sunset, sea])
+        try await syncAll(me, other, me)
+        return Seeded(me: me, other: other, group: g)
+    }
+}

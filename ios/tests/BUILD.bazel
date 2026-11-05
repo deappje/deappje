@@ -45,6 +45,33 @@ ios_application(
     deps = [":host_lib"],
 )
 
+# The app's screens over the in-memory server with a seeded group, to look
+# at on the simulator (ios/README.md, "Looking at the screens"). Never
+# shipped: testonly, its own bundle id, no entitlements (its seams are in
+# memory).
+swift_library(
+    name = "preview_lib",
+    testonly = True,
+    srcs = glob(["preview/*.swift"]),
+    module_name = "DeappjePreview",
+    target_compatible_with = IOS_ONLY,
+    deps = [
+        ":support",
+        "//ios/application",
+    ],
+)
+
+ios_application(
+    name = "preview",
+    testonly = True,
+    bundle_id = "nl.deappje.preview",
+    families = ["iphone"],
+    infoplists = ["preview/Info.plist"],
+    minimum_os_version = MINIMUM_OS_VERSION,
+    target_compatible_with = IOS_ONLY,
+    deps = [":preview_lib"],
+)
+
 # The seams a test gives a core: memory, a fixed clock, seeded entropy, and
 # a device signed in through the model server's token.
 swift_library(

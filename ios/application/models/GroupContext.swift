@@ -131,6 +131,9 @@ public class SectionModel {
     /// What the last write was refused with, for the screen; nil once a
     /// write went through.
     public var lastError: String?
+    /// The group's members as the server last listed them: who a todo is
+    /// for, who shares an expense. Read by `loadMembers`.
+    public private(set) var members: [Membership] = []
 
     public init(context: GroupContext) {
         self.context = context
@@ -143,6 +146,14 @@ public class SectionModel {
     /// Reads the group out of the core's store.
     public func load() async {
         snapshot = await context.snapshot()
+    }
+
+    /// Asks the server who is in the group. What was listed before stays
+    /// when the server cannot be reached.
+    public func loadMembers() async {
+        if let listed = try? await core.listMembers(groupId: groupId) {
+            members = listed
+        }
     }
 
     /// Pulls and pushes, then reads again.

@@ -1,10 +1,14 @@
 import SwiftUI
 
 /// The screen for the session's state.
-struct RootView: View {
+public struct RootView: View {
     @Bindable var model: AppModel
 
-    var body: some View {
+    public init(model: AppModel) {
+        self.model = model
+    }
+
+    public var body: some View {
         switch model.screen {
         case .starting:
             ProgressView("deappje")
@@ -14,6 +18,7 @@ struct RootView: View {
             NavigationStack {
                 GroupsView(model: model)
             }
+            .environment(model)
         }
     }
 }

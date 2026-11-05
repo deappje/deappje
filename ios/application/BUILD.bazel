@@ -11,11 +11,29 @@ deployment_swift(
 
 swift_library(
     name = "application",
-    srcs = glob(["**/*.swift"]) + [":deployment"],
+    srcs = glob(
+        ["**/*.swift"],
+        exclude = ["entry/**"],
+    ) + [":deployment"],
     module_name = "DeappjeApp",
     target_compatible_with = IOS_ONLY,
     visibility = ["//ios:__subpackages__"],
     deps = [
+        "//ios/core",
+        "//ios/shell",
+    ],
+)
+
+# The app's entry point, apart from the library: `@main` is one symbol, and
+# the preview app under //ios/tests brings its own over the same screens.
+swift_library(
+    name = "entry",
+    srcs = glob(["entry/*.swift"]),
+    module_name = "DeappjeMain",
+    target_compatible_with = IOS_ONLY,
+    visibility = ["//ios:__pkg__"],
+    deps = [
+        ":application",
         "//ios/core",
         "//ios/shell",
     ],

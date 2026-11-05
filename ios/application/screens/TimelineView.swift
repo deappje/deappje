@@ -20,7 +20,7 @@ struct TimelineView: View {
                     if !TimelineModel.text(of: post).isEmpty {
                         Text(TimelineModel.text(of: post))
                     }
-                    PhotoStrip(photos: timeline.photos(of: post.id))
+                    PhotoStrip(model: timeline, photos: timeline.photos(of: post.id))
                     ObjectByline(object: post, author: timeline.authorName(post))
                     FeedbackView(model: timeline, target: post.id)
                 }
@@ -66,6 +66,9 @@ extension ObjectView: @retroactive Identifiable {}
 struct ObjectByline: View {
     let object: ObjectView
     let author: String
+    /// Whether a later edit is said. Not for a photo: its file reference
+    /// is written into it after the upload, which is no edit to a person.
+    var marksEdits = true
 
     var body: some View {
         HStack(spacing: 6) {
@@ -75,7 +78,7 @@ struct ObjectByline: View {
                 Image(systemName: "clock")
                     .accessibilityLabel("Not sent yet")
             }
-            if object.editedAtMs > object.authoredAtMs {
+            if marksEdits, object.editedAtMs > object.authoredAtMs {
                 Text("edited")
             }
         }
@@ -146,6 +149,8 @@ struct EditTextSheet: View {
     let title: String
     let prompt: String
     @State var text: String
+    /// Whether nothing is something to save (a caption taken off).
+    var allowEmpty = false
     let save: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -167,7 +172,7 @@ struct EditTextSheet: View {
                             dismiss()
                         }
                     }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!allowEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

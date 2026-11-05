@@ -122,19 +122,38 @@ struct ThumbnailView: View {
     }
 }
 
-/// The photos under a post or a message, side by side.
+/// The photos under a post or a message, side by side; a tap opens one
+/// full size.
 struct PhotoStrip: View {
+    let model: SectionModel
     let photos: [ObjectView]
+    @State private var showing: ObjectView?
 
     var body: some View {
         if !photos.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(photos, id: \.id) { photo in
-                        ThumbnailView(photo: photo)
-                            .frame(width: 120, height: 120)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Button {
+                            showing = photo
+                        } label: {
+                            ThumbnailView(photo: photo)
+                                .frame(width: 120, height: 120)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens the photo")
                     }
+                }
+            }
+            .sheet(item: $showing) { photo in
+                NavigationStack {
+                    PhotoPage(model: model, photoId: photo.id)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { showing = nil }
+                            }
+                        }
                 }
             }
         }

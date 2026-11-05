@@ -1,3 +1,5 @@
+import DeappjeApp
+import DeappjeShell
 import SwiftUI
 
 /// The app: one model over one core, the push delegate, and the schedule

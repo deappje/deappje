@@ -159,4 +159,285 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(timelineB.posts.map(\.id), [own])
         XCTAssertEqual(timelineB.snapshot.all(.photo), [])
     }
+
+    func testF67Chat() async throws {
+        let (a, b, g) = try await pair("Chat")
+        let chatA = ChatModel(context: context(a, g))
+        let chatB = ChatModel(context: context(b, g))
+        func texts(_ chat: ChatModel) -> [String] { chat.messages.map(ChatModel.text(of:)) }
+
+        // Messages oldest first, on both phones.
+        let m1 = try await chatA.send("Anyone up for dinner on Friday? I can book the place on the corner if we are six or fewer, otherwise we need the back room.")
+        await chatB.settle()
+        let m2 = try await chatB.send("second")
+        await chatA.settle()
+        let m3 = try await chatA.send("third")
+        XCTAssertEqual(chatA.messages.map(\.id), [m1, m2, m3])
+        await chatB.settle()
+        XCTAssertEqual(chatB.messages.map(\.id), [m1, m2, m3])
+
+        // A reply shows its parent's excerpt: the start of what it answers.
+        let reply = try await chatB.send("count me in", replyTo: m1)
+        XCTAssertEqual(chatB.messages.map(\.id), [m1, m2, m3, reply])
+        let shown = try XCTUnwrap(chatB.messages.last)
+        XCTAssertTrue(chatB.isReply(shown))
+        XCTAssertEqual(chatB.repliedTo(shown)?.id, m1)
+        let excerpt = try XCTUnwrap(chatB.replyExcerpt(of: shown))
+        XCTAssertEqual(excerpt, String(ChatModel.text(of: chatB.messages[0]).prefix(ChatModel.excerptLength)) + "…")
+        XCTAssertEqual(excerpt.count, ChatModel.excerptLength + 1)
+        XCTAssertEqual(shown.parentId, m1, "a reply hangs under its thread's first message")
+        XCTAssertNil(chatB.replyExcerpt(of: chatB.messages[1]), "a message that answers nothing quotes nothing")
+        XCTAssertFalse(chatB.isReply(chatB.messages[1]))
+        await chatA.settle()
+        XCTAssertEqual(chatA.replyExcerpt(of: try XCTUnwrap(chatA.messages.last)), excerpt)
+        // A reply to a reply stays in the same thread and quotes the reply.
+        let nested = try await chatA.send("six then", replyTo: reply)
+        let last = try XCTUnwrap(chatA.messages.last)
+        XCTAssertEqual(last.id, nested)
+        XCTAssertEqual(last.parentId, m1)
+        XCTAssertEqual(chatA.replyExcerpt(of: last), "count me in")
+
+        // Edit and delete on own messages only.
+        XCTAssertEqual(chatA.messages.map(chatA.canChange), [true, false, true, false, true])
+        await chatB.settle()
+        XCTAssertEqual(chatB.messages.map(chatB.canChange), [false, true, false, true, false])
+        try await chatB.edit(reply, text: "count me in, plus one")
+        XCTAssertEqual(chatB.repliedTo(try XCTUnwrap(chatB.messages.first { $0.id == reply }))?.id, m1, "an edit keeps what the message answers")
+        await chatA.settle()
+        XCTAssertEqual(texts(chatA)[3], "count me in, plus one")
+        XCTAssertGreaterThan(chatA.messages[3].editedAtMs, chatA.messages[3].authoredAtMs)
+        do {
+            try await chatA.edit(m2, text: "A's words")
+            XCTFail("another member's message was edited")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.kind, "forbidden")
+        }
+        XCTAssertEqual(texts(chatA)[1], "second")
+
+        // A picture goes with a message, as its child.
+        let picture = image(3)
+        let withPhoto = try await chatA.send("the menu", photos: [picture])
+        await chatB.settle()
+        XCTAssertEqual(chatB.photos(of: withPhoto).map { $0.body.photo?.thumbnail }, [picture.thumbnail])
+
+        // Deleting one's own; a reply whose parent is gone quotes nothing.
+        try await chatA.delete(m3)
+        XCTAssertEqual(chatA.messages.map(\.id), [m1, m2, reply, nested, withPhoto])
+        try await chatB.delete(reply)
+        await chatA.settle()
+        let orphan = try XCTUnwrap(chatA.messages.first { $0.id == nested })
+        XCTAssertTrue(chatA.isReply(orphan))
+        XCTAssertNil(chatA.replyExcerpt(of: orphan))
+        await chatB.settle()
+        XCTAssertEqual(chatB.messages.map(\.id), [m1, m2, nested, withPhoto])
+    }
+
+    func testF68Photos() async throws {
+        let (a, b, g) = try await pair("Albums")
+        let photosA = PhotosModel(context: context(a, g))
+        let photosB = PhotosModel(context: context(b, g))
+
+        // Albums with their covers: a new album names none.
+        let summer = try await photosA.createAlbum(title: "Summer")
+        a.clock.advance(ms: 1_000)
+        let winter = try await photosA.createAlbum(title: "Winter")
+        XCTAssertEqual(photosA.albums.map(PhotosModel.title(of:)), ["Winter", "Summer"], "newest first")
+        XCTAssertEqual(photosA.albums.map { photosA.cover(of: $0)?.id }, [nil, nil])
+        await photosB.settle()
+        XCTAssertEqual(photosB.albums.map(\.id), [winter, summer])
+
+        // A photo added to an album shows in it, on both phones.
+        let beach = try await photosB.addPhoto(image(1), to: summer, caption: "beach")
+        let hills = try await photosB.addPhoto(image(2), to: summer, caption: "hills")
+        XCTAssertEqual(photosB.photos(in: summer).map(\.id), [beach, hills])
+        XCTAssertEqual(photosB.photos(in: winter), [])
+        await photosA.settle()
+        XCTAssertEqual(photosA.photos(in: summer).map { $0.body.photo?.caption }, ["beach", "hills"])
+        XCTAssertEqual(photosA.photos(in: summer).map { $0.body.photo?.thumbnail }, [image(1).thumbnail, image(2).thumbnail])
+        let full = try await photosA.fullImage(of: hills)
+        XCTAssertEqual(full, image(2).full)
+        XCTAssertEqual(photosA.cover(of: try XCTUnwrap(photosA.albums.last))?.id, nil, "photos alone make no cover")
+
+        // Setting the cover changes the album's tile, for everyone.
+        try await photosA.setCover(of: summer, to: hills)
+        let tileA = try XCTUnwrap(photosA.albums.first { $0.id == summer })
+        XCTAssertEqual(photosA.cover(of: tileA)?.id, hills)
+        XCTAssertEqual(photosA.cover(of: tileA)?.body.photo?.thumbnail, image(2).thumbnail)
+        await photosB.settle()
+        let tileB = try XCTUnwrap(photosB.albums.first { $0.id == summer })
+        XCTAssertEqual(photosB.cover(of: tileB)?.id, hills)
+        // Another member changes it, and renames the album: both hold.
+        try await photosB.setCover(of: summer, to: beach)
+        try await photosB.rename(summer, title: "Summer 2026")
+        await photosA.settle()
+        let renamed = try XCTUnwrap(photosA.albums.first { $0.id == summer })
+        XCTAssertEqual(PhotosModel.title(of: renamed), "Summer 2026")
+        XCTAssertEqual(photosA.cover(of: renamed)?.id, beach)
+
+        // A photo full size has its caption, comments and reactions.
+        try await photosA.setCaption(beach, caption: "the beach at six")
+        _ = try await photosA.comment(on: beach, text: "cold water")
+        _ = try await photosA.react(to: beach, emoji: "😂")
+        await photosB.settle()
+        XCTAssertEqual(photosB.snapshot[beach]?.body.photo?.caption, "the beach at six")
+        XCTAssertEqual(photosB.snapshot[beach]?.body.photo?.thumbnail, image(1).thumbnail, "the caption is the photo's one editable part")
+        XCTAssertEqual(photosB.comments(of: beach).map { $0.body.comment?.text }, ["cold water"])
+        XCTAssertEqual(photosB.reactions(of: beach).map { $0.body.reaction?.emoji }, ["😂"])
+
+        // A cover that is deleted leaves the tile without one; an album's
+        // delete takes its photos.
+        try await photosB.delete(beach)
+        await photosA.settle()
+        XCTAssertNil(photosA.cover(of: try XCTUnwrap(photosA.albums.first { $0.id == summer })))
+        XCTAssertEqual(photosA.photos(in: summer).map(\.id), [hills])
+        XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(beach)/full"))
+        try await photosA.delete(summer)
+        await photosB.settle()
+        XCTAssertEqual(photosB.albums.map(\.id), [winter])
+        XCTAssertEqual(photosB.snapshot.all(.photo), [])
+    }
+
+    func testF69Lists() async throws {
+        let (a, b, g) = try await pair("Lists")
+        let listsA = ListsModel(context: context(a, g))
+        let listsB = ListsModel(context: context(b, g))
+        func texts(_ lists: ListsModel, _ list: Uuid) -> [String] { lists.items(of: list).compactMap { $0.body.todoItem?.text } }
+        func done(_ lists: ListsModel, _ list: Uuid) -> [Bool] { lists.items(of: list).compactMap { $0.body.todoItem?.done } }
+
+        let shopping = try await listsA.createList(title: "Shopping")
+        let milk = try await listsA.addItem(to: shopping, text: "milk")
+        let eggs = try await listsA.addItem(to: shopping, text: "eggs")
+        let bread = try await listsA.addItem(to: shopping, text: "bread", assignee: b.userId, due: 20 * dayMs)
+        XCTAssertEqual(listsA.lists.map(ListsModel.title(of:)), ["Shopping"])
+        // The items in `pos` order: each new one goes to the end.
+        XCTAssertEqual(texts(listsA, shopping), ["milk", "eggs", "bread"])
+        XCTAssertEqual(listsA.items(of: shopping).compactMap { $0.body.todoItem?.pos }, [1, 2, 3])
+        await listsB.settle()
+        XCTAssertEqual(texts(listsB, shopping), ["milk", "eggs", "bread"])
+        let forB = try XCTUnwrap(listsB.snapshot[bread]?.body.todoItem)
+        XCTAssertEqual(forB.assignee, b.userId)
+        XCTAssertEqual(forB.due, 20 * dayMs)
+
+        // A tick toggles, and the other phone sees it; again unticks.
+        try await listsB.toggle(eggs)
+        XCTAssertEqual(done(listsB, shopping), [false, true, false])
+        await listsA.settle()
+        XCTAssertEqual(done(listsA, shopping), [false, true, false])
+        try await listsA.toggle(eggs)
+        await listsB.settle()
+        XCTAssertEqual(done(listsB, shopping), [false, false, false])
+
+        // A reorder holds after a sync: bread to the top, on both phones.
+        try await listsA.move(bread, to: 0)
+        XCTAssertEqual(texts(listsA, shopping), ["bread", "milk", "eggs"])
+        await listsB.settle()
+        XCTAssertEqual(texts(listsB, shopping), ["bread", "milk", "eggs"])
+        // Between two others, and to the end; never a duplicate.
+        try await listsB.move(bread, to: 1)
+        XCTAssertEqual(texts(listsB, shopping), ["milk", "bread", "eggs"])
+        try await listsB.move(milk, to: 2)
+        XCTAssertEqual(texts(listsB, shopping), ["bread", "eggs", "milk"])
+        await listsA.settle()
+        XCTAssertEqual(texts(listsA, shopping), ["bread", "eggs", "milk"])
+        XCTAssertEqual(listsA.snapshot.all(.todoItem).count, 3)
+        // A move changes the place and nothing else of the item.
+        let moved = try XCTUnwrap(listsA.snapshot[bread]?.body.todoItem)
+        XCTAssertEqual(moved.assignee, b.userId)
+        XCTAssertEqual(moved.due, 20 * dayMs)
+
+        // Text, assignee and due are edited together; the place stays.
+        try await listsA.update(eggs, text: "a dozen eggs", assignee: a.userId, due: nil)
+        await listsB.settle()
+        XCTAssertEqual(texts(listsB, shopping), ["bread", "a dozen eggs", "milk"])
+        XCTAssertEqual(listsB.snapshot[eggs]?.body.todoItem?.assignee, a.userId)
+        // The members a todo can be for are the group's.
+        await listsA.loadMembers()
+        XCTAssertEqual(listsA.members.map(\.userId), [a.userId, b.userId])
+
+        // An item is deleted; a list's delete takes its items.
+        try await listsB.delete(milk)
+        await listsA.settle()
+        XCTAssertEqual(texts(listsA, shopping), ["bread", "a dozen eggs"])
+        try await listsA.rename(shopping, title: "Groceries")
+        try await listsA.delete(shopping)
+        await listsB.settle()
+        XCTAssertEqual(listsB.lists, [])
+        XCTAssertEqual(listsB.snapshot.all(.todoItem), [])
+    }
+
+    func testF80Notes() async throws {
+        let (a, b, g) = try await pair("Notes")
+        let notesA = NotesModel(context: context(a, g))
+        let notesB = NotesModel(context: context(b, g))
+
+        // The notes by title, whatever order they were made in.
+        let plan = try await notesA.createNote(title: "plan for Saturday")
+        _ = try await notesA.createNote(title: "Zoo tickets")
+        _ = try await notesB.createNote(title: "Addresses")
+        await notesA.settle()
+        await notesB.settle()
+        XCTAssertEqual(notesA.notes.map(NotesModel.title(of:)), ["Addresses", "plan for Saturday", "Zoo tickets"])
+        XCTAssertEqual(notesB.notes.map(\.id), notesA.notes.map(\.id))
+
+        // The editor: what one phone saves the other opens.
+        let editorA = notesA.editor(for: plan)
+        await editorA.open()
+        XCTAssertEqual(editorA.text, "")
+        XCTAssertFalse(editorA.isDirty)
+        editorA.text = "milk\n"
+        XCTAssertTrue(editorA.isDirty)
+        try await editorA.save()
+        XCTAssertFalse(editorA.isDirty)
+        await notesB.settle()
+        let editorB = notesB.editor(for: plan)
+        await editorB.open()
+        XCTAssertEqual(editorB.text, "milk\n")
+
+        // An edit saved on one device and another on a second merge after
+        // both sync: B has not seen A's when it saves its own.
+        editorA.text = "milk\neggs\n"
+        try await editorA.save()
+        editorB.text = "bread\nmilk\n"
+        try await editorB.save()
+        XCTAssertEqual(editorB.text, "bread\nmilk\neggs\n", "B's save pulled A's update: the editor shows both")
+        XCTAssertFalse(editorB.isDirty)
+        await notesA.settle()
+        await editorA.refresh()
+        XCTAssertEqual(editorA.text, "bread\nmilk\neggs\n")
+        XCTAssertFalse(editorA.isDirty)
+        let stored = try await a.core.readNote(groupId: g, noteId: plan)
+        XCTAssertEqual(stored, "bread\nmilk\neggs\n")
+
+        // Nothing changed, nothing written.
+        let updates = notesA.snapshot.children(of: plan, .noteUpdate).count
+        let wrote = try await editorA.commit()
+        XCTAssertFalse(wrote)
+        await notesA.load()
+        XCTAssertEqual(notesA.snapshot.children(of: plan, .noteUpdate).count, updates)
+
+        // The app saves the open editor before every sync, so what a person
+        // typed is in the outbox before another device's words are pulled.
+        let model = await appModel(a)
+        let hooked = NotesModel(context: model.context(for: g)).editor(for: plan)
+        await hooked.open()
+        model.beforeSync = { _ = try? await hooked.commit() }
+        hooked.text = "bread\nmilk\neggs\nbutter\n"
+        editorB.text = "tea\nbread\nmilk\neggs\n"
+        try await editorB.save()
+        await model.sync()
+        await hooked.refresh()
+        XCTAssertEqual(hooked.text, "tea\nbread\nmilk\neggs\nbutter\n")
+        await notesB.settle()
+        await editorB.refresh()
+        XCTAssertEqual(editorB.text, "tea\nbread\nmilk\neggs\nbutter\n")
+
+        // A title is renamed beside the body; a deleted note leaves the list.
+        try await notesB.rename(plan, title: "Plan B")
+        await notesA.settle()
+        XCTAssertEqual(notesA.notes.map(NotesModel.title(of:)), ["Addresses", "Plan B", "Zoo tickets"])
+        try await notesA.delete(plan)
+        await notesB.settle()
+        XCTAssertEqual(notesB.notes.map(NotesModel.title(of:)), ["Addresses", "Zoo tickets"])
+        XCTAssertEqual(notesB.snapshot.all(.noteUpdate), [])
+    }
 }

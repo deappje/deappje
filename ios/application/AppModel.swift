@@ -67,6 +67,10 @@ public final class AppModel: WakeUpTarget {
     /// Set by the app: asks the system for a push token (a silent push
     /// needs no permission). Nil in tests.
     public var registerForPush: (@MainActor () -> Void)?
+    /// Set by a screen that holds something unsaved (the note editor):
+    /// run before every sync, so what the person typed is in the outbox
+    /// before anything is pulled.
+    public var beforeSync: (@MainActor () async -> Void)?
 
     private let browser: LoginBrowser
     private var syncLoop: Task<Void, Never>?
@@ -179,6 +183,7 @@ public final class AppModel: WakeUpTarget {
     /// outbox for the next sync.
     public func sync() async {
         guard case .signedIn = state else { return }
+        await beforeSync?()
         do {
             let report = try await core.sync()
             offline = false
