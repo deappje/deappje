@@ -41,7 +41,7 @@ class PlacesFeatureTest : HostCoreTest() {
         val appB = app(b)
         for (app in listOf(appA, appB)) {
             app.open(Screen.Group(g))
-            app.showSection(Section.Places)
+            app.showSection(Section.Map)
         }
         fun places() = appA.state.value.group!!.places
 

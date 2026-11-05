@@ -23,6 +23,8 @@ data class MessageRow(
     val photos: List<PhotoRow>,
     /** Whether replies hang in its thread: they go with it when it is deleted (the core's cascade). */
     val hasReplies: Boolean,
+    /** Whether edit and delete are offered: on one's own, and to a viewer never. */
+    val editable: Boolean = own,
 )
 
 /** How much of a quoted message a reply shows. */
@@ -44,7 +46,7 @@ internal fun chat(held: Held): List<MessageRow> = held.objects
             }
             MessageRow(
                 o.id, message.v1.text, o.author, held.name(o.author), held.own(o), o.authoredAtMs, o.editedAtMs > o.authoredAtMs, o.pending,
-                quoted, held.photos(o.id), held.under(o.id).any { it.body is ObjectBody.Message },
+                quoted, held.photos(o.id), held.under(o.id).any { it.body is ObjectBody.Message }, held.editable(o),
             )
         }
     }

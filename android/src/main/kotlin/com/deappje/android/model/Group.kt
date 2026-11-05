@@ -21,7 +21,9 @@ enum class Section(val title: String) {
     Calendar("Calendar"),
     Polls("Polls"),
     Money("Money"),
-    Places("Places"),
+
+    /** The recommendations as a list today; the map itself and live positions come with docs/01-deappje/08-map.md. */
+    Map("Map"),
 }
 
 /** What of a group is on the screen: its sections, or one of the pages beside them. */
@@ -81,6 +83,9 @@ data class GroupState(
     /** An admin changes roles and removes members; the server refuses anyone else. */
     val isAdmin: Boolean get() = role == "admin"
 
+    /** An invite is an admin's to make (07-shells.md, "What every shell writes the same"). */
+    val canInvite: Boolean get() = isAdmin
+
     val album: AlbumRow? get() = albums.firstOrNull { it.id == openAlbum }
 
     val list: TodoListRow? get() = lists.firstOrNull { it.id == openList }
@@ -105,7 +110,7 @@ class OpenFile(val objectId: Uuid, val bytes: ByteArray)
  * The objects of a group as the sections read them: by id, by parent, the
  * reader, and the names the members gave themselves.
  */
-internal class Held(val objects: List<ObjectView>, val me: Uuid?) {
+internal class Held(val objects: List<ObjectView>, val me: Uuid?, val canWrite: Boolean = true) {
     private val byParent: Map<Uuid?, List<ObjectView>> = objects.groupBy { it.parentId }
     private val byId: Map<Uuid, ObjectView> = objects.associateBy { it.id }
 
@@ -121,6 +126,9 @@ internal class Held(val objects: List<ObjectView>, val me: Uuid?) {
 
     fun own(o: ObjectView): Boolean = me != null && o.author == me
 
+    /** Edit and delete are offered on one's own only, and to a viewer never. */
+    fun editable(o: ObjectView): Boolean = canWrite && own(o)
+
     /** A member as the screens name them: the name they chose, or the start of their id until they choose one. */
     fun name(user: Uuid): String = names[user] ?: user.take(8)
 }
@@ -128,7 +136,8 @@ internal class Held(val objects: List<ObjectView>, val me: Uuid?) {
 /** Re-reads the open group from the store; no server is asked. */
 internal suspend fun AppModel.reloadGroup() {
     val id = mutable.value.group?.id ?: return
-    val held = Held(core.listObjects(id), mutable.value.userId)
+    val role = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.role ?: mutable.value.group?.role.orEmpty()
+    val held = Held(core.listObjects(id), mutable.value.userId, canWrite = role != "viewer")
     val profile = held[core.groupProfileId(id)]?.body as? ObjectBody.GroupProfile
     val general = core.generalPoolId(id)
     val note = reloadNote(id, held)

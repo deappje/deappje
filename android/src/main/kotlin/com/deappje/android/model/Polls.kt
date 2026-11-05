@@ -38,6 +38,8 @@ data class PollRow(
     val own: Boolean,
     val authoredAtMs: Long,
     val pending: Boolean,
+    /** Whether its delete is offered: on one's own, and to a viewer never. */
+    val editable: Boolean = own,
 )
 
 /** The group's polls, newest first, options in `pos` order. */
@@ -50,7 +52,7 @@ internal fun polls(held: Held, nowMs: Long): List<PollRow> = held.objects
                 .map { OptionRow(it.id, it.text, it.slot, it.pos, answers[it.id]) }
                 .sortedWith(compareBy({ it.pos }, { it.id }))
             val closed = poll.closesAt?.let { it <= nowMs } ?: false
-            PollRow(o.id, poll.question, poll.kind, poll.multi, poll.closesAt, options, mine != null, closed, o.author, held.name(o.author), held.own(o), o.authoredAtMs, o.pending)
+            PollRow(o.id, poll.question, poll.kind, poll.multi, poll.closesAt, options, mine != null, closed, o.author, held.name(o.author), held.own(o), o.authoredAtMs, o.pending, held.editable(o))
         }
     }
     .sortedByDescending { it.authoredAtMs }

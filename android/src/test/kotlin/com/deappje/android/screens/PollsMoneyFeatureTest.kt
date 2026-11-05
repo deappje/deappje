@@ -21,7 +21,7 @@ import com.deappje.android.model.createPoll
 import com.deappje.android.model.createPool
 import com.deappje.android.model.deletePoll
 import com.deappje.android.model.deleteSettlement
-import com.deappje.android.model.moneyDay
+import com.deappje.android.model.dayOf
 import com.deappje.android.model.openPool
 import com.deappje.android.model.openTicketFile
 import com.deappje.android.model.saveExpense
@@ -177,7 +177,7 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         assertEquals(3000L to "EUR", dinner.amount to dinner.currency)
         assertEquals(userA, dinner.paidBy)
         assertEquals(listOf(userA to 0L, userB to 0L), dinner.participants.map { it.userId to it.share })
-        assertEquals(date, moneyDay(dinner.dateMs))
+        assertEquals(date, dayOf(dinner.dateMs))
         assertEquals(listOf(userA to 1000L, userB to 1550L), expenses(s.appA)[0].participants.map { it.userId to it.share })
         assertEquals(listOf(1L, 2L), expenses(s.appA)[1].participants.map { it.share })
         // Exact amounts that do not add up are refused by the core, with its reason, and nothing is written.

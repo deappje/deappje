@@ -58,7 +58,7 @@ class MediaFeatureTest : HostCoreTest() {
         assertEquals(PixelSize(1600, 1), Media.fit(PixelSize(20000, 3), 1600))
         assertEquals(PixelSize(1, 320), Media.fit(PixelSize(2, 9000), 320))
         // Each quality's edge.
-        assertEquals(listOf(1024, 1600, 2560, null), UploadQuality.entries.map { it.maxEdge })
+        assertEquals(listOf("Standard" to 1600, "High" to 2560, "Original" to null), UploadQuality.entries.map { it.name to it.maxEdge })
         assertEquals(UploadQuality.Standard, UploadQuality.DEFAULT)
     }
 
@@ -123,8 +123,8 @@ class MediaFeatureTest : HostCoreTest() {
         assertEquals(UploadQuality.Standard, appA.state.value.uploadQuality)
         assertNull(group().uploadQuality)
 
-        // The fixed image: 2400 x 1800 of noise, far over a megabyte.
-        val picked = ImageIoCodec.fixedImage(2400, 1800)
+        // The fixed image: 2800 x 2100 of noise, far over a megabyte.
+        val picked = ImageIoCodec.fixedImage(2800, 2100)
         assertTrue(picked.size > 1_000_000)
 
         // A post with the picked image: one photo under it.
@@ -152,25 +152,25 @@ class MediaFeatureTest : HostCoreTest() {
         assertEquals(1600 to 1200, downloaded.width to downloaded.height)
 
         // The group's own quality on this phone wins over the phone's; `Original` hands the file over as it was picked.
-        appA.setUploadQuality(UploadQuality.Small)
+        appA.setUploadQuality(UploadQuality.High)
         appA.addPhotos(group().timeline.single().id, listOf(picked))
-        assertEquals(listOf(1600 to 1200, 1024 to 768), group().timeline.single().photos.map { it.width to it.height })
+        assertEquals(listOf(1600 to 1200, 2560 to 1920), group().timeline.single().photos.map { it.width to it.height })
         appA.setGroupUploadQuality(UploadQuality.Original)
         assertEquals(UploadQuality.Original, group().uploadQuality)
         appA.addPhotos(group().timeline.single().id, listOf(picked))
         val original = group().timeline.single().photos.last()
-        assertEquals(2400 to 1800, original.width to original.height)
+        assertEquals(2800 to 2100, original.width to original.height)
         assertTrue(original.thumbnail.size <= Media.THUMBNAIL_BYTES)
         b.core.sync()
         assertArrayEquals(picked, b.core.downloadFile(g, original.id, original.full!!))
         assertEquals(3, ofType<ObjectBody.Photo>(b, g).size)
 
         // The choices are this phone's and are there the next time the app opens.
-        assertEquals("Small", preferences.get("upload_quality"))
+        assertEquals("High", preferences.get("upload_quality"))
         assertEquals("Original", preferences.get("upload_quality/$g"))
         val reopened = app(world.phone(userA, a.kept), codec, preferences)
         reopened.open(Screen.Group(g))
-        assertEquals(UploadQuality.Small, reopened.state.value.uploadQuality)
+        assertEquals(UploadQuality.High, reopened.state.value.uploadQuality)
         assertEquals(UploadQuality.Original, reopened.state.value.group!!.uploadQuality)
 
         // A file that is no image is refused, and nothing is written for it.

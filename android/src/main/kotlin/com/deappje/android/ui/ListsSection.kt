@@ -34,6 +34,8 @@ import com.deappje.android.model.TodoListRow
 import com.deappje.android.model.UiState
 import com.deappje.android.model.addItem
 import com.deappje.android.model.createList
+import com.deappje.android.model.dayMs
+import com.deappje.android.model.dayOf
 import com.deappje.android.model.deleteItem
 import com.deappje.android.model.deleteList
 import com.deappje.android.model.editItem
@@ -93,7 +95,7 @@ private fun TodoItems(state: UiState, group: GroupState, list: TodoListRow, run:
                     Checkbox(checked = item.done, onCheckedChange = { run { toggleItem(item.id) } }, enabled = group.canWrite)
                     Column(Modifier.weight(1f).clickable(enabled = group.canWrite) { editing = item }) {
                         Text(item.text, style = MaterialTheme.typography.bodyLarge, textDecoration = if (item.done) TextDecoration.LineThrough else null)
-                        val detail = listOfNotNull(item.assigneeName?.let { "for $it" }, item.dueMs?.let { "by ${day(it)}" }, if (item.pending) "sending" else null)
+                        val detail = listOfNotNull(item.assigneeName?.let { "for $it" }, item.dueMs?.let { "by ${dayText(dayOf(it))}" }, if (item.pending) "sending" else null)
                         if (detail.isNotEmpty()) Text(detail.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                     }
                     if (group.canWrite) {
@@ -126,7 +128,7 @@ private fun TodoItems(state: UiState, group: GroupState, list: TodoListRow, run:
     editing?.let { item ->
         var text by remember(item.id) { mutableStateOf(item.text) }
         var assignee by remember(item.id) { mutableStateOf<Uuid?>(item.assignee) }
-        var due by remember(item.id) { mutableStateOf(item.dueMs) }
+        var due by remember(item.id) { mutableStateOf(item.dueMs?.let(::dayOf)) }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("Item") },
@@ -134,11 +136,14 @@ private fun TodoItems(state: UiState, group: GroupState, list: TodoListRow, run:
                 Column {
                     OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("What") })
                     Choice("For", listOf<Pair<Uuid?, String>>(null to "Nobody in particular") + group.members.map { it.userId to if (it.me) "${it.name} (you)" else it.name }, assignee) { assignee = it }
-                    DateField("By", due) { due = it }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DayField("By", due) { due = it }
+                        if (due != null) TextButton(onClick = { due = null }) { Text("No date") }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { val (t, a, d) = Triple(text, assignee, due); run { editItem(item.id, t, a, d) }; editing = null }, enabled = text.isNotBlank()) { Text("Save") }
+                TextButton(onClick = { val (t, a, d) = Triple(text, assignee, due?.let(::dayMs)); run { editItem(item.id, t, a, d) }; editing = null }, enabled = text.isNotBlank()) { Text("Save") }
             },
             dismissButton = {
                 Row {

@@ -124,7 +124,7 @@ fun PhotoViewer(group: GroupState, photo: PhotoRow, run: Run) {
             if (group.canWrite) {
                 TextButton(onClick = { captioning = true }) { Text("Caption") }
                 if (inAlbum != null && inAlbum.coverPhotoId != photo.id) TextButton(onClick = { run { setCover(inAlbum.id, photo.id) } }) { Text("Make cover") }
-                if (photo.own) TextButton(onClick = { run { deletePhoto(photo.id) } }) { Text("Delete") }
+                if (photo.editable) TextButton(onClick = { run { deletePhoto(photo.id) } }) { Text("Delete") }
             }
         }
         if (bitmap != null) {

@@ -37,19 +37,20 @@ import com.deappje.android.model.title
 import uniffi.deappje_core.Uuid
 
 /**
- * Places: the venues the members recommend, by category, each with what
- * the others say about it. A list and no map: no shell embeds a third
- * party's map, whose tiles would tell their server where a phone looks
- * (docs/01-deappje/07-shells.md); the map comes with tiles of the
- * project's own.
+ * The Map section, as far as it goes today: the group's recommendations,
+ * the venues its members recommend, by category, each with what the others
+ * say about it. The map itself and who shares their position come with
+ * tiles of the project's own (docs/01-deappje/08-map.md); no shell embeds
+ * a third party's map (docs/01-deappje/07-shells.md).
  */
 @Composable
 fun PlacesSection(state: UiState, group: GroupState, run: Run) {
     // The venue in the form: its id (null for a new one) and what the form starts with.
     var editing by remember { mutableStateOf<Pair<Uuid?, VenueForm>?>(null) }
     Column(Modifier.fillMaxSize()) {
-        if (group.canWrite) TextButton(onClick = { editing = null to VenueForm("") }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Add a place") }
-        if (group.places.isEmpty()) Empty("No places yet.")
+        Text("Recommendations", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        if (group.canWrite) TextButton(onClick = { editing = null to VenueForm("") }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Recommend a place") }
+        if (group.places.isEmpty()) Empty("No recommendations yet.")
         LazyColumn {
             group.places.forEach { place ->
                 item(key = place.category.name) {

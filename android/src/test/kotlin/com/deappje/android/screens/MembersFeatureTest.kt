@@ -9,11 +9,14 @@ import com.deappje.android.model.GroupPage
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Stage
 import com.deappje.android.model.back
+import com.deappje.android.model.comment
 import com.deappje.android.model.createInvite
 import com.deappje.android.model.leaveGroup
+import com.deappje.android.model.post
 import com.deappje.android.model.removeMember
 import com.deappje.android.model.saveGroupSettings
 import com.deappje.android.model.saveProfile
+import com.deappje.android.model.sendMessage
 import com.deappje.android.model.setRole
 import com.deappje.android.model.showPage
 import com.deappje.android.newGroup
@@ -120,6 +123,53 @@ class MembersFeatureTest : HostCoreTest() {
     }
 
     @Test
+    fun `F85 roles on the screens - a viewer is offered no write, edit and delete are on one's own only, an invite is an admin's`() = runBlocking {
+        val (userA, userB, userC) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val c = world.phone(userC)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        addMember(a, c, g, "viewer")
+        val (appA, appB, appC) = Triple(app(a), app(b), app(c))
+        for (app in listOf(appA, appB, appC)) app.open(Screen.Group(g))
+        fun group(of: com.deappje.android.model.AppModel) = of.state.value.group!!
+
+        // B, a member, writes a post, a comment under A's post and a message.
+        appA.post("A's post")
+        appB.refresh()
+        appB.post("B's post")
+        appB.comment(group(appB).timeline.first { !it.own }.id, "B's comment")
+        appB.sendMessage("B's message")
+        appA.refresh()
+        appC.refresh()
+
+        // Edit and delete are offered on one's own posts, comments and messages only.
+        fun offered(of: com.deappje.android.model.AppModel) = Triple(
+            group(of).timeline.map { it.text to it.editable },
+            group(of).timeline.flatMap { it.comments }.map { it.text to it.editable },
+            group(of).chat.map { it.text to it.editable },
+        )
+        assertEquals(Triple(listOf("B's post" to false, "A's post" to true), listOf("B's comment" to false), listOf("B's message" to false)), offered(appA))
+        assertEquals(Triple(listOf("B's post" to true, "A's post" to false), listOf("B's comment" to true), listOf("B's message" to true)), offered(appB))
+
+        // A viewer is offered no write at all; an invite is an admin's to make.
+        assertEquals(listOf(true, true, false), listOf(appA, appB, appC).map { group(it).canWrite })
+        assertEquals(listOf(true, false, false), listOf(appA, appB, appC).map { group(it).canInvite })
+        assertEquals(Triple(listOf("B's post" to false, "A's post" to false), listOf("B's comment" to false), listOf("B's message" to false)), offered(appC))
+
+        // Made a viewer, B is offered nothing on what B wrote either; made a member again, it is back.
+        appA.setRole(userB, "viewer")
+        appB.refresh()
+        assertFalse(group(appB).canWrite)
+        assertEquals(listOf(true, false), group(appB).timeline.map { it.own })
+        assertTrue(offered(appB).toList().flatten().none { it.second })
+        appA.setRole(userB, "member")
+        appB.refresh()
+        assertEquals(Triple(listOf("B's post" to true, "A's post" to false), listOf("B's comment" to true), listOf("B's message" to true)), offered(appB))
+    }
+
+    @Test
     fun `F86 invite - creating an invite shows the link and a QR that decodes to it`() = runBlocking {
         val (userA, userB, userC) = world.users()
         val a = world.phone(userA)
@@ -207,9 +257,10 @@ class MembersFeatureTest : HostCoreTest() {
         assertEquals(a.core.deviceId(), state.deviceId)
         assertEquals("software X25519", state.deviceKeyBackend)
         assertEquals("$userA@example", state.email)
-        // The page's QR is the pairing QR, and what a pairing QR says is the core's
-        // (docs/01-deappje/07-shells.md, "Order"): the page shows it once the core
-        // answers it, and the shell does not make one up meanwhile.
+        // The page's QR says the core's pairing code, and nothing of the shell's making.
+        assertEquals(a.core.pairingCode(), state.pairingCode)
+        assertTrue(state.pairingCode, Regex("^deappje://pair/${state.deviceId}/[0-9a-f]{64}$").matches(state.pairingCode))
+        assertEquals(state.pairingCode, Decoder().decode(state.pairingQr!!.rows()).text)
 
         // Sign out returns to sign-in; the device stays the device.
         appA.logout()

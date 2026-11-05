@@ -43,7 +43,7 @@ fun GroupScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                         listOfNotNull(
                             GroupPage.Sections.takeIf { group.page != GroupPage.Sections }?.let { it to "Sections" },
                             GroupPage.Members to "Members",
-                            (GroupPage.Invite to "Invite").takeIf { group.canWrite },
+                            (GroupPage.Invite to "Invite").takeIf { group.canInvite },
                             GroupPage.Settings to "Group settings",
                         ),
                     ) { page -> run { showPage(page) } }
@@ -93,6 +93,6 @@ private fun Sections(state: UiState, group: GroupState, run: Run) {
         Section.Calendar -> CalendarSection(state, group, run)
         Section.Polls -> PollsSection(state, group, run)
         Section.Money -> MoneySection(state, group, run)
-        Section.Places -> PlacesSection(state, group, run)
+        Section.Map -> PlacesSection(state, group, run)
     }
 }

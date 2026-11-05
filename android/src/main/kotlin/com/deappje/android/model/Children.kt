@@ -18,11 +18,13 @@ data class CommentRow(
     val text: String,
     val author: Uuid,
     val authorName: String,
-    /** Whether the reader wrote it: edit and delete are offered on one's own only. */
+    /** Whether the reader wrote it. */
     val own: Boolean,
     val authoredAtMs: Long,
     val edited: Boolean,
     val pending: Boolean,
+    /** Whether edit and delete are offered: on one's own, and to a viewer never. */
+    val editable: Boolean = own,
 )
 
 /** One member's reaction on something; a member has at most one per target. */
@@ -45,13 +47,15 @@ class PhotoRow(
     val pending: Boolean,
     val comments: List<CommentRow>,
     val reactions: List<ReactionRow>,
+    /** Whether the caption and the delete are offered: on one's own, and to a viewer never. */
+    val editable: Boolean = own,
 )
 
 /** The comments under [parent], oldest first. */
 internal fun Held.comments(parent: Uuid): List<CommentRow> = under(parent)
     .mapNotNull { o ->
         (o.body as? ObjectBody.Comment)?.let {
-            CommentRow(o.id, it.v1.text, o.author, name(o.author), own(o), o.authoredAtMs, o.editedAtMs > o.authoredAtMs, o.pending)
+            CommentRow(o.id, it.v1.text, o.author, name(o.author), own(o), o.authoredAtMs, o.editedAtMs > o.authoredAtMs, o.pending, editable(o))
         }
     }
     .sortedBy { it.authoredAtMs }
@@ -70,7 +74,7 @@ internal fun Held.photos(parent: Uuid): List<PhotoRow> = under(parent)
         val photo = (o.body as ObjectBody.Photo).v1
         PhotoRow(
             o.id, o.parentId, photo.caption, photo.width.toInt(), photo.height.toInt(), photo.thumbnail, photo.full,
-            o.author, name(o.author), own(o), o.authoredAtMs, o.pending, comments(o.id), reactions(o.id),
+            o.author, name(o.author), own(o), o.authoredAtMs, o.pending, comments(o.id), reactions(o.id), editable(o),
         )
     }
 

@@ -19,6 +19,8 @@ data class PostRow(
     val photos: List<PhotoRow>,
     val comments: List<CommentRow>,
     val reactions: List<ReactionRow>,
+    /** Whether edit and delete are offered: on one's own, and to a viewer never. */
+    val editable: Boolean = own,
 )
 
 /**
@@ -31,7 +33,7 @@ internal fun timeline(held: Held): List<PostRow> = held.objects
         (o.body as? ObjectBody.Post)?.let {
             PostRow(
                 o.id, it.v1.text, o.author, held.name(o.author), held.own(o), o.authoredAtMs, o.editedAtMs > o.authoredAtMs, o.pending,
-                held.photos(o.id), held.comments(o.id), held.reactions(o.id),
+                held.photos(o.id), held.comments(o.id), held.reactions(o.id), held.editable(o),
             )
         }
     }

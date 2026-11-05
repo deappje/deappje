@@ -75,7 +75,7 @@ fun Reactions(target: Uuid, reactions: List<ReactionRow>, canWrite: Boolean, run
         items(reactions, key = { it.id }) { reaction ->
             FilterChip(
                 selected = reaction.own,
-                onClick = { if (reaction.own) run { unreact(target) } },
+                onClick = { if (reaction.own && canWrite) run { unreact(target) } },
                 label = { Text("${reaction.emoji} ${if (reaction.own) "you" else reaction.authorName}") },
                 modifier = Modifier.padding(end = 6.dp),
             )
@@ -98,7 +98,7 @@ fun Comments(target: Uuid, comments: List<CommentRow>, canWrite: Boolean, run: R
             Column(Modifier.padding(vertical = 4.dp)) {
                 Text(comment.text, style = MaterialTheme.typography.bodyMedium)
                 Text(byline(if (comment.own) "you" else comment.authorName, comment.authoredAtMs, comment.edited, comment.pending), style = MaterialTheme.typography.bodySmall)
-                if (comment.own) {
+                if (comment.editable) {
                     Row {
                         TextButton(onClick = { editing = comment }) { Text("Edit") }
                         TextButton(onClick = { run { deleteComment(comment.id) } }) { Text("Delete") }

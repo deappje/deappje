@@ -105,7 +105,7 @@ private fun PollCard(group: GroupState, poll: PollRow, run: Run) {
                 }
             }
             if (!poll.voted && open) Text("You have not answered yet.", style = MaterialTheme.typography.bodySmall)
-            if (poll.own && group.canWrite) TextButton(onClick = { run { deletePoll(poll.id) } }) { Text("Delete") }
+            if (poll.editable) TextButton(onClick = { run { deletePoll(poll.id) } }) { Text("Delete") }
         }
     }
 }

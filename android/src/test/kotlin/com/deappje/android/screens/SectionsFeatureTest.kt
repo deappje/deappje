@@ -47,7 +47,7 @@ class SectionsFeatureTest : HostCoreTest() {
         appA.open(Screen.Group(g))
         fun group() = appA.state.value.group!!
         // The sections, in the order of the screen map; the group opens on its timeline.
-        assertEquals(listOf("Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"), Section.entries.map { it.title })
+        assertEquals(listOf("Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Map"), Section.entries.map { it.title })
         assertEquals("Us", group().name)
         assertEquals("admin", group().role)
         assertEquals(Section.Timeline, group().section)
@@ -96,10 +96,10 @@ class SectionsFeatureTest : HostCoreTest() {
         assertEquals(listOf("Where?"), group().polls.map { it.question })
         appA.showSection(Section.Money)
         assertEquals(listOf("General", "Ski trip"), group().pools.map { it.title })
-        appA.showSection(Section.Places)
+        appA.showSection(Section.Map)
         assertEquals(listOf(VenueCategory.PUB), group().places.map { it.category })
         assertEquals(listOf("The Pub"), group().places[0].venues.map { it.name })
-        assertEquals(Section.Places, group().section)
+        assertEquals(Section.Map, group().section)
 
         // Leaving the group's screen and coming back opens on the timeline again.
         appA.open(Screen.Groups)

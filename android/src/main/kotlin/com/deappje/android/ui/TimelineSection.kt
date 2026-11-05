@@ -74,7 +74,7 @@ fun TimelineSection(state: UiState, group: GroupState, run: Run) {
                             byline(if (post.own) "you" else post.authorName, post.authoredAtMs, post.edited, post.pending),
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (post.own) {
+                        if (post.editable) {
                             Row {
                                 TextButton(onClick = { editing = post.id to post.text }) { Text("Edit") }
                                 TextButton(onClick = { run { deletePost(post.id) } }) { Text("Delete") }

@@ -56,6 +56,9 @@ data class UiState(
     val userId: Uuid? = null,
     val deviceId: Uuid = "",
     val fingerprint: String = "",
+    /** What this device's pairing QR says, as the core gives it; a holder scans it to approve this device. */
+    val pairingCode: String = "",
+    val pairingQr: QrCode? = null,
     val screen: Screen = Screen.Groups,
     val groups: List<GroupRow> = emptyList(),
     val pending: List<PendingRow> = emptyList(),
@@ -150,7 +153,8 @@ class AppModel(
         quiet {
             val fingerprint = core.fingerprint()
             val deviceId = core.deviceId()
-            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId) }
+            val pairingCode = core.pairingCode()
+            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId, pairingCode = pairingCode, pairingQr = qrCode(pairingCode)) }
             restore()
         }
     } finally {
@@ -220,6 +224,8 @@ class AppModel(
                 restoring = false,
                 deviceId = it.deviceId,
                 fingerprint = it.fingerprint,
+                pairingCode = it.pairingCode,
+                pairingQr = it.pairingQr,
                 uploadQuality = it.uploadQuality,
             )
         }

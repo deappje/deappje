@@ -47,7 +47,7 @@ import com.deappje.android.model.closeFile
 import com.deappje.android.model.createPool
 import com.deappje.android.model.deleteExpense
 import com.deappje.android.model.deleteSettlement
-import com.deappje.android.model.moneyDay
+import com.deappje.android.model.dayOf
 import com.deappje.android.model.openPool
 import com.deappje.android.model.openTicketFile
 import com.deappje.android.model.saveExpense
@@ -135,7 +135,7 @@ private fun Pool(state: UiState, group: GroupState, pool: PoolRow, run: Run) {
             items(pool.settlements, key = { it.id }) { settlement ->
                 ListItem(
                     headlineContent = { Text("${settlement.fromName} paid ${settlement.toName} ${Amounts.format(settlement.amount, settlement.currency)}") },
-                    supportingContent = { Text(listOfNotNull(moneyDate.format(moneyDay(settlement.dateMs)), if (settlement.pending) "sending" else null).joinToString(" · ")) },
+                    supportingContent = { Text(listOfNotNull(moneyDate.format(dayOf(settlement.dateMs)), if (settlement.pending) "sending" else null).joinToString(" · ")) },
                     // A settlement is never edited: undoing it is deleting it.
                     trailingContent = if (group.canWrite) ({ TextButton(onClick = { run { deleteSettlement(settlement.id) } }) { Text("Delete") } }) else null,
                 )
@@ -177,7 +177,7 @@ private fun ExpenseCard(state: UiState, group: GroupState, expense: ExpenseRow, 
                             Split.EXACT -> "${p.name} (${Amounts.format(p.share, expense.currency)})"
                         }
                     },
-                    moneyDate.format(moneyDay(expense.dateMs)),
+                    moneyDate.format(dayOf(expense.dateMs)),
                     if (expense.pending) "sending" else null,
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
@@ -259,7 +259,7 @@ private fun ExpenseDialog(members: List<MemberRow>, row: ExpenseRow?, busy: Bool
     var paidBy by remember { mutableStateOf(row?.paidBy ?: members.firstOrNull { it.me }?.userId ?: members.first().userId) }
     var split by remember { mutableStateOf(row?.split ?: Split.EQUAL) }
     var kind by remember { mutableStateOf(row?.kind ?: ExpenseKind.EXPENSE) }
-    var date by remember { mutableStateOf(row?.let { moneyDay(it.dateMs) } ?: LocalDate.now()) }
+    var date by remember { mutableStateOf(row?.let { dayOf(it.dateMs) } ?: LocalDate.now()) }
     // Who is in, and what each one's weight or exact amount is, as typed.
     var among by remember { mutableStateOf(row?.participants?.map { it.userId }?.toSet() ?: members.map { it.userId }.toSet()) }
     var shares by remember {

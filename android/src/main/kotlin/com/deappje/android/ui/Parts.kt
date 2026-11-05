@@ -113,17 +113,10 @@ fun <T> Pick(label: String, options: List<Pair<T, String>>, onPick: (T) -> Unit)
     }
 }
 
-/** A day, or none: the platform's date picker behind a button. The day is midnight in this phone's zone. */
-@Composable
-fun DateField(label: String, ms: Long?, allowNone: Boolean = true, onChange: (Long?) -> Unit) {
-    val zone = ZoneId.systemDefault()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        DayField(label, ms?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }) { onChange(it.atStartOfDay(zone).toInstant().toEpochMilli()) }
-        if (ms != null && allowNone) TextButton(onClick = { onChange(null) }) { Text("Clear") }
-    }
-}
-
 private val dateFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+
+/** A calendar day as this phone writes it. */
+fun dayText(date: LocalDate): String = dateFormat.format(date)
 private val timeOfDayFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
 
 /** A calendar day behind a button: the platform's date picker. */

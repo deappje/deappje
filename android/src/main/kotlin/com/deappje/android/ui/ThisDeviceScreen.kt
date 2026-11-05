@@ -25,10 +25,9 @@ import com.deappje.android.model.UploadQuality
 import com.deappje.android.model.setUploadQuality
 
 /**
- * This device: the code a member compares before approving it, where its
- * key lives, the quality photos are uploaded at from here, and the way
- * out. The code as a QR for another device to scan is what a pairing QR
- * says, which is the core's, and is drawn here when the core gives it.
+ * This device: the code a member compares before approving it and the QR
+ * that says the core's pairing code for a member to scan, where its key
+ * lives, the quality photos are uploaded at from here, and the way out.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,9 +46,10 @@ fun ThisDeviceScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
             Text("This device's code", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
             SelectionContainer { Text(state.fingerprint, style = MaterialTheme.typography.displaySmall) }
             Text(
-                "When this device asks for a group's keys without an invite link, a member compares this code with the one on their Approvals screen before approving.",
+                "When this device asks for a group's keys without an invite link, a member compares this code with the one on their Approvals screen before approving, or scans the square below from there.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            state.pairingQr?.let { QrImage(it, 220.dp, "This device's pairing code as a QR code") }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             Text("Signed in as ${state.email ?: state.userId.orEmpty()}")
             Text("Device key: ${state.deviceKeyBackend}", style = MaterialTheme.typography.bodySmall)

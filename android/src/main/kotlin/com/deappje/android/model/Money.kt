@@ -153,11 +153,11 @@ object Amounts {
     }
 }
 
-/** A day as an expense or a settlement holds it: midnight UTC. */
-internal fun dayMs(date: LocalDate): Long = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+/** A day as an object holds it (an expense's date, a settlement's, a todo's due date): that day's midnight UTC (07-shells.md, "Days"). */
+fun dayMs(date: LocalDate): Long = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
-/** The day an expense or a settlement names. */
-fun moneyDay(dateMs: Long): LocalDate = LocalDate.ofEpochDay(Math.floorDiv(dateMs, 86_400_000L))
+/** The day such a field names. */
+fun dayOf(dateMs: Long): LocalDate = LocalDate.ofEpochDay(Math.floorDiv(dateMs, 86_400_000L))
 
 /** What the expense form holds. Whether it adds up is the core's to say. */
 data class ExpenseForm(
@@ -249,10 +249,10 @@ suspend fun AppModel.setShareStatus(share: Uuid, status: ShareStatus) = write { 
 }
 
 /**
- * Hands a ticket to another member: the holder changes, and with it the
- * expense's participants (06-object-types.md, `ticket_share`): the new
- * holder is one, and the old one no longer is unless they hold another
- * ticket of the same expense.
+ * Hands a ticket to another member: the share's holder changes and, when
+ * the old holder took part in the expense and the new one did not, the new
+ * one takes that place among its participants (07-shells.md, "A ticket
+ * transfer").
  */
 suspend fun AppModel.transferShare(share: Uuid, to: Uuid) = write { g ->
     val held = core.readObject(g, share) ?: return@write
@@ -262,11 +262,10 @@ suspend fun AppModel.transferShare(share: Uuid, to: Uuid) = write { g ->
     core.editObject(g, share, ObjectBody.TicketShare(current.copy(holderUserId = to, holderName = "", status = ShareStatus.HELD)))
     val expenseId = held.parentId ?: return@write
     val expense = (core.readObject(g, expenseId)?.body as? ObjectBody.Expense)?.v1 ?: return@write
-    val stillHolding = core.listObjects(g).any { it.parentId == expenseId && it.id != share && (it.body as? ObjectBody.TicketShare)?.v1?.holderUserId == from }
-    var participants = expense.participants
-    if (from != null && !stillHolding) participants = participants.filter { it.userId != from }
-    if (participants.none { it.userId == to }) participants = participants + Participant(to, 0)
-    if (participants != expense.participants) core.editObject(g, expenseId, ObjectBody.Expense(expense.copy(participants = participants)))
+    if (from != null && expense.participants.any { it.userId == from } && expense.participants.none { it.userId == to }) {
+        val swapped = expense.participants.map { if (it.userId == from) it.copy(userId = to) else it }
+        core.editObject(g, expenseId, ObjectBody.Expense(expense.copy(participants = swapped)))
+    }
 }
 
 /** Fetches a ticket's file for the person to look at; the screen hands it to a viewer and calls [closeFile]. */

@@ -97,7 +97,7 @@ fun ChatSection(state: UiState, group: GroupState, run: Run) {
                             if (group.canWrite) {
                                 Row {
                                     TextButton(onClick = { replyingTo = message }) { Text("Reply") }
-                                    if (message.own) {
+                                    if (message.editable) {
                                         TextButton(onClick = { editing = message }) { Text("Edit") }
                                         TextButton(onClick = { if (message.hasReplies) deleting = message else run { deleteMessage(message.id) } }) { Text("Delete") }
                                     }
