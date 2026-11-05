@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The screens a tap leads to, which a launch argument opens directly.
 enum PreviewScreen: String {
-    case album, photo, note
+    case album, photo, note, pool, expense, tickets
 }
 
 /// One of those screens over the seeded group.
@@ -15,6 +15,7 @@ struct PreviewDestination: View {
     @State private var ready = false
     @State private var photos: PhotosModel
     @State private var notes: NotesModel
+    @State private var money: MoneyModel
 
     init(model: AppModel, groupId: Uuid, screen: PreviewScreen) {
         self.model = model
@@ -23,6 +24,7 @@ struct PreviewDestination: View {
         let context = model.context(for: groupId)
         _photos = State(initialValue: PhotosModel(context: context))
         _notes = State(initialValue: NotesModel(context: context))
+        _money = State(initialValue: MoneyModel(context: context))
     }
 
     var body: some View {
@@ -36,6 +38,8 @@ struct PreviewDestination: View {
         .task {
             await photos.load()
             await notes.load()
+            await money.load()
+            await money.loadMembers()
             ready = true
         }
     }
@@ -53,6 +57,16 @@ struct PreviewDestination: View {
         case .note:
             if let note = notes.notes.last {
                 NoteEditorView(notes: notes, noteId: note.id)
+            }
+        case .pool:
+            PoolView(money: money, poolId: money.generalPoolId)
+        case .expense:
+            if let expense = money.expenses(in: money.generalPoolId).first {
+                ExpenseDetailView(money: money, expenseId: expense.id)
+            }
+        case .tickets:
+            if let pool = money.pools.last, let expense = money.expenses(in: pool.id).first {
+                ExpenseDetailView(money: money, expenseId: expense.id)
             }
         }
     }

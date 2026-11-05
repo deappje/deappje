@@ -196,9 +196,10 @@ public class SectionModel {
         name(of: object.author)
     }
 
-    /// A member's name in this group, or a short form of their id.
-    public func name(of userId: Uuid) -> String {
-        if userId == self.userId { return "You" }
+    /// A member's name in this group, or a short form of their id; the
+    /// signed-in member is "You" ("you" inside a sentence).
+    public func name(of userId: Uuid, inSentence: Bool = false) -> String {
+        if userId == self.userId { return inSentence ? "you" : "You" }
         return snapshot.displayName(of: userId) ?? String(userId.prefix(8))
     }
 

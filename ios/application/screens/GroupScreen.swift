@@ -91,9 +91,9 @@ public struct GroupScreen: View {
         case .calendar:
             CalendarView(calendar: screen.calendar)
         case .polls:
-            TitleList(titles: screen.polls.polls.map { $0.body.poll?.question ?? "" }, empty: "No polls yet")
+            PollsView(polls: screen.polls)
         case .money:
-            TitleList(titles: screen.money.pools.map { $0.body.expensePool?.title ?? "" }, empty: "No pools yet")
+            MoneyView(money: screen.money)
         case .places:
             TitleList(titles: screen.places.venues.map { $0.body.venue?.name ?? "" }, empty: "No places yet")
         }

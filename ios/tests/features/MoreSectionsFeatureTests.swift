@@ -1,0 +1,235 @@
+import DeappjeApp
+import DeappjeCore
+import Foundation
+import TestSupport
+import XCTest
+
+/// Feature suite, "Screens", the group's sections from Polls on
+/// (docs/01-deappje/03-testing.md, F82 to F84): each scenario against the
+/// model its screen draws from, over cores on the in-memory server.
+@MainActor
+final class MoreSectionsFeatureTests: XCTestCase {
+    private let world = World(seed: 19)
+
+    /// A and B in a group B joined, as two phones.
+    private func pair(_ name: String) async throws -> (a: Phone, b: Phone, g: Uuid) {
+        let (userA, userB, _) = world.users()
+        let a = try await world.phone(userA)
+        let b = try await world.phone(userB)
+        let g = try await newGroup(a, name)
+        try await addMember(a, b, g)
+        return (a, b, g)
+    }
+
+    func testF82Polls() async throws {
+        let (a, b, g) = try await pair("Polls")
+        let pollsA = PollsModel(context: context(a, g))
+        let pollsB = PollsModel(context: context(b, g))
+
+        // A choice poll and a dates poll.
+        let choice = try await pollsA.createChoicePoll(question: "Where?", options: ["Pub", "Club", "Home"])
+        a.clock.advance(ms: 1_000)
+        let saturday = Date(timeIntervalSince1970: Double(50 * dayMs) / 1000)
+        let sunday = Date(timeIntervalSince1970: Double(51 * dayMs) / 1000)
+        let dates = try await pollsA.createDatesPoll(question: "When?", slots: [sunday, saturday], closesAt: Date(timeIntervalSince1970: Double(49 * dayMs) / 1000))
+        await pollsB.settle()
+        XCTAssertEqual(pollsB.polls.map(\.id), [dates, choice], "newest first")
+        let where_ = try XCTUnwrap(pollsB.polls.last)
+        let when = try XCTUnwrap(pollsB.polls.first)
+        XCTAssertEqual(where_.body.poll?.kind, .choice)
+        XCTAssertEqual(where_.body.poll?.multi, false)
+        XCTAssertEqual(pollsB.options(of: where_).map(\.text), ["Pub", "Club", "Home"])
+        XCTAssertEqual(when.body.poll?.kind, .dates)
+        XCTAssertEqual(pollsB.options(of: when).map(\.slot), [50 * dayMs, 51 * dayMs], "the slots in order")
+        XCTAssertEqual(when.body.poll?.closesAt, 49 * dayMs)
+        let (pub, club) = (pollsB.options(of: where_)[0].id, pollsB.options(of: where_)[1].id)
+        let (day1, day2) = (pollsB.options(of: when)[0].id, pollsB.options(of: when)[1].id)
+
+        // Voting shows one's own answer.
+        XCTAssertNil(pollsB.myVote(on: choice))
+        XCTAssertNil(pollsB.myAnswer(on: choice, option: pub))
+        try await pollsB.answer(choice, option: pub, .yes)
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: pub), .yes)
+        XCTAssertNil(pollsB.myAnswer(on: choice, option: club))
+        let first = try XCTUnwrap(pollsB.myVote(on: choice))
+        XCTAssertEqual(pollsB.votes(on: choice).map(\.id), [first.id])
+
+        // Voting again changes it and adds none: one answer in a poll that
+        // takes one, in the same vote.
+        try await pollsB.answer(choice, option: club, .yes)
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .yes)
+        XCTAssertNil(pollsB.myAnswer(on: choice, option: pub))
+        XCTAssertEqual(pollsB.votes(on: choice).map(\.id), [first.id])
+        XCTAssertEqual(pollsB.myVote(on: choice)?.body.vote?.answers, [Answer(optionId: club, answer: .yes)])
+        await pollsA.settle()
+        XCTAssertEqual(pollsA.votes(on: choice).map(\.author), [b.userId])
+        XCTAssertNil(pollsA.myVote(on: choice), "another member's vote is not one's own")
+
+        // Another member's vote is another vote; each sees their own answer.
+        try await pollsA.answer(choice, option: pub, .yes)
+        XCTAssertEqual(pollsA.myAnswer(on: choice, option: pub), .yes)
+        XCTAssertEqual(pollsA.votes(on: choice).count, 2)
+        await pollsB.settle()
+        XCTAssertEqual(pollsB.votes(on: choice).count, 2)
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .yes)
+
+        // A dates poll takes an answer per slot: yes, maybe, no, or none.
+        try await pollsB.answer(dates, option: day1, .yes)
+        try await pollsB.answer(dates, option: day2, .maybe)
+        XCTAssertEqual(pollsB.myAnswer(on: dates, option: day1), .yes)
+        XCTAssertEqual(pollsB.myAnswer(on: dates, option: day2), .maybe)
+        try await pollsB.answer(dates, option: day1, .no)
+        XCTAssertEqual(pollsB.myAnswer(on: dates, option: day1), .no)
+        XCTAssertEqual(pollsB.myAnswer(on: dates, option: day2), .maybe)
+        try await pollsB.answer(dates, option: day2, nil)
+        XCTAssertNil(pollsB.myAnswer(on: dates, option: day2))
+        XCTAssertEqual(pollsB.votes(on: dates).count, 1)
+        await pollsA.settle()
+        XCTAssertEqual(pollsA.votes(on: dates).first?.body.vote?.answers, [Answer(optionId: day1, answer: .no)])
+
+        // The dates poll closed long ago by its own clock; the choice poll never does.
+        XCTAssertTrue(pollsA.isClosed(try XCTUnwrap(pollsA.polls.first)))
+        XCTAssertFalse(pollsA.isClosed(try XCTUnwrap(pollsA.polls.last)))
+
+        // An option added beside a vote changes neither; a deleted poll
+        // takes its votes.
+        try await pollsA.addOption(to: choice, text: "The park")
+        await pollsB.settle()
+        XCTAssertEqual(pollsB.options(of: try XCTUnwrap(pollsB.polls.last)).map(\.text), ["Pub", "Club", "Home", "The park"])
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .yes)
+        try await pollsA.delete(choice)
+        await pollsB.settle()
+        XCTAssertEqual(pollsB.polls.map(\.id), [dates])
+        XCTAssertEqual(pollsB.snapshot.all(.vote).count, 1)
+    }
+
+    func testF83Money() async throws {
+        let (a, b, g) = try await pair("Money")
+        let moneyA = MoneyModel(context: context(a, g))
+        let moneyB = MoneyModel(context: context(b, g))
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        moneyA.calendar = utc
+        moneyB.calendar = utc
+        let (userA, userB) = (a.userId, b.userId)
+        func day(_ n: Int64) -> Date { Date(timeIntervalSince1970: Double(n * dayMs) / 1000) }
+
+        // The pools with the general pool first, however late it is made.
+        await moneyA.load()
+        XCTAssertEqual(moneyA.pools, [])
+        let trip = try await moneyA.createPool(title: "Ski trip")
+        a.clock.advance(ms: 1_000)
+        try await moneyA.ensureGeneralPool()
+        XCTAssertEqual(moneyA.pools.map(MoneyModel.title(of:)), ["General", "Ski trip"])
+        XCTAssertEqual(moneyA.pools.first?.id, moneyA.generalPoolId)
+        // The one general pool: asked for again, on either phone, it is the same.
+        try await moneyA.ensureGeneralPool()
+        await moneyB.settle()
+        try await moneyB.ensureGeneralPool()
+        XCTAssertEqual(moneyB.pools.map(\.id), [moneyA.generalPoolId, trip])
+        XCTAssertEqual(moneyB.pools.first?.author, userA)
+        let general = moneyA.generalPoolId
+
+        // An expense in each split, as it was entered.
+        let both = [Participant(userId: userA, share: 0), Participant(userId: userB, share: 0)]
+        let dinner = try await moneyA.addExpense(to: general, ExpenseDraft(description: "Dinner", amount: 3000, paidBy: userA, participants: both, split: .equal, date: day(100)))
+        let taxi = try await moneyA.addExpense(
+            to: general, ExpenseDraft(description: "Taxi", amount: 2400, paidBy: userB, participants: [Participant(userId: userA, share: 1), Participant(userId: userB, share: 2)], split: .weights, date: day(101))
+        )
+        let rooms = try await moneyB.addExpense(
+            to: general, ExpenseDraft(description: "Rooms", amount: 9000, paidBy: userB, participants: [Participant(userId: userA, share: 4000), Participant(userId: userB, share: 5000)], split: .exact, date: day(102))
+        )
+        await moneyA.settle()
+        await moneyB.settle()
+        for money in [moneyA, moneyB] {
+            // The latest day first.
+            XCTAssertEqual(money.expenses(in: general).map(\.id), [rooms, taxi, dinner])
+            XCTAssertEqual(money.expenses(in: general).compactMap { $0.body.expense?.split }, [.exact, .weights, .equal])
+            XCTAssertEqual(money.expenses(in: trip), [])
+        }
+        XCTAssertEqual(moneyB.snapshot[dinner]?.body.expense, Expense(amount: 3000, currency: "EUR", paidBy: userA, participants: both, split: .equal, kind: .expense, description: "Dinner", date: 100 * dayMs))
+        XCTAssertEqual(moneyB.snapshot[taxi]?.body.expense?.participants.map(\.share), [1, 2])
+        XCTAssertEqual(moneyA.snapshot[rooms]?.body.expense?.participants.map(\.share), [4000, 5000])
+        // What does not hold together is the core's to refuse, and the
+        // form shows its sentence; nothing is written.
+        do {
+            _ = try await moneyA.addExpense(to: general, ExpenseDraft(description: "Short", amount: 9000, paidBy: userA, participants: [Participant(userId: userA, share: 4000), Participant(userId: userB, share: 4000)], split: .exact, date: day(103)))
+            XCTFail("exact shares that do not sum to the amount were written")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.kind, "invalid")
+        }
+        XCTAssertEqual(moneyA.lastError, "The exact shares do not sum to the amount.")
+        XCTAssertEqual(moneyA.expenses(in: general).count, 3)
+
+        // An expense is edited through its form, by any member.
+        var more = ExpenseDraft(try XCTUnwrap(moneyB.snapshot[dinner]?.body.expense))
+        XCTAssertEqual(more.date, day(100))
+        more.amount = 3600
+        more.description = "Dinner and drinks"
+        try await moneyB.updateExpense(dinner, more)
+        XCTAssertNil(moneyB.lastError)
+        await moneyA.settle()
+        XCTAssertEqual(moneyA.snapshot[dinner]?.body.expense?.amount, 3600)
+        XCTAssertEqual(moneyA.snapshot[dinner]?.body.expense?.participants, both)
+        XCTAssertTrue(moneyA.canEdit(try XCTUnwrap(moneyA.snapshot[dinner])))
+
+        // A settlement; an edit of a settlement is not offered, and its
+        // delete is the undo.
+        let paid = try await moneyB.addSettlement(to: general, from: userB, to: userA, amount: 1500, date: day(104))
+        await moneyA.settle()
+        XCTAssertEqual(moneyA.settlements(in: general).map(\.id), [paid])
+        let settlement = try XCTUnwrap(moneyA.settlements(in: general).first)
+        XCTAssertEqual(settlement.body.settlement, Settlement(from: userB, to: userA, amount: 1500, currency: "EUR", date: 104 * dayMs))
+        XCTAssertFalse(moneyA.canEdit(settlement))
+        XCTAssertFalse(moneyB.canEdit(settlement), "not by the member who wrote it either")
+        XCTAssertEqual(moneyA.expenses(in: general).count, 3, "a settlement is no expense")
+        try await moneyA.delete(paid)
+        await moneyB.settle()
+        XCTAssertEqual(moneyB.settlements(in: general), [])
+
+        // A ticket: an equal split whatever the form said, with a share and
+        // a file per person.
+        let concert = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Concert", amount: 9000, paidBy: userA, participants: [Participant(userId: userA, share: 3), Participant(userId: userB, share: 1)], split: .weights, kind: .ticket, date: day(110)))
+        XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.split, .equal)
+        XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.participants, both)
+        let pdf = Data("%PDF-1.7 a ticket".utf8)
+        let mine = try await moneyA.addShare(to: concert, holder: userA, file: pdf)
+        let theirs = try await moneyA.addShare(to: concert, holder: userB)
+        let cousin = try await moneyA.addShare(to: concert, holder: nil, name: "Bob's cousin")
+        XCTAssertEqual(moneyA.shares(of: concert).map(\.id), [mine, theirs, cousin])
+        XCTAssertEqual(moneyA.shares(of: concert).map(moneyA.holder), ["You", String(userB.prefix(8)), "Bob's cousin"])
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(mine)/file"))
+        await moneyB.settle()
+        let downloaded = try await moneyB.file(of: mine)
+        XCTAssertEqual(downloaded, pdf)
+        let none = try await moneyB.file(of: theirs)
+        XCTAssertNil(none)
+        // The file arrives later; the share is handed on, and used at the gate.
+        try await moneyA.attachFile(to: theirs, Data("%PDF-1.7 another".utf8))
+        await moneyB.settle()
+        let arrived = try await moneyB.file(of: theirs)
+        XCTAssertEqual(arrived, Data("%PDF-1.7 another".utf8))
+        try await moneyB.transfer(cousin, to: userB)
+        try await moneyB.setStatus(of: theirs, .used)
+        await moneyA.settle()
+        XCTAssertEqual(moneyA.snapshot[cousin]?.body.ticketShare, TicketShare(holderUserId: userB, holderName: "", status: .held, file: nil))
+        XCTAssertEqual(moneyA.snapshot[theirs]?.body.ticketShare?.status, .used)
+        XCTAssertNotNil(moneyA.snapshot[theirs]?.body.ticketShare?.file, "a status change keeps the file")
+
+        // A pool is renamed and put away; the general pool stays first.
+        try await moneyB.rename(trip, title: "Ski trip 2027")
+        try await moneyB.setArchived(trip, true)
+        await moneyA.settle()
+        XCTAssertEqual(moneyA.pools.map(MoneyModel.title(of:)), ["General", "Ski trip 2027"])
+        XCTAssertEqual(moneyA.pools.last?.body.expensePool?.archived, true)
+
+        // Amounts as a person reads and types them; the core keeps minor units.
+        let dutch = Locale(identifier: "nl_NL")
+        XCTAssertEqual(MoneyText.minorUnits("12,50", "EUR", locale: dutch), 1250)
+        XCTAssertEqual(MoneyText.minorUnits("12", "EUR", locale: dutch), 1200)
+        XCTAssertEqual(MoneyText.minorUnits("1500", "JPY", locale: dutch), 1500)
+        XCTAssertNil(MoneyText.minorUnits("twelve", "EUR", locale: dutch))
+        XCTAssertEqual(MoneyText.plain(1250, "EUR", locale: dutch), "12,50")
+        XCTAssertEqual(MoneyText.format(3600, "EUR", locale: Locale(identifier: "en_US")), "€36.00")
+    }
+}

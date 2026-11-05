@@ -63,5 +63,44 @@ extension PreviewSeed {
         _ = try await calendarA.create(EventDraft(title: "The lake", starts: day(3, 0), ends: day(4, 0), allDay: true))
         _ = try await calendarA.create(EventDraft(title: "Breakfast at Bob's", starts: day(3, 9), ends: day(3, 10)))
         _ = try await calendarA.create(EventDraft(title: "Mum's birthday", starts: day(9, 0), ends: day(9, 0), allDay: true, yearly: true))
+
+        // Polls.
+        let pollsA = PollsModel(context: mine)
+        let pollsB = PollsModel(context: theirs)
+        let where_ = try await pollsA.createChoicePoll(question: "Where do we eat on Friday?", options: ["The place on the corner", "Bob's", "Somewhere new"])
+        world.clock.advance(ms: minute)
+        let when = try await pollsA.createDatesPoll(question: "When do we go skiing?", slots: [day(20, 9), day(27, 9), day(34, 9)], closesAt: day(10, 12))
+        await pollsB.settle()
+        if let poll = pollsB.polls.first(where: { $0.id == where_ }), let option = pollsB.options(of: poll).first {
+            try await pollsB.answer(where_, option: option.id, .yes)
+        }
+        await pollsA.settle()
+        if let poll = pollsA.polls.first(where: { $0.id == where_ }) {
+            try await pollsA.answer(where_, option: pollsA.options(of: poll)[1].id, .yes)
+        }
+        if let poll = pollsA.polls.first(where: { $0.id == when }) {
+            try await pollsA.answer(when, option: pollsA.options(of: poll)[0].id, .yes)
+            try await pollsA.answer(when, option: pollsA.options(of: poll)[1].id, .maybe)
+        }
+
+        // Money.
+        let moneyA = MoneyModel(context: mine)
+        try await moneyA.ensureGeneralPool()
+        await moneyA.loadMembers()
+        let general = moneyA.generalPoolId
+        let both = [Participant(userId: me.userId, share: 0), Participant(userId: other.userId, share: 0)]
+        _ = try await moneyA.addExpense(to: general, ExpenseDraft(description: "Dinner", amount: 6450, paidBy: me.userId, participants: both, date: day(-3, 0)))
+        _ = try await moneyA.addExpense(
+            to: general, ExpenseDraft(description: "Taxi home", amount: 2400, paidBy: other.userId, participants: [Participant(userId: me.userId, share: 1), Participant(userId: other.userId, share: 2)], split: .weights, date: day(-3, 0))
+        )
+        _ = try await moneyA.addExpense(
+            to: general, ExpenseDraft(description: "Rooms", amount: 18000, paidBy: other.userId, participants: [Participant(userId: me.userId, share: 8000), Participant(userId: other.userId, share: 10000)], split: .exact, date: day(-1, 0))
+        )
+        _ = try await moneyA.addSettlement(to: general, from: other.userId, to: me.userId, amount: 1500, date: day(-1, 0))
+        let trip = try await moneyA.createPool(title: "Ski trip")
+        let concert = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Concert", amount: 9000, paidBy: me.userId, participants: both, kind: .ticket, date: day(-2, 0)))
+        _ = try await moneyA.addShare(to: concert, holder: me.userId, file: Data("%PDF-1.4\n".utf8))
+        _ = try await moneyA.addShare(to: concert, holder: other.userId)
+        _ = try await moneyA.addShare(to: concert, holder: nil, name: "Bob's cousin")
     }
 }
