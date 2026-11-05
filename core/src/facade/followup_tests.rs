@@ -7,6 +7,8 @@ use uuid::Uuid;
 use super::derived_tests::{ANNA, BOB, CARL, Device, NOON, api_code, two_in_a_group};
 use super::*;
 use crate::harness::{ServerPart, block_on};
+use crate::kratos::Identity;
+use crate::shell::Secrets as _;
 
 fn post(text: &str) -> ObjectBody {
     ObjectBody::Post(Post { text: text.into() })
@@ -296,6 +298,76 @@ fn f51_a_subgroups_keys_reach_a_parents_device_without_a_tap() {
     c.sync();
     c.sync();
     assert!(block_on(c.core.read_object(sub, profile)).is_some() && block_on(c.core.read_object(sub, later)).is_some());
+}
+
+// ---- F52: starting without a network ----
+
+#[test]
+fn f52_an_app_started_without_a_network_opens_on_what_the_device_holds() {
+    let (server, a, b, g) = two_in_a_group();
+    let before = a.create(g, None, post("before"));
+    a.sync();
+    b.sync();
+    let token = b.secrets.get_secret(SECRET_SESSION_TOKEN.to_owned()).unwrap();
+    let bob = Identity { id: BOB.to_string(), email: Some(format!("{BOB}@example")) };
+
+    // Online the answer is the server's.
+    assert_eq!(block_on(b.core.known_session()).unwrap(), Some(KnownSession { identity: bob.clone(), fresh: true }));
+
+    // The phone is started without a network: the server cannot say who
+    // the session is, the core says who it last was, and the app opens on
+    // what the device holds.
+    server.set_offline(true);
+    let offline = Device::open(&server, b.seed, &b.storage, &b.secrets, &b.key, &b.clock);
+    assert_eq!(block_on(offline.user_id()), None);
+    assert!(matches!(block_on(offline.restore_session()), Err(CoreError::Login { .. })), "as it was: the server is asked and cannot be");
+    assert_eq!(block_on(offline.known_session()).unwrap(), Some(KnownSession { identity: bob.clone(), fresh: false }));
+    assert_eq!(block_on(offline.user_id()), Some(BOB));
+    let known = block_on(offline.known_groups()).unwrap();
+    assert_eq!((known.fresh, known.groups.len(), known.groups[0].role.as_str()), (false, 1, "member"));
+    assert!(block_on(offline.read_object(g, before)).is_some());
+    let written = block_on(offline.create_object(g, None, post("written in a tunnel"))).unwrap();
+    assert!(block_on(offline.read_object(g, written)).unwrap().pending);
+    assert_eq!(api_code(block_on(offline.sync())), "unavailable");
+
+    // The network is back: the same call is fresh, and the write goes.
+    server.set_offline(false);
+    assert_eq!(block_on(offline.known_session()).unwrap(), Some(KnownSession { identity: bob.clone(), fresh: true }));
+    assert!(block_on(offline.sync()).unwrap().failed.is_empty());
+    assert!(!block_on(offline.read_object(g, written)).unwrap().pending);
+
+    // Kratos alone failing is the same; it has not said the session is
+    // over.
+    server.set_outage_of(ServerPart::Kratos, true);
+    assert_eq!(block_on(offline.known_session()).unwrap(), Some(KnownSession { identity: bob.clone(), fresh: false }));
+    server.set_outage_of(ServerPart::Kratos, false);
+
+    // A server that answers "not signed in" signs the device out, and
+    // nobody is remembered after that, with or without a network.
+    server.sign_out(token.clone());
+    assert_eq!(block_on(offline.known_session()).unwrap(), None);
+    assert_eq!(block_on(offline.user_id()), None);
+    assert!(b.secrets.get_secret(SECRET_SESSION_TOKEN.to_owned()).is_none() && b.secrets.get_secret(SECRET_IDENTITY.to_owned()).is_none());
+    server.set_offline(true);
+    assert_eq!(block_on(offline.known_session()).unwrap(), None);
+    assert!(matches!(block_on(offline.create_object(g, None, post("nobody's"))), Err(CoreError::NotSignedIn)));
+    server.set_offline(false);
+
+    // Another session is another person until the server says who: a
+    // token the server never answered for is nobody offline. Signing out
+    // forgets too.
+    server.session("tok-new", BOB);
+    block_on(offline.set_session_token(Some("tok-new".into())));
+    server.set_offline(true);
+    assert!(matches!(block_on(offline.known_session()), Err(CoreError::Login { .. })), "never heard who this session is");
+    server.set_offline(false);
+    assert!(block_on(offline.restore_session()).unwrap().is_some());
+    server.set_offline(true);
+    assert_eq!(block_on(offline.known_session()).unwrap().map(|k| k.fresh), Some(false), "restore_session keeps it too");
+    block_on(offline.logout()).unwrap();
+    assert_eq!(block_on(offline.known_session()).unwrap(), None);
+    server.set_offline(false);
+    assert_eq!(block_on(a.core.known_session()).unwrap().map(|k| k.identity.id), Some(ANNA.to_string()));
 }
 
 // ---- F36: who may put a file into the bucket ----

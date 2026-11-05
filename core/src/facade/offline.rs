@@ -1,19 +1,23 @@
 //! What the device last heard from the server, kept for when the server
 //! cannot be reached (`docs/01-deappje/07-shells.md`: the app is offline
 //! first). A group's rows are the device's own and need no server; who is
-//! in a group and what the caller may do in it are the server's to say,
-//! so the core keeps its last word on each beside the store: `r/<group>`
-//! (the caller's role, for every group of the last list) and `m/<group>`
-//! (the members as last listed). The calls here ask the server first and
-//! fall back on those, and every answer says which it is (`fresh`).
+//! signed in, who is in a group and what the caller may do in it are the
+//! server's to say, so the core keeps its last word on each: the identity
+//! beside the session token in the secrets (`identity`), and beside the
+//! store `r/<group>` (the caller's role, for every group of the last
+//! list) and `m/<group>` (the members as last listed). The calls here ask
+//! the server first and fall back on those, and every answer says which
+//! it is (`fresh`). A refusal is never papered over: a server that says
+//! "not signed in" signs the device out.
 
 use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
-use super::{Core, CoreError, GroupView, Inner};
+use super::{Core, CoreError, GroupView, Inner, SECRET_SESSION_TOKEN};
 use crate::api::{ApiError, Code};
 use crate::connect::Membership;
+use crate::kratos::{Identity, Kratos, KratosError};
 use crate::proto;
 use crate::schema::Message as _;
 use crate::shell::Storage;
@@ -41,6 +45,22 @@ pub struct KnownMembers {
     pub fresh: bool,
 }
 
+/// Who is signed in, as far as the device knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct KnownSession {
+    /// The identity, as `restore_session` answers it.
+    pub identity: Identity,
+    /// Whether the server said so just now; otherwise this is who the
+    /// kept session last signed in as, and the server could not be
+    /// reached.
+    pub fresh: bool,
+}
+
+/// The secret the identity of the kept session lives under: the id, and
+/// on a second line the email when there is one.
+pub const SECRET_IDENTITY: &str = "identity";
+
 fn role_path(group_id: Uuid) -> String {
     format!("r/{group_id}")
 }
@@ -62,6 +82,32 @@ pub(super) fn unanswered(e: &ApiError) -> bool {
 }
 
 impl Inner {
+    /// Keeps who the session signs in as, beside its token.
+    pub(super) fn remember_identity(&self, identity: &Identity) {
+        let record = match &identity.email {
+            Some(email) => format!("{}\n{email}", identity.id),
+            None => identity.id.clone(),
+        };
+        if self.secrets.get_secret(SECRET_IDENTITY.to_owned()).as_deref() != Some(record.as_str()) {
+            self.secrets.set_secret(SECRET_IDENTITY.to_owned(), record);
+        }
+    }
+
+    /// Who the kept session last signed in as, if the server ever said.
+    fn remembered_identity(&self) -> Option<Identity> {
+        let record = self.secrets.get_secret(SECRET_IDENTITY.to_owned())?;
+        let (id, email) = match record.split_once('\n') {
+            Some((id, email)) => (id, Some(email.to_owned())),
+            None => (record.as_str(), None),
+        };
+        (!id.is_empty()).then(|| Identity { id: id.to_owned(), email })
+    }
+
+    /// The session is over, or another one begins: nobody is remembered.
+    pub(super) fn forget_identity(&self) {
+        self.secrets.delete_secret(SECRET_IDENTITY.to_owned());
+    }
+
     pub(super) fn load_roles(storage: &dyn Storage) -> BTreeMap<Uuid, String> {
         let mut roles = BTreeMap::new();
         for key in storage.keys("r/".to_owned()) {
@@ -129,6 +175,46 @@ impl Inner {
 
 #[cfg_attr(not(target_arch = "wasm32"), uniffi::export)]
 impl Core {
+    /// Who the kept session signs in as: from the server when it answers,
+    /// and otherwise who it last said (`restore_session`, `finish_login`
+    /// and this call keep that), with `fresh` saying which. What an app
+    /// calls when it starts, so that without a network it opens on what
+    /// the device holds: the user is known to the core from here on
+    /// (`user_id`), writes go into the outbox, and `known_groups` lists
+    /// the groups. None when there is no session, and when the server
+    /// answers that the session is over, which signs the device out as
+    /// `restore_session` does. When the server cannot be reached and
+    /// never said who this session is, the failure stands.
+    pub async fn known_session(&self) -> Result<Option<KnownSession>, CoreError> {
+        let mut inner = self.inner.lock().await;
+        let Some(token) = inner.secrets.get_secret(SECRET_SESSION_TOKEN.to_owned()) else {
+            inner.forget_identity();
+            return Ok(None);
+        };
+        let kratos = Kratos::new(inner.connect.transport(), inner.connect.base_url());
+        match kratos.whoami(&token).await {
+            Ok(identity) => {
+                inner.user_id = identity.id.parse().ok();
+                inner.remember_identity(&identity);
+                Ok(Some(KnownSession { identity, fresh: true }))
+            }
+            Err(KratosError::Unauthenticated) => {
+                inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
+                inner.forget_identity();
+                inner.connect.set_session_token(None);
+                inner.user_id = None;
+                Ok(None)
+            }
+            Err(e) => match inner.remembered_identity() {
+                Some(identity) => {
+                    inner.user_id = identity.id.parse().ok();
+                    Ok(Some(KnownSession { identity, fresh: false }))
+                }
+                None => Err(e.into()),
+            },
+        }
+    }
+
     /// The groups the user is in, from the server when it answers and
     /// otherwise as it last listed them, with `fresh` saying which: what a
     /// groups screen and a group's screen read, so the caller's role (a

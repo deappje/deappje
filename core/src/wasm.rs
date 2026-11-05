@@ -134,6 +134,13 @@ export interface Membership {
     joined_at_ms: number;
 }
 
+/** Who is signed in, as far as the device knows (`knownSession`). */
+export interface KnownSession {
+    identity: Identity;
+    /** The server said so just now; otherwise this is who the kept session last signed in as, and it could not be reached. */
+    fresh: boolean;
+}
+
 /** The groups the user is in, as far as the device knows (`knownGroups`). */
 export interface KnownGroups {
     groups: GroupView[];
@@ -970,6 +977,18 @@ impl WasmCore {
         Ok(self.inner.restore_session().await.map_err(js_error)?.map_or(JsValue::UNDEFINED, |i| identity_to_js(&i)))
     }
 
+    /// Who the kept session signs in as: from the server when it answers,
+    /// otherwise who it last said, `fresh` saying which, so the page opens
+    /// on what the browser holds without a network. Undefined when there
+    /// is no session or the server says it is over (which signs out).
+    #[wasm_bindgen(js_name = knownSession, unchecked_return_type = "KnownSession | undefined")]
+    pub async fn known_session(&self) -> Result<JsValue, JsValue> {
+        Ok(match self.inner.known_session().await.map_err(js_error)? {
+            Some(known) => Obj::new().set("identity", identity_to_js(&known.identity)).set("fresh", known.fresh).done(),
+            None => JsValue::UNDEFINED,
+        })
+    }
+
     /// Starts a native sign-in that returns to `returnTo` (the phones'
     /// flow; the browser is sent to Kratos's `/self-service/login/browser`).
     #[wasm_bindgen(js_name = startLogin, unchecked_return_type = "LoginStart")]
@@ -1510,6 +1529,12 @@ impl WasmModelServer {
     pub fn sign_in(&self, token: String, user_id: String) -> Result<(), JsValue> {
         self.inner.sign_in(token, id(&user_id, "userId")?);
         Ok(())
+    }
+
+    /// The server ends a session: the token signs in as nobody from now on.
+    #[wasm_bindgen(js_name = signOut)]
+    pub fn sign_out(&self, token: String) {
+        self.inner.sign_out(token)
     }
 
     /// Whether a blob is in the bucket.

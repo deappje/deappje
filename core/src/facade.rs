@@ -964,6 +964,11 @@ impl Core {
     /// the web shell passes none.
     pub async fn set_session_token(&self, token: Option<String>) {
         let inner = self.inner.lock().await;
+        // Another session, or none: whoever the last one signed in as is
+        // not who this one does.
+        if inner.secrets.get_secret(SECRET_SESSION_TOKEN.to_owned()) != token {
+            inner.forget_identity();
+        }
         match &token {
             Some(t) => inner.secrets.set_secret(SECRET_SESSION_TOKEN.to_owned(), t.clone()),
             None => inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned()),
@@ -979,10 +984,12 @@ impl Core {
         match kratos.whoami(&token).await {
             Ok(identity) => {
                 inner.user_id = identity.id.parse().ok();
+                inner.remember_identity(&identity);
                 Ok(Some(identity))
             }
             Err(KratosError::Unauthenticated) => {
                 inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
+                inner.forget_identity();
                 inner.connect.set_session_token(None);
                 inner.user_id = None;
                 Ok(None)
@@ -1006,6 +1013,7 @@ impl Core {
         let token = kratos.finish_login(&start, &code).await?;
         let identity = kratos.whoami(&token).await?;
         inner.secrets.set_secret(SECRET_SESSION_TOKEN.to_owned(), token.clone());
+        inner.remember_identity(&identity);
         inner.connect.set_session_token(Some(token));
         inner.user_id = identity.id.parse().ok();
         Ok(identity)
@@ -1018,6 +1026,7 @@ impl Core {
             let kratos = Kratos::new(inner.connect.transport(), inner.connect.base_url());
             let _ = kratos.logout(&token).await;
         }
+        inner.forget_identity();
         inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
         inner.connect.set_session_token(None);
         inner.user_id = None;
@@ -1210,6 +1219,7 @@ impl Core {
         let mut inner = self.inner.lock().await;
         let purge_id = inner.connect.delete_account().await?;
         inner.forget_every_group();
+        inner.forget_identity();
         inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
         inner.connect.set_session_token(None);
         inner.user_id = None;
@@ -1685,7 +1695,7 @@ mod derived_tests;
 mod files;
 mod offline;
 pub use files::{FileAnswer, FileWanted};
-pub use offline::{KnownGroups, KnownMembers};
+pub use offline::{KnownGroups, KnownMembers, KnownSession, SECRET_IDENTITY};
 #[cfg(test)]
 mod followup_tests;
 

@@ -169,6 +169,12 @@ impl ModelServer {
         self.session(&token, user_id);
     }
 
+    /// The server ends a session: the token signs in as nobody from now
+    /// on, as when Kratos expires or revokes it.
+    pub fn sign_out(&self, token: String) {
+        self.sessions.lock().unwrap().remove(&token);
+    }
+
     /// Whether a blob is in the bucket.
     pub fn has_blob(&self, key: String) -> bool {
         self.bucket_has(&key)
