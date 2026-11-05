@@ -4,6 +4,7 @@ import { isQuality, QUALITIES, thumbnail } from "../../media/image";
 import { useRaster } from "../../media/platform";
 import { deviceQuality, groupQuality, setGroupQuality } from "../../media/quality";
 import { inlineImage } from "../../media/show";
+import { navigate } from "../../router";
 import type { SectionProps } from "./data";
 
 /** The months a chat message is kept; the profile's own default is twelve. */
@@ -35,6 +36,7 @@ export function Settings(ctx: SectionProps) {
     <>
       {/* Keyed by the profile as it stands: an edit from another device fills the form. */}
       <ProfileForm key={data.objects.find((o) => o.body.type === "GroupProfile")?.edited_at_ms ?? 0} {...ctx} />
+      <SubgroupForm {...ctx} />
       <div className="fields">
         <h3>On this browser</h3>
         <label>
@@ -51,6 +53,43 @@ export function Settings(ctx: SectionProps) {
         <p className="meta">A photo is resized before it is encrypted, so this sets what every member gets of the photos you add here.</p>
       </div>
     </>
+  );
+}
+
+/**
+ * A subgroup: a group of its own under this one, with its own members and
+ * its own keys, so only those invited into it read it. Whoever makes it is
+ * its first member and invites the others from there.
+ */
+function SubgroupForm({ client, groupId, write }: SectionProps) {
+  const [name, setName] = useState("");
+
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    let id: string | undefined;
+    const made = await write.run(async () => {
+      id = await client.core.createGroup(groupId);
+      await client.core.createObject(id, undefined, body("GroupProfile", { name: trimmed, description: "", avatar: [], kind: "Group" }));
+    });
+    if (made && id) navigate(`/g/${id}`);
+  };
+
+  return (
+    <form className="fields" onSubmit={create} aria-label="A new subgroup">
+      <h3>A new subgroup</h3>
+      <p className="meta">A group under this one with members and keys of its own: only those you invite into it read it.</p>
+      <label>
+        Its name
+        <input value={name} onChange={(e) => setName(e.target.value)} disabled={write.busy} />
+      </label>
+      <span className="actions">
+        <button type="submit" disabled={write.busy || !name.trim()}>
+          Create the subgroup
+        </button>
+      </span>
+    </form>
   );
 }
 

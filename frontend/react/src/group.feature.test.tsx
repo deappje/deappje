@@ -280,4 +280,48 @@ describe("a group's members, invites and settings", () => {
     expect(await failure(post(a, g, "signed out"))).toMatchObject({ kind: "not_signed_in" });
     b.dispose();
   });
+
+  it("F61 groups, subgroups: a subgroup is made from its group's settings and listed under it", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const family = await newGroup(a, "Family");
+    await newGroup(a, "Colleagues");
+    await addMember(a, b, family);
+
+    open(a, `/g/${family}/settings`);
+    const form = within(await screen.findByRole("form", { name: "A new subgroup" }));
+    fireEvent.change(form.getByLabelText("Its name"), { target: { value: "A present for Bob" } });
+    fireEvent.click(form.getByRole("button", { name: "Create the subgroup" }));
+    // It opens: a group of its own, where its settings offer what only a subgroup has.
+    await screen.findByRole("heading", { name: "A present for Bob", level: 1 });
+    const sub = (await a.core.listGroups()).find((x) => x.parent_group_id === family)!;
+    expect(window.location.pathname).toBe(`/g/${sub.id}`);
+    expect(sub).toMatchObject({ holds_keys: true, role: "admin" });
+    await settled();
+    go(`/g/${sub.id}/settings`);
+    const kind = within(screen.getByRole("form", { name: "The group" })).getByLabelText("This subgroup is");
+    expect(kind).toHaveProperty("value", "Group");
+    fireEvent.change(kind, { target: { value: "Chat" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save the group" }));
+    await waitFor(async () => expect(fields<Fields["GroupProfile"]>(await a.core.readObject(sub.id, a.core.groupProfileId(sub.id))).kind).toBe("Chat"));
+    await settled();
+
+    // In the list it stands under its group; the others keep their order around it.
+    go("/");
+    await screen.findByRole("link", { name: "A present for Bob" });
+    const list = () => within(screen.getByRole("main")).getAllByRole("listitem").map((li) => [li.querySelector("a")!.textContent, li.querySelector(".meta")!.textContent, li.style.paddingLeft]);
+    await waitFor(() => expect(list().map((row) => row[0]).sort()).toEqual(["A present for Bob", "Colleagues", "Family"]));
+    const rows = list();
+    const at = (name: string) => rows.findIndex((row) => row[0] === name);
+    expect(at("A present for Bob")).toBe(at("Family") + 1);
+    expect(rows[at("A present for Bob")].slice(1)).toEqual(["subgroup", "1.5rem"]);
+    expect(rows[at("Family")].slice(1)).toEqual(["", ""]);
+    expect(rows[at("Colleagues")].slice(1)).toEqual(["", ""]);
+    // Its members are its own: Bob, in the group above it, is not in it and does not see it.
+    expect((await a.core.listMembers(sub.id)).map((m) => m.user_id)).toEqual([A]);
+    expect((await b.core.listGroups()).map((x) => x.id)).toEqual([family]);
+    a.dispose();
+    b.dispose();
+  });
 });

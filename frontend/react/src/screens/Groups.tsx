@@ -16,6 +16,15 @@ export async function groupName(client: Client, group: GroupView): Promise<strin
   return profile?.body.type === "GroupProfile" ? profile.body.fields.name : undefined;
 }
 
+/** The groups as the list shows them: each subgroup under the group it belongs to, as deep as they go. */
+export function nested<T extends GroupView>(groups: T[]): { group: T; depth: number }[] {
+  const ids = new Set(groups.map((g) => g.id));
+  // A subgroup whose parent the user is not in stands on its own.
+  const parentOf = (g: T) => (g.parent_group_id && ids.has(g.parent_group_id) ? g.parent_group_id : undefined);
+  const under = (parent: string | undefined, depth: number): { group: T; depth: number }[] => groups.filter((g) => parentOf(g) === parent).flatMap((g) => [{ group: g, depth }, ...under(g.id, depth + 1)]);
+  return under(undefined, 0);
+}
+
 export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
   const read = useRead(
     sync,
@@ -61,12 +70,12 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
         <p className="notice">No groups yet. Create one, or paste an invite link.</p>
       ) : (
         <ul className="list">
-          {groups.map((g) => (
-            <li key={g.id}>
+          {nested(groups).map(({ group: g, depth }) => (
+            <li key={g.id} style={depth > 0 ? { paddingLeft: `${depth * 1.5}rem` } : undefined}>
               <a href={`/g/${g.id}`} onClick={onLink}>
                 {g.name ?? <span className="notice">{g.holds_keys ? "Unnamed group" : "Waiting for a member to approve this browser"}</span>}
               </a>
-              <span className="meta">{g.phase === "holder" ? "" : g.phase === "catching_up" ? "catching up" : g.holds_keys ? "new" : "no key yet"}</span>
+              <span className="meta">{[depth > 0 ? "subgroup" : "", g.phase === "holder" ? "" : g.phase === "catching_up" ? "catching up" : g.holds_keys ? "new" : "no key yet"].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
         </ul>
