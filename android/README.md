@@ -20,7 +20,7 @@ The screens of the screen map (`07-shells.md`), by the same names:
 | Groups | The groups, subgroups under their parent; create; join by a pasted link, or by a link the phone was asked to open; a group without keys in its waiting state; the sync indicator. |
 | Group | The title, and under it the sections as a scrolling bar in the fixed order; Members, Invite and Group settings from "More". |
 | Timeline | Posts newest first with their photos, reactions and comments; compose text and photos; edit and delete on one's own. |
-| Chat | Messages oldest first; a reply in its thread with the start of what it answers; photos; edit and delete on one's own. |
+| Chat | Messages oldest first; a reply in its thread with the start of what it answers; photos; edit and delete on one's own. A subgroup that is a side chat is listed here, and is a chat alone when opened. |
 | Photos | Albums with their covers; an album's photos; a photo full size with caption, comments and reactions; make it the cover. A photo opens the same way from a post or a message. |
 | Lists | Todo lists; items in `pos` order with tick, assignee and due date; move up and down. |
 | Notes | Notes by title; the editor, whose text goes to the core before every sync. |
@@ -65,8 +65,6 @@ derivations: none of it is computed in the shell meanwhile.
 
 Smaller things the first pass left, each the shell's own:
 
-- A subgroup of kind `chat` is listed under its parent like any subgroup, not
-  inside the parent's Chat.
 - A ticket's file is fetched when it is opened; the holder's own tickets are
   not yet kept on the phone for a gate without network, and a photo's
   full-size file is fetched each time it is opened (nothing is cached, and
@@ -79,6 +77,9 @@ Smaller things the first pass left, each the shell's own:
   (`saveNote` takes the whole text against the note as stored).
 - An event's and a venue's position is kept when it is there and cannot be
   set: there is no map to set it on.
+- Started without network, the app waits and says it is offline: the core
+  asks the server who the kept session signs in as and which groups there
+  are, so nothing the phone holds can be shown until it answers.
 
 ## Still by hand
 

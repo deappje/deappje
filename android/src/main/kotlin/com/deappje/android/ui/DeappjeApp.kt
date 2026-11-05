@@ -2,10 +2,13 @@ package com.deappje.android.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -14,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
@@ -38,7 +42,13 @@ fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLoc
         model.dismissNotice()
     }
     when (state.stage) {
-        Stage.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        Stage.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator()
+                // Started without network: who is signed in is the server's to say, and the app asks again by itself.
+                if (state.offline) Text("Offline. Waiting for the server to say who is signed in.", modifier = Modifier.padding(24.dp))
+            }
+        }
         Stage.SignIn -> SignInScreen(state, onSignIn, snackbar)
         Stage.SignedIn -> {
             val screen = state.screen

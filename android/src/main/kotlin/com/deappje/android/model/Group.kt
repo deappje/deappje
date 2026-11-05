@@ -1,6 +1,7 @@
 package com.deappje.android.model
 
 import kotlinx.coroutines.flow.update
+import uniffi.deappje_core.GroupKind
 import uniffi.deappje_core.MemberProfile
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.ObjectView
@@ -68,9 +69,14 @@ data class GroupState(
     val openPool: Uuid? = null,
     /** A file fetched for the person to look at (a ticket), until the screen has handed it to a viewer. */
     val openFile: OpenFile? = null,
+    /** The subgroups of this group that are side chats: listed in its chat (06-object-types.md, `group_profile.kind`). */
+    val sideChats: List<SideChat> = emptyList(),
 ) {
     /** A viewer reads only (the core refuses its writes): the screens offer it none. */
     val canWrite: Boolean get() = role != "viewer"
+
+    /** What this group offers: every section, or for a subgroup that is a side chat, its chat alone. */
+    val sections: List<Section> get() = if (settings?.kind == GroupKind.CHAT && parentGroupId != null) listOf(Section.Chat) else Section.entries
 
     /** An admin changes roles and removes members; the server refuses anyone else. */
     val isAdmin: Boolean get() = role == "admin"
@@ -88,6 +94,9 @@ data class GroupState(
                 .firstOrNull { it.id == id }
         }
 }
+
+/** A subgroup that is a side chat, as its parent's chat lists it. */
+data class SideChat(val id: Uuid, val name: String?, val waiting: Boolean)
 
 /** A decrypted file on its way to a viewer: whose it is and its bytes. */
 class OpenFile(val objectId: Uuid, val bytes: ByteArray)
@@ -127,7 +136,11 @@ internal suspend fun AppModel.reloadGroup() {
     mutable.update { s ->
         val group = s.group?.takeIf { it.id == id } ?: return@update s
         val row = s.groups.firstOrNull { it.view.id == id }
+        val sideChats = s.groups
+            .filter { it.view.parentGroupId == id && it.kind == GroupKind.CHAT }
+            .map { SideChat(it.view.id, it.name, it.waiting) }
         val next = group.copy(
+            sideChats = sideChats,
             name = profile?.v1?.name?.takeIf { it.isNotBlank() } ?: row?.name,
             role = row?.view?.role ?: group.role,
             parentGroupId = row?.view?.parentGroupId ?: group.parentGroupId,
@@ -148,6 +161,8 @@ internal suspend fun AppModel.reloadGroup() {
         val photoGone = next.openPhoto != null && next.photo == null
         s.copy(
             group = next.copy(
+                // A side chat has its chat and nothing else.
+                section = next.section.takeIf { it in next.sections } ?: next.sections.first(),
                 openAlbum = next.openAlbum?.takeIf { next.album != null },
                 openList = next.openList?.takeIf { next.list != null },
                 openPool = next.openPool?.takeIf { next.pool != null },
@@ -196,7 +211,9 @@ internal suspend fun AppModel.write(block: suspend (groupId: Uuid) -> Unit) = ac
 internal fun AppModel.inGroup(change: (GroupState) -> GroupState) = mutable.update { s -> s.copy(group = s.group?.let(change)) }
 
 /** Shows one section's list. */
-fun AppModel.showSection(section: Section) = inGroup { it.copy(page = GroupPage.Sections, section = section) }
+fun AppModel.showSection(section: Section) = inGroup {
+    if (section in it.sections) it.copy(page = GroupPage.Sections, section = section, openPhoto = null, photoFull = null) else it
+}
 
 /** Shows the sections, or one of the pages beside them: the members, the invite, the settings. */
 fun AppModel.showPage(page: GroupPage) = inGroup { it.copy(page = page) }

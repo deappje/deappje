@@ -46,6 +46,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.deappje_core.GroupKind
 import uniffi.deappje_core.ObjectBody
 
 /** Feature suite, "Screens": chat, photos with albums, lists and notes. */
@@ -139,6 +140,23 @@ class SectionsWriteFeatureTest : HostCoreTest() {
         assertEquals("A message that is gone", orphan.replyTo?.excerpt)
         assertEquals(listOf("hi all", "hello", "who is in on Friday?", "good"), s.groupA().chat.map { it.text })
         assertEquals(s.groupA().chat.map { it.text }, s.groupB().chat.map { it.text })
+
+        // A subgroup that is a side chat is listed in the group's chat, for those who are in it, and is a chat alone.
+        s.appA.createGroup("A present for B", parent = s.g, kind = GroupKind.CHAT)
+        assertEquals(listOf("A present for B"), s.groupA().sideChats.map { it.name })
+        s.appB.refresh()
+        assertTrue(s.groupB().sideChats.isEmpty())
+        assertEquals(Section.entries, s.groupA().sections)
+        s.appA.open(Screen.Group(s.groupA().sideChats.single().id))
+        assertEquals("A present for B", s.groupA().name)
+        assertEquals(listOf(Section.Chat), s.groupA().sections)
+        assertEquals(Section.Chat, s.groupA().section)
+        s.appA.showSection(Section.Money)
+        assertEquals(Section.Chat, s.groupA().section)
+        s.appA.sendMessage("not a word to B")
+        assertEquals(listOf("not a word to B"), s.groupA().chat.map { it.text })
+        // In the groups list it sits under its parent.
+        assertEquals(listOf(0, 1), s.appA.state.value.groups.map { it.depth })
     }
 
     @Test

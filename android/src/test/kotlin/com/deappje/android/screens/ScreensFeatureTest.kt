@@ -237,5 +237,21 @@ class ScreensFeatureTest : HostCoreTest() {
         appA.refresh()
         assertFalse(appA.state.value.offline)
         assertEquals(listOf(false, false), appA.state.value.group!!.timeline.map { it.pending })
+
+        // An app started without network cannot know who is signed in (the core asks the server):
+        // that is not being signed out. It waits, says it is offline, and goes on by itself.
+        network.down = true
+        val cold = AppModel(a.core, ORIGIN, "test", "software X25519")
+        cold.start()
+        assertEquals(Stage.Restoring, cold.state.value.stage)
+        assertTrue(cold.state.value.offline)
+        assertNull(cold.state.value.notice)
+        cold.refresh()
+        assertEquals(Stage.Restoring, cold.state.value.stage)
+        network.down = false
+        cold.refresh()
+        assertEquals(Stage.SignedIn, cold.state.value.stage)
+        assertFalse(cold.state.value.offline)
+        assertEquals(listOf("Flaky"), cold.state.value.groups.map { it.name })
     }
 }

@@ -32,7 +32,7 @@ sealed interface Screen {
  * A group as the list shows it: the core's view, its profile's name when
  * this device can read it, and how deep under its parents it sits.
  */
-data class GroupRow(val view: GroupView, val name: String?, val depth: Int) {
+data class GroupRow(val view: GroupView, val name: String?, val depth: Int, val kind: GroupKind = GroupKind.GROUP) {
     /** Joined, and no member has approved this device yet: nothing to read. */
     val waiting: Boolean get() = !view.holdsKeys
 }
@@ -131,6 +131,9 @@ class AppModel(
     /** The push token the platform handed over before the device was registered. */
     private var pushToken: Pair<String, String>? = null
 
+    /** The kept session could not be checked yet (no network at the start): asked again at every refresh. */
+    @Volatile private var awaitingSession = false
+
     /** An invite link the phone was opened with before anyone was signed in: joined once someone is. */
     private var openedLink: String? = null
 
@@ -148,15 +151,33 @@ class AppModel(
             val fingerprint = core.fingerprint()
             val deviceId = core.deviceId()
             mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId) }
-            try {
-                val identity = core.restoreSession()
-                if (identity != null) signedIn(identity.email)
-            } finally {
-                mutable.update { it.copy(restoring = false) }
-            }
+            restore()
         }
     } finally {
         started.complete(Unit)
+    }
+
+    /**
+     * Asks who the kept session signs in as. The core asks the server, so
+     * a phone that starts without network cannot know: that is not being
+     * signed out. The app keeps waiting, says it is offline, and asks again
+     * at the next refresh.
+     */
+    private suspend fun restore() {
+        val identity = try {
+            core.restoreSession()
+        } catch (e: CoreException.Login) {
+            awaitingSession = true
+            mutable.update { it.copy(offline = true, syncError = describe(e)) }
+            return
+        }
+        awaitingSession = false
+        mutable.update { it.copy(offline = false, syncError = null) }
+        try {
+            if (identity != null) signedIn(identity.email)
+        } finally {
+            mutable.update { it.copy(restoring = false) }
+        }
     }
 
     /** Starts the native sign-in; the answer is the URL the app opens in the system browser. */
@@ -220,6 +241,10 @@ class AppModel(
 
     /** What the foreground, the timer and a wake-up ask for: one sync, then every list re-read. */
     suspend fun refresh() {
+        if (awaitingSession) {
+            quiet { if (awaitingSession) restore() }
+            return
+        }
         if (!mutable.value.signedIn) return
         quiet { refreshNow() }
     }
@@ -266,7 +291,7 @@ class AppModel(
         val views = core.listGroups()
         val named = views.map { g ->
             val profile = if (g.holdsKeys) core.readObject(g.id, core.groupProfileId(g.id))?.body as? ObjectBody.GroupProfile else null
-            g to profile?.v1?.name?.takeIf { it.isNotBlank() }
+            Triple(g, profile?.v1?.name?.takeIf { it.isNotBlank() }, profile?.v1?.kind ?: GroupKind.GROUP)
         }
         val groups = nested(named)
         val pending = core.pendingKeyRequests().map { r -> PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name) }
@@ -279,14 +304,14 @@ class AppModel(
     }
 
     /** Every group with its subgroups right under it, in the order the server lists them. */
-    private fun nested(groups: List<Pair<GroupView, String?>>): List<GroupRow> {
+    private fun nested(groups: List<Triple<GroupView, String?, GroupKind>>): List<GroupRow> {
         val ids = groups.map { it.first.id }.toSet()
         val out = ArrayList<GroupRow>()
         fun place(parent: Uuid?, depth: Int) {
-            for ((view, name) in groups) {
+            for ((view, name, kind) in groups) {
                 val under = view.parentGroupId?.takeIf { it in ids }
                 if (under == parent) {
-                    out.add(GroupRow(view, name, depth))
+                    out.add(GroupRow(view, name, depth, kind))
                     place(view.id, depth + 1)
                 }
             }

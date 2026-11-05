@@ -67,13 +67,16 @@ fun GroupScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
 /** The sections as a scrolling bar, and the open one's list; a photo opened anywhere is shown over the section it hangs in. */
 @Composable
 private fun Sections(state: UiState, group: GroupState, run: Run) {
-    PrimaryScrollableTabRow(selectedTabIndex = group.section.ordinal, edgePadding = 8.dp) {
-        Section.entries.forEach { section ->
-            Tab(
-                selected = section == group.section,
-                onClick = { run { showSection(section) } },
-                text = { Text(section.title) },
-            )
+    // A side chat has one section and needs no bar.
+    if (group.sections.size > 1) {
+        PrimaryScrollableTabRow(selectedTabIndex = group.sections.indexOf(group.section).coerceAtLeast(0), edgePadding = 8.dp) {
+            group.sections.forEach { section ->
+                Tab(
+                    selected = section == group.section,
+                    onClick = { run { showSection(section) } },
+                    text = { Text(section.title) },
+                )
+            }
         }
     }
     val photo = group.photo

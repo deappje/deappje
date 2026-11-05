@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.deappje.android.media.rememberPhotoSources
 import com.deappje.android.model.GroupState
 import com.deappje.android.model.MessageRow
+import com.deappje.android.model.Screen
 import com.deappje.android.model.UiState
 import com.deappje.android.model.deleteMessage
 import com.deappje.android.model.editMessage
@@ -55,6 +58,19 @@ fun ChatSection(state: UiState, group: GroupState, run: Run) {
         if (group.chat.isNotEmpty()) list.scrollToItem(group.chat.size - 1)
     }
     Column(Modifier.fillMaxSize()) {
+        // The subgroups that are side chats: each is a chat of its own, for some of this group's members.
+        if (group.sideChats.isNotEmpty()) {
+            LazyRow(Modifier.padding(horizontal = 12.dp)) {
+                items(group.sideChats, key = { it.id }) { side ->
+                    AssistChip(
+                        onClick = { run { open(Screen.Group(side.id)) } },
+                        enabled = !side.waiting,
+                        label = { Text(side.name ?: "A side chat") },
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                }
+            }
+        }
         if (group.chat.isEmpty()) Empty("No messages yet.")
         LazyColumn(Modifier.weight(1f), state = list) {
             items(group.chat, key = { it.id }) { message ->
