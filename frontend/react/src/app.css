@@ -87,6 +87,16 @@ input[type="date"], input[type="datetime-local"], input[type="number"] { color-s
 /* Notes. */
 textarea.note { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; resize: vertical; }
 .notice-conflict { border: 1px solid #fca5a5; border-radius: 6px; padding: 0 0.75rem; margin: 0.75rem 0; }
+/* A form with a label over each field. */
+.fields { display: grid; gap: 0.75rem; margin: 1.5rem 0 0; padding-top: 1rem; border-top: 1px solid var(--border); max-width: 28rem; }
+.fields label { display: grid; gap: 0.25rem; color: var(--muted); }
+.fields label.check { display: flex; margin: 0; }
+.fields h3 { margin: 0; }
+.fields fieldset { border: 1px solid var(--border); border-radius: 6px; display: grid; gap: 0.5rem; margin: 0; padding: 0.75rem; }
+.fields legend { color: var(--muted); padding: 0 0.25rem; }
+.fields .notice-error { margin: 0; }
+.day h3 { margin: 1rem 0 0; color: var(--muted); font-size: 1rem; font-weight: 600; }
+.list p { margin: 0; }
 /* A group: the sections beside the one that is open; under the title at a phone's width. */
 .panel:has(.group) { max-width: 64rem; }
 .group { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 0 2rem; }

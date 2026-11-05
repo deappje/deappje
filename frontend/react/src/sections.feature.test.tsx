@@ -417,4 +417,109 @@ describe("sections", () => {
     expect(await ofType(b, g, "NoteUpdate")).toEqual([]);
     done();
   });
+
+  it("F81 calendar: events by date; a form whose end is before its start is refused before anything is written", async () => {
+    const { a, b, g, done } = await pair("Calendar");
+    const at = (local: string) => new Date(local).getTime();
+    const HOUR = 3_600_000;
+    // Written out of order: the dates order the calendar.
+    const dinner = await a.core.createObject(g, undefined, body("Event", { title: "Dinner", starts: at("2026-12-24T18:00"), ends: at("2026-12-24T20:00"), all_day: false, location: "The Pub", yearly: false, geo: { lat: 52.37, lng: 4.9 } }));
+    await a.core.createObject(g, undefined, body("Event", { title: "Market", starts: Date.UTC(2026, 11, 20), ends: Date.UTC(2026, 11, 21), all_day: true, location: "", yearly: false }));
+    await a.core.createObject(g, undefined, body("Event", { title: "Drinks", starts: at("2026-12-24T16:00"), ends: at("2026-12-24T17:00"), all_day: false, location: "", yearly: false }));
+    await syncAll(a, b);
+
+    open(a, `/g/${g}/calendar`);
+    await screen.findByText("Dinner");
+    /** The calendar as it reads: each date with the events under it. */
+    const calendar = () => [...document.querySelectorAll("section.day")].map((day) => [day.querySelector("time")!.getAttribute("datetime"), ...[...day.querySelectorAll("li strong")].map((e) => e.textContent)]);
+    expect(calendar()).toEqual([
+      ["2026-12-20", "Market"],
+      ["2026-12-24", "Drinks", "Dinner"],
+    ]);
+    const entry = (title: string) => within(screen.getByText(title, { selector: "strong" }).closest("li") as HTMLElement);
+    expect(entry("Market").getByText("All day")).toBeDefined();
+    expect(entry("Dinner").getByText(/ · The Pub$/)).toBeDefined();
+
+    // A new event whose end is before its start: refused in the form, nothing written.
+    const form = () => within(screen.getByRole("form", { name: "A new event" }));
+    const fill = (f: ReturnType<typeof within>, values: Record<string, string>) => {
+      for (const [label, value] of Object.entries(values)) fireEvent.change(f.getByLabelText(label), { target: { value } });
+    };
+    fill(form(), { Title: "Concert", Starts: "2026-12-22T20:00", Ends: "2026-12-22T19:00", Where: "The Hall" });
+    fireEvent.click(form().getByRole("button", { name: "Add the event" }));
+    expect(screen.getByRole("alert").textContent).toBe("The event ends before it starts.");
+    expect(form().getByLabelText("Ends").getAttribute("aria-invalid")).toBe("true");
+    expect(await ofType(a, g, "Event")).toHaveLength(3);
+    expect((await a.core.listObjects(g)).some((o) => o.pending)).toBe(false);
+    expect(calendar().flat()).not.toContain("Concert");
+    // Corrected, it is written and stands at its date.
+    fill(form(), { Ends: "2026-12-22T23:00" });
+    fireEvent.click(form().getByRole("button", { name: "Add the event" }));
+    await waitFor(() =>
+      expect(calendar()).toEqual([
+        ["2026-12-20", "Market"],
+        ["2026-12-22", "Concert"],
+        ["2026-12-24", "Drinks", "Dinner"],
+      ]),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(form().getByLabelText("Title")).toHaveProperty("value", "");
+    await settled();
+    const concert = (await seenBy(b, g, "Event")).map((o) => fields<Fields["Event"]>(o)).find((f) => f.title === "Concert");
+    expect(concert).toEqual({ title: "Concert", starts: at("2026-12-22T20:00"), ends: at("2026-12-22T23:00"), all_day: false, location: "The Hall", yearly: false });
+
+    // An edit opens the form with the event in it; an end moved before the start is refused the same way.
+    fireEvent.click(entry("Dinner").getByRole("button", { name: "Edit Dinner" }));
+    const edit = () => within(screen.getByRole("form", { name: "Edit Dinner" }));
+    expect(edit().getByLabelText("Title")).toHaveProperty("value", "Dinner");
+    expect(edit().getByLabelText("Starts")).toHaveProperty("value", "2026-12-24T18:00");
+    expect(edit().getByLabelText("Ends")).toHaveProperty("value", "2026-12-24T20:00");
+    expect(edit().getByLabelText("Where")).toHaveProperty("value", "The Pub");
+    const before = await a.core.readObject(g, dinner);
+    fill(edit(), { Ends: "2026-12-24T17:59" });
+    fireEvent.click(edit().getByRole("button", { name: "Save the event" }));
+    expect(screen.getByRole("alert").textContent).toBe("The event ends before it starts.");
+    expect(await a.core.readObject(g, dinner)).toEqual(before);
+    fill(edit(), { Title: "Christmas dinner", Starts: "2026-12-25T17:00", Ends: "2026-12-25T21:30" });
+    fireEvent.click(edit().getByRole("button", { name: "Save the event" }));
+    await waitFor(() =>
+      expect(calendar()).toEqual([
+        ["2026-12-20", "Market"],
+        ["2026-12-22", "Concert"],
+        ["2026-12-24", "Drinks"],
+        ["2026-12-25", "Christmas dinner"],
+      ]),
+    );
+    expect(screen.queryByRole("form", { name: "Edit Dinner" })).toBeNull();
+    await settled();
+    await b.core.sync();
+    // What the form does not show stays as it was: the place on the map.
+    expect(fields<Fields["Event"]>(await b.core.readObject(g, dinner))).toEqual({ title: "Christmas dinner", starts: at("2026-12-25T17:00"), ends: at("2026-12-25T17:00") + 4.5 * HOUR, all_day: false, location: "The Pub", yearly: false, geo: { lat: 52.37, lng: 4.9 } });
+
+    // An all-day event is its days, whoever looks; a yearly one says so.
+    fireEvent.click(form().getByLabelText("All day"));
+    expect(form().getByLabelText("Starts").getAttribute("type")).toBe("date");
+    fill(form(), { Title: "Mum", Starts: "2026-12-21", Ends: "2026-12-20" });
+    fireEvent.click(form().getByLabelText("Every year"));
+    fireEvent.click(form().getByRole("button", { name: "Add the event" }));
+    expect(screen.getByRole("alert").textContent).toBe("The event ends before it starts.");
+    fill(form(), { Ends: "" });
+    fireEvent.click(form().getByRole("button", { name: "Add the event" }));
+    await waitFor(() => expect(calendar()[1]).toEqual(["2026-12-21", "Mum"]));
+    expect(entry("Mum").getByText("All day · every year")).toBeDefined();
+    await settled();
+    const mum = (await seenBy(b, g, "Event")).map((o) => fields<Fields["Event"]>(o)).find((f) => f.title === "Mum");
+    expect(mum).toEqual({ title: "Mum", starts: Date.UTC(2026, 11, 21), ends: Date.UTC(2026, 11, 22), all_day: true, location: "", yearly: true });
+
+    // A delete, and what the other device planned meanwhile.
+    fireEvent.click(entry("Market").getByRole("button", { name: "Delete Market" }));
+    await waitFor(() => expect(calendar().flat()).not.toContain("Market"));
+    await settled();
+    await b.core.createObject(g, undefined, body("Event", { title: "New Year", starts: Date.UTC(2027, 0, 1), ends: Date.UTC(2027, 0, 2), all_day: true, location: "", yearly: true }));
+    await b.core.sync();
+    focus();
+    await waitFor(() => expect(calendar().at(-1)).toEqual(["2027-01-01", "New Year"]));
+    expect((await ofType(b, g, "Event")).map((o) => fields<Fields["Event"]>(o).title).sort()).toEqual(["Christmas dinner", "Concert", "Drinks", "Mum", "New Year"]);
+    done();
+  });
 });
