@@ -15,7 +15,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.deappje.android.model.UiState
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -96,30 +100,53 @@ fun <T> Choice(label: String, options: List<Pair<T, String>>, selected: T, onSel
 }
 
 /** A day, or none: the platform's date picker behind a button. The day is midnight in this phone's zone. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DateField(label: String, ms: Long?, allowNone: Boolean = true, onChange: (Long?) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+    val zone = ZoneId.systemDefault()
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { open = true }) { Text("$label: ${ms?.let(::day) ?: "no date"}") }
+        DayField(label, ms?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }) { onChange(it.atStartOfDay(zone).toInstant().toEpochMilli()) }
         if (ms != null && allowNone) TextButton(onClick = { onChange(null) }) { Text("Clear") }
     }
+}
+
+private val dateFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+private val timeOfDayFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+
+/** A calendar day behind a button: the platform's date picker. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DayField(label: String, date: LocalDate?, onChange: (LocalDate) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(onClick = { open = true }) { Text("$label: ${date?.let(dateFormat::format) ?: "no date"}") }
     if (open) {
-        val zone = ZoneId.systemDefault()
-        // The picker speaks in UTC midnights; the field in this phone's.
-        val initial = ms?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
-        val picker = rememberDatePickerState(initialSelectedDateMillis = initial)
+        // The picker speaks in UTC midnights.
+        val picker = rememberDatePickerState(initialSelectedDateMillis = date?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli())
         DatePickerDialog(
             onDismissRequest = { open = false },
             confirmButton = {
                 TextButton(onClick = {
-                    picker.selectedDateMillis?.let { utc ->
-                        onChange(Instant.ofEpochMilli(utc).atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli())
-                    }
+                    picker.selectedDateMillis?.let { utc -> onChange(Instant.ofEpochMilli(utc).atZone(ZoneOffset.UTC).toLocalDate()) }
                     open = false
                 }) { Text("OK") }
             },
             dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
         ) { DatePicker(picker) }
+    }
+}
+
+/** A time of day behind a button: the platform's time picker. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimeField(label: String, time: LocalTime, onChange: (LocalTime) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(onClick = { open = true }) { Text("$label: ${timeOfDayFormat.format(time)}") }
+    if (open) {
+        val picker = rememberTimePickerState(initialHour = time.hour, initialMinute = time.minute)
+        AlertDialog(
+            onDismissRequest = { open = false },
+            text = { TimePicker(picker) },
+            confirmButton = { TextButton(onClick = { onChange(LocalTime.of(picker.hour, picker.minute)); open = false }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+        )
     }
 }

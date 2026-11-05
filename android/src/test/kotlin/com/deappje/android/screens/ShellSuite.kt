@@ -15,5 +15,6 @@ import org.junit.runners.Suite
     TimelineFeatureTest::class,
     MediaFeatureTest::class,
     SectionsWriteFeatureTest::class,
+    CalendarFeatureTest::class,
 )
 class ShellFeatureSuite

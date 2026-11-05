@@ -23,10 +23,6 @@ private fun Titles(rows: List<Triple<String, String, String?>>, empty: String) {
 }
 
 @Composable
-fun CalendarSection(state: UiState, group: GroupState, run: Run) =
-    Titles(group.days.flatMap { day -> day.events.map { Triple(it.id, it.title, day.date.toString()) } }, "Nothing planned yet.")
-
-@Composable
 fun PollsSection(state: UiState, group: GroupState, run: Run) =
     Titles(group.polls.map { Triple(it.id, it.question, null) }, "No polls yet.")
 

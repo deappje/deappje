@@ -104,6 +104,8 @@ class AppModel(
     internal val images: ImageCodec? = null,
     /** What the shell itself remembers on this phone. */
     internal val preferences: Preferences = MemoryPreferences(),
+    /** The time, for what a form starts from and when an invite ends. */
+    internal val now: () -> Long = System::currentTimeMillis,
     internal val log: (String) -> Unit = {},
 ) : WakeUpTarget {
     internal val mutable = MutableStateFlow(
