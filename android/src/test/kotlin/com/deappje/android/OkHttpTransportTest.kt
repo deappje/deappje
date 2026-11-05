@@ -62,7 +62,7 @@ class OkHttpTransportTest : HostCoreTest() {
             OkHttpTransport().send(Request("POST", base + "api/x", emptyList(), ByteArray(0)))
             fail("a closed server is a network error")
         } catch (e: TransportException.Network) {
-            assertTrue(e.message!!.isNotEmpty())
+            assertTrue(e.v1.isNotEmpty())
         }
     }
 }
