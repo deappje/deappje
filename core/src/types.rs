@@ -37,8 +37,25 @@ message! {
         3 => size: i64,
         /// The blob key, 32 random bytes per file.
         4 => content_key: Vec<u8>,
+        /// The file's name as its uploader had it (`ticket.pdf`), for a
+        /// shell to show and to save under; empty when the uploader named
+        /// none. The shell sets it on the reference `upload_file` answers,
+        /// before the reference goes into its object.
+        #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = ""))]
+        #[serde(default)]
+        5 => name: String,
+        /// The file's media type (`application/pdf`, `image/jpeg`), so no
+        /// shell guesses it from the bytes; empty when unknown.
+        #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = ""))]
+        #[serde(default)]
+        6 => media_type: String,
     }
 }
+
+/// A file name is at most this many bytes.
+pub const MAX_FILE_NAME: usize = 255;
+/// A media type is at most this many bytes (RFC 6838 allows 127 a side).
+pub const MAX_MEDIA_TYPE: usize = 255;
 
 impl FileRef {
     fn validate(&self) -> Result<(), Invalid> {
@@ -51,6 +68,12 @@ impl FileRef {
         }
         if self.size <= 0 {
             return Err(Invalid("a file has a size"));
+        }
+        if self.name.len() > MAX_FILE_NAME || self.name.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
+            return Err(Invalid("a file's name is at most 255 bytes, without a path or control characters"));
+        }
+        if self.media_type.len() > MAX_MEDIA_TYPE || !self.media_type.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+            return Err(Invalid("a file's media type is at most 255 printable ASCII characters"));
         }
         Ok(())
     }
@@ -206,6 +229,8 @@ message! {
 
 impl Object for Photo {
     const TYPE: ObjectType = ObjectType::Photo;
+    /// 2: the file reference names its file and media type.
+    const SCHEMA_VERSION: u32 = 2;
 
     fn validate(&self) -> Result<(), Invalid> {
         if self.width == 0 || self.height == 0 {
@@ -495,6 +520,8 @@ message! {
 
 impl Object for TicketShare {
     const TYPE: ObjectType = ObjectType::TicketShare;
+    /// 2: the file reference names its file and media type.
+    const SCHEMA_VERSION: u32 = 2;
 
     fn validate(&self) -> Result<(), Invalid> {
         if self.holder_user_id.is_none() && self.holder_name.trim().is_empty() {
@@ -810,7 +837,10 @@ mod tests {
     fn every_type_has_a_schema_whose_fields_start_at_ten_and_ascend() {
         for t in ObjectType::ALL {
             let s = t.schema();
-            assert_eq!(s.version, 1, "{}", t.name());
+            // The two types whose file reference gained a name and a media
+            // type are at 2; the rest have not changed since they were made.
+            let version = if matches!(t, ObjectType::Photo | ObjectType::TicketShare) { 2 } else { 1 };
+            assert_eq!(s.version, version, "{}", t.name());
             assert!(s.fields.iter().all(|f| f.number >= 10), "{}", t.name());
             assert!(s.fields.windows(2).all(|w| w[0].number < w[1].number), "{}", t.name());
         }
