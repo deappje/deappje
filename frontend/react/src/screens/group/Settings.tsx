@@ -80,7 +80,42 @@ export function Settings(ctx: SectionProps) {
         <p className="meta">This sets what every member gets of the photos you add here. {QUALITY_NOTE}</p>
       </div>
       {exportIt}
+      {data.group?.role === "admin" && <DeleteGroup {...ctx} />}
     </>
+  );
+}
+
+/** Deleting a group is an admin's, for everyone, and is asked twice with what is lost said first. */
+function DeleteGroup({ client, groupId, data, write }: SectionProps) {
+  const [asking, setAsking] = useState(false);
+  const remove = async () => {
+    if (await write.run(() => client.core.deleteGroup(groupId))) navigate("/", true);
+  };
+  return (
+    <div className="fields">
+      <h3>Delete this group</h3>
+      {asking ? (
+        <>
+          <p role="alert">
+            This deletes {data.profile?.name ?? "the group"} and its subgroups for everyone, with everything in them: the posts and their photos, the chat, the albums, the lists, the notes, the calendar, the polls, the money and the recommendations, and every file on the server. The other members' devices keep what they hold until each forgets it. It cannot be undone.
+          </p>
+          <span className="actions">
+            <button type="button" onClick={() => void remove()} disabled={write.busy}>
+              Delete it for everyone
+            </button>
+            <button type="button" className="link" onClick={() => setAsking(false)}>
+              Keep it
+            </button>
+          </span>
+        </>
+      ) : (
+        <span className="actions">
+          <button type="button" className="link" onClick={() => setAsking(true)} disabled={write.busy}>
+            Delete this group
+          </button>
+        </span>
+      )}
+    </div>
   );
 }
 

@@ -14,7 +14,7 @@ import { useRead } from "./use";
  * and as text to paste where there is no camera; how its key and store
  * are kept; its upload quality; signing out.
  */
-export function ThisBrowser({ client, identity, remember, onRemember, onSignOut, sync }: { client: Client; identity: Identity; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void; sync: SyncState }) {
+export function ThisBrowser({ client, identity, remember, onRemember, onSignOut, onSignedOut, sync }: { client: Client; identity: Identity; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void; onSignedOut: () => void; sync: SyncState }) {
   const device = useRead(
     sync,
     async () => {
@@ -27,7 +27,18 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
   const [quality, setQuality] = useState(deviceQuality);
   const [copied, setCopied] = useState(false);
   const [problem, setProblem] = useState<string | undefined>();
+  const [asking, setAsking] = useState(false);
   const download = useDownload();
+
+  const deleteAccount = async () => {
+    try {
+      // The core forgets every group and key on this browser and is signed out with it.
+      await client.core.deleteAccount();
+      onSignedOut();
+    } catch (e) {
+      if (!isClientClosed(e)) setProblem(describeError(e));
+    }
+  };
 
   const copy = async () => {
     try {
@@ -114,6 +125,29 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
           Sign out
         </button>
       </p>
+      {!remember && <p className="notice">This browser is not remembered: signing out takes it out of your devices, and the next sign-in is a new device.</p>}
+      <h2>Delete my account</h2>
+      {asking ? (
+        <>
+          <p role="alert">
+            This deletes your account for good. You leave every group: a group you are alone in is deleted with everything in it, and one you were the only admin of gets its earliest member as admin. What you wrote stays with the others as they hold it. This browser forgets every group and key and is signed out, and your other devices can no longer sync. It cannot be undone.
+          </p>
+          <p className="actions">
+            <button type="button" onClick={() => void deleteAccount()}>
+              Delete my account for good
+            </button>
+            <button type="button" className="link" onClick={() => setAsking(false)}>
+              Keep my account
+            </button>
+          </p>
+        </>
+      ) : (
+        <p>
+          <button type="button" className="link" onClick={() => setAsking(true)}>
+            Delete my account
+          </button>
+        </p>
+      )}
     </>
   );
 }

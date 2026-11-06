@@ -1,9 +1,10 @@
 import { type FormEvent, useState } from "react";
-import { body, type Fields } from "../../core/objects";
+import { body, type Fields, isType } from "../../core/objects";
 import { thumbnail } from "../../media/image";
 import { useRaster } from "../../media/platform";
 import { inlineImage } from "../../media/show";
 import { navigate } from "../../router";
+import { useDerived } from "../use";
 import type { SectionProps } from "./data";
 
 const ROLES = ["admin", "member", "viewer"] as const;
@@ -87,6 +88,8 @@ export function Members(ctx: SectionProps) {
           })}
         </ul>
       )}
+      <Devices {...ctx} />
+      {data.group?.parent_group_id && !reads && <FromParent ctx={ctx} parent={data.group.parent_group_id} />}
       {/* Keyed by the profile as it stands: one that arrives from another device fills the form. */}
       {!reads && <ProfileForm key={data.memberProfile(userId)?.edited_at_ms ?? 0} {...ctx} />}
       <p className="actions">
@@ -106,6 +109,118 @@ export function Members(ctx: SectionProps) {
         )}
       </p>
     </>
+  );
+}
+
+/**
+ * The devices that hold the group's keys, each with whose it is and the
+ * fingerprint its own screen shows. One's own other devices can be taken
+ * out: the server forgets the device, and the keys of every group it held
+ * are rotated, so what is written from then on is beyond it.
+ */
+function Devices({ client, groupId, userId, data, write }: SectionProps) {
+  const devices = useDerived(() => client.core.listDevices(groupId), [client, groupId, data]);
+  const [confirming, setConfirming] = useState<string | undefined>();
+  const remove = (deviceId: string) =>
+    void write.run(async () => {
+      setConfirming(undefined);
+      // The core answers the groups whose keys the device held and this one can rotate.
+      for (const group of await client.core.removeDevice(deviceId)) await client.core.rotateKeys(group);
+    });
+  return (
+    <section aria-label="Devices">
+      <h3>Devices</h3>
+      {devices.error && <p className="notice">The devices are listed by the server, which could not be asked.</p>}
+      <ul className="list">
+        {(devices.value ?? []).map((d) => (
+          <li key={d.device_id}>
+            <span>
+              <strong>{data.nameOf(d.user_id)}</strong>
+              {d.this_device && " (this browser)"}
+              <br />
+              <span className="meta">
+                {d.platform} · <code className="fingerprint">{d.fingerprint}</code>
+              </span>
+            </span>
+            {d.user_id === userId && !d.this_device && (
+              <span className="actions">
+                {confirming === d.device_id ? (
+                  <>
+                    <span className="meta" role="alert">
+                      It loses every group it holds and has to be approved again. The keys are rotated after it.
+                    </span>
+                    <button type="button" onClick={() => remove(d.device_id)} disabled={write.busy}>
+                      Take it out
+                    </button>
+                    <button type="button" className="link" onClick={() => setConfirming(undefined)}>
+                      Keep
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="link" onClick={() => setConfirming(d.device_id)} aria-label={`Take out the ${d.platform} device ${d.fingerprint}`} disabled={write.busy}>
+                    Take out
+                  </button>
+                )}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * A subgroup takes its members from the group above it: someone who is in
+ * that group is added here as a member or a viewer, without an invite.
+ * Their devices that hold the parent's key get this one's by themselves.
+ */
+function FromParent({ ctx, parent }: { ctx: SectionProps; parent: string }) {
+  const { client, groupId, data, write } = ctx;
+  const [who, setWho] = useState("");
+  const [role, setRole] = useState("member");
+  const above = useDerived(async () => {
+    const [members, profiles] = await Promise.all([client.core.listMembers(parent), client.core.listObjectsOf(parent, ["MemberProfile"])]);
+    const names = new Map(profiles.map((p) => [p.author, isType(p, "MemberProfile") ? p.body.fields.display_name : ""]));
+    return members.map((m) => ({ id: m.user_id, name: names.get(m.user_id) || m.user_id.slice(0, 8) }));
+  }, [client, parent, data]);
+  const here = new Set((data.members ?? []).map((m) => m.user_id));
+  const addable = (above.value ?? []).filter((m) => !here.has(m.id));
+
+  const add = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!who) return;
+    if (await write.run(() => client.core.addMember(groupId, who, role))) setWho("");
+  };
+
+  return (
+    <form className="fields" onSubmit={add} aria-label="Add someone from the group above">
+      <h3>Add someone from the group above</h3>
+      {above.error && <p className="notice">Its members are listed by the server, which could not be asked.</p>}
+      <label>
+        Who
+        <select value={who} onChange={(e) => setWho(e.target.value)} disabled={write.busy}>
+          <option value="">{addable.length === 0 ? "Everyone of it is here already" : "Choose…"}</option>
+          {addable.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        As
+        <select value={role} onChange={(e) => setRole(e.target.value)} disabled={write.busy}>
+          <option value="member">Member: reads and writes</option>
+          <option value="viewer">Viewer: reads only</option>
+        </select>
+      </label>
+      <span className="actions">
+        <button type="submit" disabled={write.busy || !who}>
+          Add to this subgroup
+        </button>
+      </span>
+    </form>
   );
 }
 

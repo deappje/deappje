@@ -41,7 +41,7 @@ export function open(b: Browser, path: string, raster: Raster = testRaster()) {
   return render(
     <RasterContext.Provider value={raster}>
       <DownloadContext.Provider value={(file) => void downloads.push(file)}>
-        <Screen client={b.client}>{(sync) => <Screens client={b.client} identity={{ id: b.userId }} sync={sync} remember={false} onRemember={() => {}} onSignOut={() => {}} />}</Screen>
+        <Screen client={b.client}>{(sync) => <Screens client={b.client} identity={{ id: b.userId }} sync={sync} remember={false} onRemember={() => {}} onSignOut={() => {}} onSignedOut={() => {}} />}</Screen>
       </DownloadContext.Provider>
     </RasterContext.Provider>,
   );

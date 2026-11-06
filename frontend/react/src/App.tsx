@@ -92,11 +92,25 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
    */
   const signOut = async () => {
     if (!session) return;
+    const { core } = session.client;
     try {
-      await session.client.core.logout();
+      // A browser that is not remembered is a device for this one session: signed out, it is no
+      // device of the person's any more, so the server forgets it and it forgets what it held.
+      if (!session.client.remember) await core.removeDevice(await core.deviceId());
+    } catch {
+      // Not reachable: the device stays listed until it is taken out from another one.
+    }
+    try {
+      await core.logout();
     } catch {
       // Signed out here either way; Kratos ends what is left.
     }
+    signedOut();
+  };
+
+  /** The sign-in screen at once, and Kratos, which holds the cookie the core cannot read, ends the browser's session. */
+  const signedOut = () => {
+    if (!session) return;
     setSession({ client: session.client, identity: undefined });
     navigate("/", true);
     leave(SIGN_OUT_URL);
@@ -134,7 +148,7 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
 
   return (
     <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline} notices={<Notices client={session.client} sync={sync} />}>
-      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} />
+      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} onSignedOut={signedOut} />
     </Shell>
   );
 }
@@ -146,13 +160,13 @@ const GROUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
  * and whatever of it follows, `/join/<code>#<secret>` an invite link
  * opened here; anything else is the list of groups.
  */
-export function Screens({ client, identity, sync, remember, onRemember, onSignOut }: { client: Client; identity: Identity; sync: SyncState; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void }) {
+export function Screens({ client, identity, sync, remember, onRemember, onSignOut, onSignedOut }: { client: Client; identity: Identity; sync: SyncState; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void; onSignedOut: () => void }) {
   const location = useLocation();
   const path = location.pathname.split("/").filter(Boolean);
   // Keyed by the group: another group is another screen, with nothing of the last one left on it.
   if (path[0] === "g" && GROUP_ID.test(path[1] ?? "")) return <Group key={path[1]} client={client} groupId={path[1]} userId={identity.id} sync={sync} path={path.slice(2)} />;
   if (location.pathname === "/approvals") return <Approvals client={client} sync={sync} />;
-  if (location.pathname === "/browser") return <ThisBrowser client={client} identity={identity} remember={remember} onRemember={onRemember} onSignOut={onSignOut} sync={sync} />;
+  if (location.pathname === "/browser") return <ThisBrowser client={client} identity={identity} remember={remember} onRemember={onRemember} onSignOut={onSignOut} onSignedOut={onSignedOut} sync={sync} />;
   if (path[0] === "join") return <Join client={client} link={location.pathname + location.hash} sync={sync} />;
   return <Groups client={client} sync={sync} />;
 }
