@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type CalendarEntry, type PollTally, type PoolBalances, splitExpense, type TimelineEntry } from "./core";
 import { body, type Fields } from "./core/objects";
 import { addMember, type Browser, failure, fields, HOUR_MS, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { pairingRefusal } from "./screens/Approvals";
 import { formatAmount } from "./screens/group/amounts";
 import { monthOf } from "./screens/group/dates";
 import { PAGE } from "./screens/group/Timeline";
@@ -786,5 +787,55 @@ describe("derivations on the screens", () => {
     expect([zip[0], zip[1]]).toEqual([0x50, 0x4b]);
     expect(zip.length).toBeGreaterThan((downloads[0].content as Uint8Array).length);
     done();
+  });
+
+  it("F77 pairing: a device's pasted pairing code approves all its requests, and each refusal is said in words (F89)", async () => {
+    const { A } = world.users();
+    const a = await world.browser(A);
+    const g1 = await newGroup(a, "First");
+    const g2 = await newGroup(a, "Second");
+    // Anna's second device signs in and registers; its code is what its own page shows.
+    const a2 = await world.browser(A);
+    const code = await a2.core.pairingCode();
+    expect(code).toBe(`deappje://pair/${await a2.core.deviceId()}/${code.split("/").at(-1)}`);
+
+    open(a, "/approvals");
+    await screen.findByText("No device is waiting for keys.");
+    const form = within(screen.getByRole("form", { name: "Approve a device by its pairing code" }));
+    const paste = (text: string) => {
+      fireEvent.change(form.getByLabelText("The device's pairing code"), { target: { value: text } });
+      fireEvent.click(form.getByRole("button", { name: "Approve the device" }));
+    };
+    // What is no code, and a code of a device that has not asked yet.
+    paste("https://example.com/not-a-code");
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^That is no pairing code\./);
+    paste(code);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/^That device has not asked for keys\./));
+    expect(await failure(a.core.approvePairing(code))).toMatchObject({ name: "PairingError", kind: "no_request" });
+
+    // After its first sync it has asked, in both groups: one paste approves both.
+    await a2.core.sync();
+    focus();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(2));
+    paste(code);
+    const fingerprint = await a2.core.fingerprint();
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(`Approved: the web device ${fingerprint}, for 2 groups.`));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await screen.findByText("No device is waiting for keys.");
+    expect(form.getByLabelText("The device's pairing code")).toHaveProperty("value", "");
+    expect(((await a2.core.sync()).keys_received).sort()).toEqual([g1, g2].sort());
+    // A second paste finds nothing to approve; without the server it fails as the network does.
+    paste(code);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/^That device has not asked for keys\./));
+    world.server.setOffline(true);
+    paste(code);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/unavailable/));
+    world.server.setOffline(false);
+    // Another key under the device's id: said with both fingerprints, and nothing approved.
+    expect(pairingRefusal(Object.assign(new Error("mismatch"), { name: "PairingError", kind: "mismatch", shown: "aaaa-bbbb-cccc", offered: "dddd-eeee-ffff" }))).toBe(
+      "The server offers another key for that device than the one its code was made from: the code says aaaa-bbbb-cccc, the server dddd-eeee-ffff. Nothing was approved.",
+    );
+    a.dispose();
+    a2.dispose();
   });
 });
