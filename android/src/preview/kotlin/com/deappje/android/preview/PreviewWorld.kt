@@ -127,11 +127,18 @@ object PreviewWorld {
         return core
     }
 
+    private val cores = HashMap<AppModel, Core>()
+
+    private fun AppModel.coreOf(): Core = cores.getValue(this)
+
     private suspend fun model(core: Core): AppModel =
         AppModel(
             core, ORIGIN, "preview", "software X25519 (the preview's)",
             images = BitmapCodec, preferences = MemoryPreferences(), now = clock::nowMs, phoneCalendar = ProviderCalendar(context),
-        ).also { it.start() }
+        ).also {
+            cores[it] = core
+            it.start()
+        }
 
     private lateinit var context: Context
 
@@ -269,6 +276,22 @@ object PreviewWorld {
         // A side chat, for two of the three.
         me.createGroup("A present for Bob", parent = g, kind = GroupKind.CHAT)
         me.open(Screen.Group(g))
+
+        // A group that is gone: one the first one was in until its admin deleted it. The phone still holds it.
+        theirs.createGroup("The old flat")
+        val flat = theirs.state.value.groups.first { it.name == "The old flat" }.view.id
+        theirs.open(Screen.Group(flat))
+        theirs.post("Who still has a key?")
+        val way = theirs.coreOf().createInvite(flat, "member", 0L, 0)
+        theirs.refresh()
+        me.join(ORIGIN + way)
+        theirs.refresh()
+        theirs.state.value.pending.forEach { theirs.approve(it.request.requestId) }
+        me.refresh()
+        theirs.coreOf().deleteGroup(flat)
+        theirs.open(Screen.Group(g))
+        me.refresh()
+        me.dismissNotice()
 
         // Someone waiting on Approvals: a second phone of the first one's, which came through no invite.
         val second = core(anna)
