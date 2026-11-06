@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { type Client, hasWebCryptoX25519, type Identity } from "../core";
+import { type Client, describeError, hasWebCryptoX25519, type Identity, isClientClosed } from "../core";
+import { useDownload } from "../media/platform";
+import { exported } from "./Notices";
 import { isQuality, QUALITIES, QUALITY_NOTE } from "../media/image";
 import { Qr } from "../media/Qr";
 import { deviceQuality, setDeviceQuality } from "../media/quality";
@@ -24,6 +26,8 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
   const { fingerprint = "", deviceId = "", pairing = "", webCrypto } = device.data ?? {};
   const [quality, setQuality] = useState(deviceQuality);
   const [copied, setCopied] = useState(false);
+  const [problem, setProblem] = useState<string | undefined>();
+  const download = useDownload();
 
   const copy = async () => {
     try {
@@ -93,6 +97,13 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
         </select>
       </label>
       <p className="notice">For the photos you add in every group that has no quality of its own. {QUALITY_NOTE}</p>
+      <p>
+        <button type="button" onClick={() => void exported(client).then(download, (e: unknown) => !isClientClosed(e) && setProblem(describeError(e)))}>
+          Export everything
+        </button>
+      </p>
+      <p className="notice">Every group this browser holds a key of, in one ZIP archive to read without the app. The server keeps nothing for long: this is the backup.</p>
+      {problem && <p className="notice-error">{problem}</p>}
       <label className="check">
         <input type="checkbox" checked={remember} onChange={(e) => onRemember(e.target.checked)} />
         Remember this browser

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { asCoreError, type Client, describeError, isClientClosed, type SyncReport } from "./core";
+import { asCoreError, type Client, describeError, type GoneGroup, isClientClosed, type SyncReport } from "./core";
+import { groupNames, type Notice, supplyWanted, tell } from "./report";
 
 /** What the periodic sync tells the screens. */
 export interface SyncState {
@@ -22,6 +23,13 @@ export interface SyncState {
    * answers how to take the registration back.
    */
   beforeSync: (finish: () => Promise<void>) => () => void;
+  /** What the syncs so far have to tell the person, until each is dismissed. */
+  notices: Notice[];
+  dismiss: (id: string) => void;
+  /** The groups a sync found are not the person's any more and that are not forgotten yet. */
+  gone: GoneGroup[];
+  /** What was asked of the group's devices for a file the bucket let go, by object: put back, or not to be had. */
+  answered: ReadonlyMap<string, boolean>;
 }
 
 /**
@@ -41,6 +49,9 @@ export function useSync(client: Client | undefined, enabled: boolean, periodMs =
   // The sync in flight, and the one asked for while it ran.
   const running = useRef<Promise<void> | undefined>(undefined);
   const next = useRef<Promise<void> | undefined>(undefined);
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [answered, setAnswered] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const dismiss = useCallback((id: string) => setNotices((all) => all.filter((n) => n.id !== id)), []);
   const before = useRef(new Set<() => Promise<void>>());
   const beforeSync = useCallback((finish: () => Promise<void>) => {
     before.current.add(finish);
@@ -71,10 +82,16 @@ export function useSync(client: Client | undefined, enabled: boolean, periodMs =
         // A failure to finish is its screen's to show; the sync goes on.
         await Promise.all([...before.current].map((finish) => finish().catch(() => {})));
         const report = await client.core.sync();
+        // What the report asks of a shell (report.ts): a file a holder is asked for, and what the person is to be told.
+        await supplyWanted(client, report);
+        const names = await groupNames(client, report);
         if (!shown()) return;
         setLast(report);
         setError(report.failed.length > 0 ? report.failed.join("; ") : undefined);
         setOffline(false);
+        const told = tell(report, (id) => names.get(id) ?? "a group", Date.now());
+        if (told.length > 0) setNotices((all) => [...all, ...told]);
+        if (report.files_answered.length > 0) setAnswered((all) => new Map([...all, ...report.files_answered.map((f) => [f.object_id, f.restored] as const)]));
       } catch (e) {
         if (isClientClosed(e) || !shown()) return;
         setError(describeError(e));
@@ -108,5 +125,6 @@ export function useSync(client: Client | undefined, enabled: boolean, periodMs =
     };
   }, [client, enabled, periodMs, syncNow]);
 
-  return { tick, syncing, last, error, offline, syncNow, beforeSync };
+  const gone = notices.flatMap((n) => (n.gone ? [n.gone] : []));
+  return { tick, syncing, last, error, offline, syncNow, beforeSync, notices, dismiss, gone, answered };
 }

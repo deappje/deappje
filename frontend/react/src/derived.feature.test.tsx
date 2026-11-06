@@ -3,7 +3,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type CalendarEntry, type PollTally, type PoolBalances, splitExpense, type TimelineEntry } from "./core";
 import { body, type Fields } from "./core/objects";
-import { addMember, type Browser, fields, HOUR_MS, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { addMember, type Browser, failure, fields, HOUR_MS, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { formatAmount } from "./screens/group/amounts";
 import { monthOf } from "./screens/group/dates";
 import { PAGE } from "./screens/group/Timeline";
@@ -34,6 +34,10 @@ async function pair(name: string) {
   await syncAll(a, b, a);
   return { a, b, g, A, B, done: () => [a, b].forEach((x) => x.dispose()) };
 }
+
+/** What the syncs had to tell, as it stands above the page. */
+const notices = () => [...document.querySelectorAll("section.notices li")].map((li) => li.querySelector("span")!.textContent);
+const notice = (text: RegExp) => within([...document.querySelectorAll("section.notices li")].find((li) => text.test(li.textContent ?? "")) as HTMLElement);
 
 /** The screen's own sync is done and nothing waits to be sent. */
 async function settled() {
@@ -629,6 +633,158 @@ describe("derivations on the screens", () => {
     await waitFor(() => expect(inList()).toBe(1));
     expect((await again.core.unread(g)).sections.find((x) => x.section === "chat")?.count).toBe(1);
     again.dispose();
+    done();
+  });
+
+  it("F75 message retention: the device whose sync deletes the messages a group no longer keeps tells its person", async () => {
+    const { a, b, g, done } = await pair("Retention");
+    const old = await a.core.createObject(g, undefined, body("Message", { text: "from long ago" }));
+    await syncAll(a, b);
+    await b.core.createObject(g, old, body("Message", { text: "a reply to it", reply_to: old }));
+    await syncAll(b, a);
+    open(b, `/g/${g}/chat`);
+    await screen.findByText("from long ago", { selector: "p.text" });
+    expect(notices()).toEqual([]);
+
+    // A day short of twelve months nothing happens; a day past, the first sync takes both and says so.
+    const DAY = 24 * HOUR_MS;
+    world.clock.advance(364 * DAY);
+    focus();
+    await settled();
+    expect(screen.getByText("a reply to it", { selector: "p.text" })).toBeDefined();
+    expect(notices()).toEqual([]);
+    world.clock.advance(3 * DAY);
+    await post(a, g, "a post stays");
+    await a.core.createObject(g, undefined, body("Message", { text: "a new message stays" }));
+    // Bob's is the first device to sync.
+    focus();
+    await waitFor(() => expect(notices()).toEqual(["2 chat messages in Retention had been there longer than the group keeps them, and were deleted."]));
+    await waitFor(() => expect(screen.queryByText("from long ago")).toBeNull());
+    expect(screen.queryByText("a reply to it")).toBeNull();
+    await settled();
+    expect((await ofType(b, g, "Message")).map((m) => fields<Fields["Message"]>(m).text)).toEqual([]);
+    // The other device's sync finds them gone and has nothing to tell.
+    const theirs = await a.core.sync();
+    expect(theirs.retention_swept).toEqual([]);
+    expect((await ofType(a, g, "Message")).map((m) => fields<Fields["Message"]>(m).text)).toEqual(["a new message stays"]);
+    // Told once, until dismissed.
+    focus();
+    await screen.findByText("a new message stays", { selector: "p.text" });
+    expect(notices()).toHaveLength(1);
+    fireEvent.click(notice(/chat messages/).getByRole("button", { name: "Dismiss" }));
+    expect(notices()).toEqual([]);
+    done();
+  });
+
+  it("F44 refused for good: a write the server does not take is told with the person's words, and is undone here", async () => {
+    const { a, b, g, B, done } = await pair("Refused");
+    const list = await b.core.createObject(g, undefined, body("TodoList", { title: "Shopping" }));
+    const mine = await post(b, g, "a post of Bob's");
+    await syncAll(b, a);
+    open(b, `/g/${g}`);
+    await screen.findByText("a post of Bob's");
+    // Written while still a member, not sent yet: a new post, a change of the list's title, a delete of his own post.
+    await post(b, g, "written just before");
+    await b.core.editObject(g, list, body("TodoList", { title: "Groceries" }));
+    await b.core.deleteObject(g, mine);
+    await a.core.setMemberRole(g, B, "viewer");
+    focus();
+    await waitFor(() => expect(notices()).toHaveLength(3));
+    // Each is told with what it was and, where there were any, the words that did not go.
+    expect(notices().sort()).toEqual(
+      [
+        expect.stringMatching(/^What you wrote in Refused was not accepted \(.+\), and is not there any more: “written just before”$/),
+        expect.stringMatching(/^Your change in Refused was not accepted \(.+\), and is not there any more: “Groceries”$/),
+        expect.stringMatching(/^Your delete in Refused was not accepted \(.+\): it is back\.$/),
+      ].sort(),
+    );
+    // What the browser holds is what the server has: nothing waits, the post is back, the new one is gone.
+    await waitFor(() => expect(screen.getByText("a post of Bob's")).toBeDefined());
+    expect(screen.queryByText("written just before")).toBeNull();
+    expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
+    expect(fields<Fields["TodoList"]>(await b.core.readObject(g, list)).title).toBe("Shopping");
+    // The sync did not fail over it, and the screen now reads only.
+    expect(indicator().textContent).toBe("");
+    await screen.findByText("You read this group only.");
+    expect(screen.queryByRole("textbox", { name: "Write a post" })).toBeNull();
+    done();
+  });
+
+  it("F79 a group that is gone: told once, still held and exported, until the person forgets it (F76, F89)", async () => {
+    const { a, b, g, B, done } = await pair("Gone");
+    const other = await newGroup(a, "Left behind");
+    await addMember(a, b, other);
+    await post(a, g, "what Bob still holds");
+    await syncAll(a, b);
+    open(b, "/");
+    await screen.findByRole("link", { name: "Gone" });
+
+    // An admin deletes one group and removes Bob from the other: each is told, in its own words.
+    await a.core.deleteGroup(g);
+    await a.core.removeMember(other, B);
+    focus();
+    await waitFor(() => expect(notices()).toHaveLength(2));
+    expect(notices().sort()).toEqual(["Gone was deleted by an admin. What this browser holds of it is still here until you forget it.", "You are no longer in Left behind. What this browser holds of it is still here until you forget it."]);
+    // Neither is in the list any more; a server's word deletes nothing on a device.
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Gone" })).toBeNull());
+    expect((await ofType(b, g, "Post")).map((o) => fields<Fields["Post"]>(o).text)).toEqual(["what Bob still holds"]);
+
+    // What is held can still be read, and nothing written to it.
+    go(`/g/${g}`);
+    await screen.findByText("what Bob still holds");
+    expect(screen.getByText(/^This group is not yours any more\./)).toBeDefined();
+    expect(screen.queryByRole("textbox", { name: "Write a post" })).toBeNull();
+    // Exported: the core's bundle as it is, a ZIP by the name the core gives it.
+    fireEvent.click(notice(/^Gone was deleted/).getByRole("button", { name: "Export it" }));
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    const bundle = await b.core.exportGroup(g);
+    expect(downloads[0]).toMatchObject({ name: bundle.file_name, type: "application/zip" });
+    expect(bundle.file_name).toMatch(/^deappje-.*\.zip$/);
+    const bytes = downloads[0].content as Uint8Array;
+    expect([bytes[0], bytes[1], bytes.length > 100]).toEqual([0x50, 0x4b, true]);
+    // The group's own settings export it too.
+    go(`/g/${g}/settings`);
+    fireEvent.click(await screen.findByRole("button", { name: "Export this group" }));
+    await waitFor(() => expect(downloads).toHaveLength(2));
+    expect(downloads[1].name).toBe(bundle.file_name);
+
+    // Forgotten, the browser holds nothing of it; the other stays until it is forgotten too.
+    fireEvent.click(notice(/^Gone was deleted/).getByRole("button", { name: "Forget it" }));
+    await waitFor(() => expect(notices()).toEqual(["You are no longer in Left behind. What this browser holds of it is still here until you forget it."]));
+    expect(await b.core.listObjects(g)).toEqual([]);
+    expect((await failure(b.core.exportGroup(g))).kind).toBe("no_key");
+    expect((await b.core.listObjects(other)).length).toBeGreaterThan(0);
+    // The next sync says nothing again.
+    focus();
+    await settled();
+    expect(notices()).toHaveLength(1);
+    done();
+  });
+
+  it("F76 export: this group from its settings, everything from the device page, the core's bundle handed over as it is (F89)", async () => {
+    const { a, g, done } = await pair("Export");
+    await newGroup(a, "Another");
+    await post(a, g, "in the export");
+    await a.core.sync();
+    open(a, `/g/${g}/settings`);
+    fireEvent.click(await screen.findByRole("button", { name: "Export this group" }));
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    const one = await a.core.exportGroup(g);
+    expect(downloads[0]).toMatchObject({ name: one.file_name, type: one.mime_type });
+    expect([one.mime_type, one.groups]).toEqual(["application/zip", 1]);
+    expect((downloads[0].content as Uint8Array).length).toBe(one.bytes.length);
+    // Without the server too: an export asks it nothing.
+    world.server.setOffline(true);
+    go("/browser");
+    fireEvent.click(await screen.findByRole("button", { name: "Export everything" }));
+    await waitFor(() => expect(downloads).toHaveLength(2));
+    const all = await a.core.exportAll();
+    world.server.setOffline(false);
+    expect(downloads[1]).toMatchObject({ name: all.file_name, type: "application/zip" });
+    expect(all.groups).toBe(2);
+    const zip = downloads[1].content as Uint8Array;
+    expect([zip[0], zip[1]]).toEqual([0x50, 0x4b]);
+    expect(zip.length).toBeGreaterThan((downloads[0].content as Uint8Array).length);
     done();
   });
 });

@@ -112,7 +112,10 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
   }
 
   const page = [...SECTIONS, ...PAGES].find((s) => s.path === (path[0] ?? ""));
-  const reads = data.group?.role === "viewer";
+  // A group the server no longer lists for the person is gone (deleted, left elsewhere, removed from):
+  // what the browser holds of it is still read, and nothing is written to it.
+  const gone = data.group === undefined && !data.unreachable;
+  const reads = gone || data.group?.role === "viewer";
   const Section = page?.screen;
   const href = (p: Page) => (p.path ? `${base}/${p.path}` : base);
 
@@ -139,7 +142,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
       <section className="section" aria-labelledby="section-title">
         {error && <p className="notice-error">{error}</p>}
         {data.unreachable && !error && <p className="notice">The server could not be asked ({data.unreachable}); this is what the browser holds.</p>}
-        {reads && <p className="notice">You read this group only.</p>}
+        {gone ? <p className="notice">This group is not yours any more. What this browser holds of it is shown here until you forget it; its settings export it.</p> : reads && <p className="notice">You read this group only.</p>}
         {page && Section ? (
           <>
             <h2 id="section-title">{page.title}</h2>

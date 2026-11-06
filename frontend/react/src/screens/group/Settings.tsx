@@ -1,10 +1,12 @@
 import { type FormEvent, useState } from "react";
+import { describeError, isClientClosed } from "../../core";
 import { body, type GroupKind } from "../../core/objects";
 import { isQuality, QUALITIES, QUALITY_NOTE, thumbnail } from "../../media/image";
-import { useRaster } from "../../media/platform";
+import { useDownload, useRaster } from "../../media/platform";
 import { deviceQuality, groupQuality, setGroupQuality } from "../../media/quality";
 import { inlineImage } from "../../media/show";
 import { navigate } from "../../router";
+import { exported } from "../Notices";
 import type { SectionProps } from "./data";
 
 /** The months a chat message is kept; the profile's own default is twelve. */
@@ -24,7 +26,9 @@ const RETENTION = [
  * what is this browser's alone, the upload quality for this group.
  */
 export function Settings(ctx: SectionProps) {
-  const { groupId, data, reads } = ctx;
+  const { client, groupId, data, reads } = ctx;
+  const download = useDownload();
+  const [problem, setProblem] = useState<string | undefined>();
   const [quality, setQuality] = useState(() => groupQuality(groupId) ?? "");
 
   const chooseQuality = (value: string) => {
@@ -32,8 +36,28 @@ export function Settings(ctx: SectionProps) {
     setQuality(value);
   };
 
+  const exportIt = (
+    <div className="fields">
+      <h3>Export</h3>
+      <p className="meta">Everything this browser holds of the group, as a ZIP archive to read without the app: a page per section, the objects as data, the thumbnails as images. Full-size files are not in it.</p>
+      {problem && <p className="notice-error">{problem}</p>}
+      <span className="actions">
+        <button type="button" onClick={() => void exported(client, groupId).then(download, (e: unknown) => !isClientClosed(e) && setProblem(describeError(e)))}>
+          Export this group
+        </button>
+      </span>
+    </div>
+  );
+
   // A viewer changes nothing of the group and adds no photo to it: there is nothing here to set.
-  if (reads) return <p className="notice">{data.profile?.description || "This group has no description."}</p>;
+  if (reads) {
+    return (
+      <>
+        <p className="notice">{data.profile?.description || "This group has no description."}</p>
+        {exportIt}
+      </>
+    );
+  }
 
   return (
     <>
@@ -55,6 +79,7 @@ export function Settings(ctx: SectionProps) {
         </label>
         <p className="meta">This sets what every member gets of the photos you add here. {QUALITY_NOTE}</p>
       </div>
+      {exportIt}
     </>
   );
 }

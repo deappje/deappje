@@ -5,6 +5,7 @@ import { useLinkClick, useLocation, navigate } from "./router";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { Join } from "./screens/Join";
+import { Notices } from "./screens/Notices";
 import { SignIn } from "./screens/SignIn";
 import { Group } from "./screens/group/Group";
 import { ThisBrowser } from "./screens/ThisBrowser";
@@ -132,7 +133,7 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
   }
 
   return (
-    <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline}>
+    <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline} notices={<Notices client={session.client} sync={sync} />}>
       <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} />
     </Shell>
   );
@@ -157,7 +158,7 @@ export function Screens({ client, identity, sync, remember, onRemember, onSignOu
 }
 
 /** The frame of every screen: the brand, the navigation and, signed in, the sync indicator. */
-export function Shell({ children, signedIn, onLink, syncing, syncError, offline }: { children: React.ReactNode; signedIn: boolean; onLink: ReturnType<typeof useLinkClick>; syncing?: boolean; syncError?: string; offline?: boolean }) {
+export function Shell({ children, signedIn, onLink, syncing, syncError, offline, notices }: { children: React.ReactNode; signedIn: boolean; onLink: ReturnType<typeof useLinkClick>; syncing?: boolean; syncError?: string; offline?: boolean; notices?: React.ReactNode }) {
   return (
     <>
       <header className="topbar">
@@ -183,6 +184,7 @@ export function Shell({ children, signedIn, onLink, syncing, syncError, offline 
           )}
         </nav>
       </header>
+      {notices}
       <main className="panel">{children}</main>
     </>
   );

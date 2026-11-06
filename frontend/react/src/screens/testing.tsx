@@ -7,6 +7,7 @@ import type { Raster } from "../media/image";
 import { type Download, DownloadContext, RasterContext } from "../media/platform";
 import { testRaster } from "../media/testing";
 import { navigate } from "../router";
+import { Notices } from "./Notices";
 import { type SyncState, useSync } from "../sync";
 
 // What the screen scenarios share (docs/01-deappje/03-testing.md,
@@ -23,7 +24,7 @@ configure({ asyncUtilTimeout: 30_000 });
 export function Screen({ client, children }: { client: Client; children: (sync: SyncState) => ReactNode }) {
   const sync = useSync(client, true, 60_000);
   return (
-    <Shell signedIn onLink={() => {}} syncing={sync.syncing} syncError={sync.error} offline={sync.offline}>
+    <Shell signedIn onLink={() => {}} syncing={sync.syncing} syncError={sync.error} offline={sync.offline} notices={<Notices client={client} sync={sync} />}>
       {children(sync)}
     </Shell>
   );
