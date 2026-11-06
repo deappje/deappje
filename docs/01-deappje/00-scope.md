@@ -143,9 +143,10 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 
 ## Open candidates (not yet asked)
 
-Two. From round 26 (`08-map.md`, "Live location"): whether a phone that stands still writes
-now and then, so that it can be told from one that is gone. From round 25 (`08-map.md`, "Before step 4", P2): how a browser of another project is
-admitted to `basable-maps`' tiles, which is the platform's owner's call. The round's other
+One, from round 26 (`08-map.md`, "Live location"): whether a phone that stands still writes
+now and then, so that it can be told from one that is gone. Answered on 2026-11-06, from round 25 (`08-map.md`, "Before step 4", P2): how a browser of another project is
+admitted to `basable-maps`' tiles: every public bucket of the platform answers any origin's
+reads, with no setting. The round's other
 calls were answered on 2026-11-05: the browser reads tiles live, a look is per device, the
 whole planet is covered, and the tiles live in `basable-maps`, a public project of its own.
 Round 1 (2026-10-14) decided ticket payments, presence and group deletion; the invite
