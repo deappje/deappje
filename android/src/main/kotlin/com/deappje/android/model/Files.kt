@@ -17,9 +17,11 @@ class Picked(val bytes: ByteArray, val name: String = "", val mediaType: String 
  * store on a phone, memory in a test.
  */
 interface KeptFiles {
-    fun get(groupId: Uuid, objectId: Uuid, slot: String): ByteArray?
+    /** The bytes kept for a slot, when they are the file [version] names; a slot whose file was replaced since answers nothing. */
+    fun get(groupId: Uuid, objectId: Uuid, slot: String, version: String): ByteArray?
 
-    fun put(groupId: Uuid, objectId: Uuid, slot: String, bytes: ByteArray)
+    /** Keeps a slot's file, in place of whatever was kept for the slot before. */
+    fun put(groupId: Uuid, objectId: Uuid, slot: String, version: String, bytes: ByteArray)
 
     /** Forgets every file of a group: it was left, forgotten or deleted. */
     fun forget(groupId: Uuid)
@@ -29,12 +31,13 @@ interface KeptFiles {
 }
 
 class MemoryFiles : KeptFiles {
-    private val files = HashMap<String, ByteArray>()
+    private val files = HashMap<String, Pair<String, ByteArray>>()
 
-    @Synchronized override fun get(groupId: Uuid, objectId: Uuid, slot: String): ByteArray? = files["$groupId/$objectId/$slot"]
+    @Synchronized override fun get(groupId: Uuid, objectId: Uuid, slot: String, version: String): ByteArray? =
+        files["$groupId/$objectId/$slot"]?.takeIf { it.first == version }?.second
 
-    @Synchronized override fun put(groupId: Uuid, objectId: Uuid, slot: String, bytes: ByteArray) {
-        files["$groupId/$objectId/$slot"] = bytes
+    @Synchronized override fun put(groupId: Uuid, objectId: Uuid, slot: String, version: String, bytes: ByteArray) {
+        files["$groupId/$objectId/$slot"] = version to bytes
     }
 
     @Synchronized override fun forget(groupId: Uuid) {
@@ -54,6 +57,9 @@ internal fun fileName(picked: String, fallback: String, extension: String? = nul
     return if (extension == null) last else last.substringBeforeLast('.', last).ifEmpty { fallback.substringBeforeLast('.') } + "." + extension
 }
 
+/** Which file a reference names, for the phone's kept copy: the hash of what was uploaded, so a slot's replaced file is never shown for the new one. */
+internal val FileRef.version: String get() = sha256.joinToString("") { "%02x".format(it) }
+
 /** A media type as a reference carries it: printable ASCII, or nothing. */
 internal fun mediaType(picked: String): String = picked.trim().takeIf { type -> type.isNotEmpty() && type.all { it.code in 0x21..0x7e } }.orEmpty()
 
@@ -66,7 +72,7 @@ internal fun mediaType(picked: String): String = picked.trim().takeIf { type -> 
  */
 internal suspend fun AppModel.attachTo(groupId: Uuid, objectId: Uuid, slot: String, bytes: ByteArray, name: String, mediaType: String): FileRef {
     val reference = core.attachFile(groupId, objectId, slot, bytes).copy(name = name, mediaType = mediaType)
-    files.put(groupId, objectId, slot, bytes)
+    files.put(groupId, objectId, slot, reference.version, bytes)
     return reference
 }
 
@@ -78,7 +84,7 @@ internal suspend fun AppModel.attachTo(groupId: Uuid, objectId: Uuid, slot: Stri
  * (`Core.requestFile`) and the person is told.
  */
 internal suspend fun AppModel.fetch(groupId: Uuid, objectId: Uuid, file: FileRef): ByteArray? {
-    files.get(groupId, objectId, file.slot)?.let { return it }
+    files.get(groupId, objectId, file.slot, file.version)?.let { return it }
     var bytes: ByteArray? = null
     try {
         reaching { bytes = core.downloadFile(groupId, objectId, file) }
@@ -98,7 +104,7 @@ internal suspend fun AppModel.fetch(groupId: Uuid, objectId: Uuid, file: FileRef
             },
         )
     }
-    bytes?.let { files.put(groupId, objectId, file.slot, it) }
+    bytes?.let { files.put(groupId, objectId, file.slot, file.version, it) }
     return bytes
 }
 
@@ -110,11 +116,11 @@ internal suspend fun AppModel.fetch(groupId: Uuid, objectId: Uuid, file: FileRef
  */
 internal suspend fun AppModel.answerFiles(report: SyncReport) {
     for (wanted in report.filesWanted) {
-        val bytes = files.get(wanted.groupId, wanted.objectId, wanted.file.slot) ?: continue
+        val bytes = files.get(wanted.groupId, wanted.objectId, wanted.file.slot, wanted.file.version) ?: continue
         try {
             reaching { core.supplyFile(wanted.groupId, wanted.objectId, bytes) }
         } catch (e: CoreException) {
-            // Not the bytes the object names (this phone kept a reduced copy), or someone else was first.
+            // Someone else was first, or the group is no longer this phone's to write to.
             log("a file wanted was not supplied: ${AppModel.describe(e)}")
         }
     }
