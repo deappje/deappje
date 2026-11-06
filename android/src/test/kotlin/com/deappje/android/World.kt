@@ -86,6 +86,20 @@ class World(seed: Int = 1) {
      */
     fun reopened(phone: Phone): Phone = Phone(open(phone.kept), phone.userId, phone.kept)
 
+    /**
+     * A phone as it is right after its first sign-in: the server knows its
+     * token and has heard nothing else of it. Asking who it is and
+     * registering the device are the app's to do.
+     */
+    suspend fun fresh(userId: Uuid): Phone {
+        val n = ++phoneCount
+        val seams = Kept(random = SeededRandom(1_000L + n))
+        val core = open(seams)
+        server.signIn("tok-$n", userId)
+        core.setSessionToken("tok-$n")
+        return Phone(core, userId, seams)
+    }
+
     /** A phone signed in as nobody: no token. */
     fun anonymous(): Phone {
         val seams = Kept(random = SeededRandom(1_000L + ++phoneCount))

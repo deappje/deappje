@@ -288,7 +288,7 @@ private fun Tickets(state: UiState, group: GroupState, expense: ExpenseRow, run:
 
 @Composable
 private fun Ticket(group: GroupState, share: TicketShareRow, run: Run) {
-    val attach = rememberFilePicker { bytes -> run { attachTicketFile(share.id, bytes) } }
+    val attach = rememberFilePicker { file -> run { attachTicketFile(share.id, file) } }
     Column(Modifier.padding(vertical = 4.dp)) {
         Text(
             listOfNotNull(
@@ -298,7 +298,8 @@ private fun Ticket(group: GroupState, share: TicketShareRow, run: Run) {
                     ShareStatus.OFFERED -> "offered"
                     ShareStatus.USED -> "used"
                 },
-                if (share.file == null) "no file yet" else null,
+                // The file by the name its reference carries; one from before references had names is just there.
+                if (share.file == null) "no file yet" else share.file.name.takeIf { it.isNotEmpty() },
                 if (share.pending) "sending" else null,
             ).joinToString(" · "),
             style = MaterialTheme.typography.bodyMedium,

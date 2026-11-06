@@ -98,9 +98,10 @@ fun CalendarSection(state: UiState, group: GroupState, run: Run) {
                 }
                 items(day.entries.size, key = { day.entries[it].key }) { index ->
                     val entry = day.entries[index]
+                    val line = line(entry)
                     ListItem(
                         headlineContent = { Text(if (entry.isEvent) entry.title else "${entry.title.ifBlank { "A member" }}'s birthday") },
-                        supportingContent = { Text(line(entry)) },
+                        supportingContent = if (line.isBlank()) null else ({ Text(line) }),
                         modifier = Modifier.clickable(enabled = group.canWrite && entry.isEvent) { run { openEvent(entry.objectId) } },
                     )
                 }

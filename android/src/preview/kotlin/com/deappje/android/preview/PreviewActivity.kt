@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.GroupPage
+import com.deappje.android.model.RefusedRow
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.openAlbum
@@ -29,6 +30,7 @@ import com.deappje.android.model.showPage
 import com.deappje.android.model.showSection
 import com.deappje.android.ui.DeappjeApp
 import com.deappje.android.ui.DeappjeTheme
+import com.deappje.android.ui.RefusedDialog
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,8 +53,10 @@ import kotlinx.coroutines.launch
  * Members|Invite|Settings` on a page beside them, `--es open
  * album|photo|list|note|pool` what a tap in the section leads to,
  * `--es screen Approvals|ThisDevice|Groups` a screen outside the group,
- * and `--es as viewer` shows everything as the group's viewer sees it.
- * Without any, the groups list.
+ * `--es as viewer` shows everything as the group's viewer sees it,
+ * `--ez offline true` takes the network away (and `false` gives it back),
+ * and `--es show refused` puts up the dialog a sync's refused writes are
+ * told in. Without any, the groups list.
  */
 class PreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,6 +75,8 @@ class PreviewActivity : ComponentActivity() {
                         val viewer by PreviewWorld.asViewer.collectAsState()
                         val model = if (viewer) shown.viewer else shown.me
                         DeappjeApp(model, { block -> PreviewWorld.run(model, block) }, onSignIn = {})
+                        val refused by PreviewWorld.refusedSample.collectAsState()
+                        if (refused) RefusedDialog(REFUSED_SAMPLE) { PreviewWorld.refusedSample.value = false }
                     }
                 }
             }
@@ -92,7 +98,12 @@ class PreviewActivity : ComponentActivity() {
             val viewer = extras.getString("as") == "viewer"
             PreviewWorld.asViewer.value = viewer
             val model = if (viewer) world.viewer else world.me
+            PreviewWorld.refusedSample.value = extras.getString("show") == "refused"
             PreviewWorld.run(model) {
+                if (extras.containsKey("offline")) {
+                    PreviewWorld.offline(extras.getBoolean("offline"))
+                    refresh()
+                }
                 when (extras.getString("screen")) {
                     "Approvals" -> open(Screen.Approvals)
                     "ThisDevice" -> open(Screen.ThisDevice)
@@ -115,6 +126,12 @@ class PreviewActivity : ComponentActivity() {
         }
     }
 }
+
+private val REFUSED_SAMPLE = listOf(
+    RefusedRow("1", "", "Family", "create", "post", "Who is bringing the tent on Friday? I can take the stove and the two big pans.", "permission_denied: a viewer writes nothing"),
+    RefusedRow("2", "", "Family", "edit", "list", "Groceries for the weekend", "permission_denied: a viewer writes nothing"),
+    RefusedRow("3", "", "Family", "delete", "post", null, "permission_denied: a viewer writes nothing"),
+)
 
 /** A model's call, launched off the main thread as the app launches them; a fault is said and logged. */
 internal fun PreviewWorld.run(model: AppModel, block: suspend AppModel.() -> Unit): Job =

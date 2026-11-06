@@ -103,7 +103,10 @@ fun ApprovalsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                 val request = row.request
                 Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("${request.platform} device of ${request.userId}", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (row.own) "Your ${request.platform} device" else "${row.name ?: "A new member"}'s ${request.platform} device",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         Text("Group: ${row.groupName ?: request.groupId}")
                         Text("Code: ${request.fingerprint}", style = MaterialTheme.typography.titleLarge)
                         Text(

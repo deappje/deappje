@@ -6,12 +6,14 @@ import com.deappje.android.World
 import com.deappje.android.addMember
 import com.deappje.android.app
 import com.deappje.android.model.AppModel
+import com.deappje.android.model.GroupPage
 import com.deappje.android.model.MemoryPreferences
 import com.deappje.android.model.Picked
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.Stage
 import com.deappje.android.model.comment
+import com.deappje.android.model.createInvite
 import com.deappje.android.model.createList
 import com.deappje.android.model.deletePost
 import com.deappje.android.model.dismissRefused
@@ -19,6 +21,7 @@ import com.deappje.android.model.openPhoto
 import com.deappje.android.model.post
 import com.deappje.android.model.renameList
 import com.deappje.android.model.setRole
+import com.deappje.android.model.showPage
 import com.deappje.android.model.showSection
 import com.deappje.android.newGroup
 import kotlinx.coroutines.runBlocking
@@ -186,5 +189,76 @@ class FollowupsFeatureTest : HostCoreTest() {
         world.server.setOutageOf(ServerPart.KRATOS, false)
         cold.refresh()
         assertFalse(cold.state.value.offline)
+    }
+
+    @Test
+    fun `F19 as last heard - a viewer opens the app without a network, sees the group and its members, and is offered no write`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        val appA = app(a)
+        val appB = app(b)
+        for (app in listOf(appA, appB)) app.open(Screen.Group(g))
+        appA.post("for everyone to read")
+        appA.setRole(userB, "viewer")
+        appB.refresh()
+        assertFalse(appB.state.value.group!!.canWrite)
+
+        // The phone is opened again with no network at all.
+        world.server.setOffline(true)
+        val cold = AppModel(world.reopened(b).core, ORIGIN, "test", "software X25519", zone = ZoneOffset.UTC)
+        cold.start()
+        assertEquals(Stage.SignedIn, cold.state.value.stage)
+        assertTrue(cold.state.value.offline)
+        assertEquals(listOf("Us" to "viewer"), cold.state.value.groups.map { it.name to it.view.role })
+        cold.open(Screen.Group(g))
+        val group = cold.state.value.group!!
+        // The role is as last heard, so no write is offered; the members are as last heard too.
+        assertFalse(group.canWrite)
+        assertFalse(group.canInvite)
+        assertEquals(setOf(userA to "admin", userB to "viewer"), group.members.map { it.userId to it.role }.toSet())
+        assertEquals(listOf("for everyone to read"), group.posts.map { it.text })
+        // And one made anyway is refused by the core before the outbox, network or not.
+        cold.post("a viewer writes")
+        assertNotNull(cold.state.value.notice)
+        assertEquals(listOf("for everyone to read" to false), cold.state.value.group!!.posts.map { it.text to it.pending })
+        world.server.setOffline(false)
+    }
+
+    @Test
+    fun `F52 first start - a phone the server has only a session of registers itself, makes a group and is joined`() = runBlocking {
+        val (userA, userB) = world.users()
+        // Nothing but the session: the app asks who it is, registers the device and syncs, in that order.
+        val appA = AppModel(world.fresh(userA).core, ORIGIN, "test", "software X25519", zone = ZoneOffset.UTC).also { it.start() }
+        assertEquals(Stage.SignedIn, appA.state.value.stage)
+        assertEquals(userA, appA.state.value.userId)
+        assertFalse(appA.state.value.offline)
+        assertNull(appA.state.value.syncError)
+        assertNull(appA.state.value.notice)
+        appA.createGroup("Family")
+        assertNull(appA.state.value.notice)
+        val g = appA.state.value.groups.single().view.id
+        appA.open(Screen.Group(g))
+        appA.post("the first post")
+        assertEquals(listOf("the first post" to false), appA.state.value.group!!.posts.map { it.text to it.pending })
+
+        // A second fresh phone joins through a link and is approved.
+        val b = world.fresh(userB)
+        val appB = AppModel(b.core, ORIGIN, "test", "software X25519", zone = ZoneOffset.UTC).also { it.start() }
+        appA.showPage(GroupPage.Invite)
+        appA.createInvite("member")
+        val link = appA.state.value.group!!.invite!!.link
+        appB.join(link)
+        assertTrue(appB.state.value.notice, appB.state.value.notice!!.startsWith("Joined; waiting for a member to approve this device."))
+        appA.refresh()
+        appA.open(Screen.Approvals)
+        assertEquals(listOf(Triple("Family", false, true as Boolean?)), appA.state.value.pending.map { Triple(it.groupName, it.own, it.request.inviteVerified) })
+        appA.state.value.pending.forEach { appA.approve(it.request.requestId) }
+        assertTrue(appA.state.value.pending.isEmpty())
+        appB.refresh()
+        appB.open(Screen.Group(g))
+        assertEquals(listOf("the first post"), appB.state.value.group!!.posts.map { it.text })
     }
 }

@@ -45,7 +45,14 @@ data class GroupRow(
 }
 
 /** A key request this device may approve, with the name of its group. */
-data class PendingRow(val request: PendingRequestView, val groupName: String?)
+data class PendingRow(
+    val request: PendingRequestView,
+    val groupName: String?,
+    /** Whether the device asking is one of the person's own. */
+    val own: Boolean = false,
+    /** Who the device is of, by the name they go by in that group; none for someone who has no profile there yet. */
+    val name: String? = null,
+)
 
 /** Something the shell itself will not do, said to the person as it is: a form that does not add up, a file that is no image. */
 internal class Refusal(val reason: String) : Exception(reason)
@@ -154,7 +161,7 @@ class AppModel(
     /** The push token the platform handed over before the device was registered. */
     private var pushToken: Pair<String, String>? = null
 
-    /** Whether this run of the app has told the server of the device (and its push token): done at the first sync that reaches it. */
+    /** Whether this run of the app has told the server of the device (and its push token): done before the first sync that reaches it. */
     private var registered = false
 
     /** The kept session could not be checked yet (no network at the start): asked again at every refresh. */
@@ -358,17 +365,19 @@ class AppModel(
         flushNote()
         var report: SyncReport? = null
         val reached = try {
-            reaching { report = core.sync() }
+            reaching {
+                // The server takes a sync from a device it knows: registering comes first, once per run of the app.
+                // Until it can be heard the phone goes on as the device it already is, offline.
+                if (!registered) {
+                    core.registerDevice(PLATFORM)
+                    pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
+                    registered = true
+                }
+                report = core.sync()
+            }
         } catch (e: CoreException.Api) {
             if (e.code == PERMISSION_DENIED && sessionEnded()) return
             throw e
-        }
-        if (reached && !registered) {
-            // Registering is the server's to hear: until it can, the phone goes on as the device it already is.
-            registered = reaching {
-                core.registerDevice(PLATFORM)
-                pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
-            }
         }
         if (reached) {
             // Before the lists are read again: the names of what is gone are still in them.
@@ -417,7 +426,15 @@ class AppModel(
         }
         val groups = nested(named)
         var pending = mutable.value.pending
-        if (known.fresh) reaching { pending = core.pendingKeyRequests().map { r -> PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name) } }
+        if (known.fresh) {
+            reaching {
+                val me = mutable.value.userId
+                pending = core.pendingKeyRequests().map { r ->
+                    val profile = core.readObject(r.groupId, core.memberProfileId(r.groupId, r.userId))?.body as? ObjectBody.MemberProfile
+                    PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name, r.userId == me, profile?.v1?.displayName?.takeIf { it.isNotBlank() })
+                }
+            }
+        }
         val open = mutable.value.screen as? Screen.Group
         // A list the server just gave decides; one from memory only says what the phone last heard.
         if (open != null && known.fresh && groups.none { it.view.id == open.id }) {

@@ -128,6 +128,12 @@ object PreviewWorld {
         return core
     }
 
+    /** Takes the network away from every phone of the preview, or gives it back. */
+    fun offline(on: Boolean) = server.setOffline(on)
+
+    /** What the refused-writes dialog is shown with: one of each kind, as a sync would name them. */
+    val refusedSample = MutableStateFlow(false)
+
     private val cores = HashMap<AppModel, Core>()
 
     private fun AppModel.coreOf(): Core = cores.getValue(this)
