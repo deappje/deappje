@@ -22,7 +22,7 @@ afterAll(() => world?.free());
 afterEach(leave);
 
 describe("media", () => {
-  it("F88 media: picking an image makes a photo whose thumbnail is at most 64 KiB and whose full slot holds the image resized to the upload quality", async () => {
+  it("F88 media: picking an image makes a photo whose thumbnail is at most 64 KiB and whose full slot holds the image resized to the upload quality; its reference is named, and it is attached without a network (F36, F55)", async () => {
     const { A, B } = world.users();
     const a = await world.browser(A);
     const b = await world.browser(B);

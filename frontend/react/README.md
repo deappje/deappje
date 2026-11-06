@@ -19,7 +19,7 @@ sends `/api/` to the app and `/.ory/` to Kratos. No image, no pod.
 | `//frontend/react:build` | the production bundle (`dist/`, the `.wasm` content-hashed under `dist/assets/`), the `static` artifact's content |
 | `//frontend/react:wasm` | the core's glue and `.wasm` from `//core:core_wasm`, as `src/wasm/` (generated, never committed) |
 | `//frontend/react:typecheck` | `tsc` over `src/`, tests included: Vite strips types without checking them, so this test is what fails on a type error |
-| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the QR, the calendar file, amounts, the timeline's wording), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F36-F44, F52, F54, F55, F60-F89 of `docs/01-deappje/03-testing.md`; the screens under jsdom, through the app's own routes) |
+| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the QR, the calendar file, amounts, the timeline's wording), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them; the screens under jsdom, through the app's own routes) |
 | `//frontend/react:start` | the dev server (`ibazel run //frontend/react:start`), `/api` proxied to an app on localhost:8080 and `/.ory` to a Kratos on localhost:4433 |
 
 ```sh

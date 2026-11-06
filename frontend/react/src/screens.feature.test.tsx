@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Shell } from "./App";
 import type { ObjectBody } from "./core";
 import { body } from "./core/objects";
-import { addMember, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { addMember, failure, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { SignIn } from "./screens/SignIn";
@@ -434,6 +434,9 @@ describe("screens", () => {
     go(`/g/${g}/money/${pool}`);
     expect(await screen.findByRole("button", { name: "Fetch the ticket of Anna" })).toBeDefined();
     expect(within(screen.getByRole("list", { name: "Tickets of a concert" })).getByText("held")).toBeDefined();
+    // The core is the backstop: a viewer's write and a viewer's file are refused before anything is sent (F36).
+    expect(await failure(b.core.uploadFile(g, photo, "full", Uint8Array.of(1, 2, 3)))).toMatchObject({ kind: "forbidden" });
+    expect(await failure(b.core.attachFile(g, photo, "full", Uint8Array.of(1, 2, 3)))).toMatchObject({ kind: "forbidden" });
     // Nothing of theirs waits to be sent, and the group goes on syncing.
     expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
     expect((await b.core.sync()).failed).toEqual([]);
