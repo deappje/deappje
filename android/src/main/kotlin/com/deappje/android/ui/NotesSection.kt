@@ -14,6 +14,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,7 @@ import com.deappje.android.model.createNote
 import com.deappje.android.model.deleteNote
 import com.deappje.android.model.draftNote
 import com.deappje.android.model.noteInEditor
+import com.deappje.android.model.noteOffered
 import com.deappje.android.model.openNote
 import com.deappje.android.model.saveNote
 
@@ -59,15 +61,20 @@ fun NotesSection(state: UiState, group: GroupState, run: Run) {
 }
 
 /**
- * The editor. What is typed is the model's as it is typed, saved before
- * every sync and on leaving; when another device's writing arrives (the
- * note's revision moves) the editor takes the merged text.
+ * The editor. What is typed is told to the model as it is typed and saved
+ * through the core's note session when the person says so, on leaving,
+ * and around every sync; a save that comes back with another device's
+ * writing merged in is taken when the editor still holds what was sent,
+ * and left for the next save when the person typed on meanwhile.
  */
 @Composable
 private fun NoteEditor(state: UiState, group: GroupState, note: NoteDetail, run: Run) {
     val model = LocalModel.current
     var title by remember(note.id) { mutableStateOf(note.title) }
-    var text by remember(note.id, note.revision) { mutableStateOf(model.noteInEditor() ?: note.text) }
+    var text by remember(note.id) { mutableStateOf(model.noteInEditor() ?: note.text) }
+    // A save came back with someone else's writing merged in. If this editor still holds what that save was made
+    // from, it takes the merged text; if the person typed on meanwhile, it keeps theirs and the next save merges.
+    LaunchedEffect(note.id, note.revision) { model.noteOffered(note.id, note.revision, text)?.let { text = it } }
     var deleting by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row {

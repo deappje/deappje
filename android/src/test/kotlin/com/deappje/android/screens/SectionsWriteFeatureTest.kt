@@ -26,6 +26,7 @@ import com.deappje.android.model.editItem
 import com.deappje.android.model.editMessage
 import com.deappje.android.model.moveItem
 import com.deappje.android.model.noteInEditor
+import com.deappje.android.model.noteOffered
 import com.deappje.android.model.openAlbum
 import com.deappje.android.model.openList
 import com.deappje.android.model.openNote
@@ -33,6 +34,7 @@ import com.deappje.android.model.openPhoto
 import com.deappje.android.model.renameAlbum
 import com.deappje.android.model.saveNote
 import com.deappje.android.model.sendMessage
+import com.deappje.android.model.setRole
 import com.deappje.android.model.setCover
 import com.deappje.android.model.showSection
 import com.deappje.android.model.toggleItem
@@ -299,43 +301,46 @@ class SectionsWriteFeatureTest : HostCoreTest() {
         // Both open the note and write, neither having seen the other's writing.
         s.appA.openNote(plan)
         s.appB.openNote(plan)
-        assertEquals("milk\n", s.groupA().note?.text)
-        assertEquals("milk\n", s.groupB().note?.text)
-        s.appA.draftNote("milk\neggs\n")
-        s.appB.draftNote("bread\nmilk\n")
+        val editorA = Editor(s.appA)
+        val editorB = Editor(s.appB)
+        assertEquals("milk\n", editorA.text)
+        assertEquals("milk\n", editorB.text)
+        editorA.type("milk\neggs\n")
+        editorB.type("bread\nmilk\n")
         // Each saves; after both sync the two edits are one text on both phones.
         s.appA.saveNote()
         s.appB.saveNote()
         s.appA.refresh()
-        assertEquals("bread\nmilk\neggs\n", s.groupA().note?.text)
-        assertEquals("bread\nmilk\neggs\n", s.groupB().note?.text)
+        assertEquals("bread\nmilk\neggs\n", editorA.drawn().text)
+        assertEquals("bread\nmilk\neggs\n", editorB.drawn().text)
         assertEquals("bread\nmilk\neggs\n", s.a.core.readNote(s.g, plan))
         // The editor is told when another device's writing arrived, and only then.
         assertEquals(1, s.groupA().note?.revision)
         assertEquals(1, s.groupB().note?.revision)
 
-        // What is in the editor when a sync comes is saved before it, so nothing another device wrote is overwritten.
-        s.appA.draftNote("bread\nmilk\neggs\nbutter\n")
-        s.appB.draftNote("bread\nmilk\neggs\n\ncheese\n")
+        // What is in the editor when a sync comes is saved around it, so nothing another device wrote is overwritten.
+        editorA.type("bread\nmilk\neggs\nbutter\n")
+        editorB.type("bread\nmilk\neggs\n\ncheese\n")
         s.appA.refresh()
         s.appB.refresh()
         s.appA.refresh()
         val merged = s.a.core.readNote(s.g, plan)
         assertEquals(merged, s.b.core.readNote(s.g, plan))
         assertTrue(merged, merged.contains("butter") && merged.contains("cheese"))
-        assertEquals(merged, s.groupA().note?.text)
-        assertEquals(merged, s.groupB().note?.text)
+        assertEquals(merged, editorA.drawn().text)
+        assertEquals(merged, editorB.drawn().text)
         // A sync that brings nothing leaves the editor alone.
         val revision = s.groupA().note!!.revision
-        s.appA.draftNote(merged + "more")
+        editorA.type(merged + "more")
         s.appA.refresh()
         assertEquals(revision, s.groupA().note!!.revision)
         assertEquals(merged + "more", s.groupA().note!!.text)
         // An editor drawn again (another section and back) starts from what was typed, saved or not.
-        s.appA.draftNote(merged + "more and more")
+        editorA.type(merged + "more and more")
         assertEquals(merged + "more and more", s.appA.noteInEditor())
         s.appA.saveNote()
         assertEquals(merged + "more and more", s.groupA().note!!.text)
+        assertEquals(merged + "more and more", editorA.drawn().text)
 
         // The title is the note's own field; the list follows it.
         s.appA.saveNote("Plan B")
@@ -354,5 +359,90 @@ class SectionsWriteFeatureTest : HostCoreTest() {
         assertEquals(listOf("Agenda"), s.groupB().notes.map { it.title })
         assertFalse(ofType<ObjectBody.NoteUpdate>(s.b, s.g).any { it.parentId == plan })
         assertEquals("Agenda", body<ObjectBody.Note>(s.b.core.readObject(s.g, s.groupB().notes.single().id)).v1.title)
+    }
+
+    @Test
+    fun `F38 note sessions - what is typed while a sync brings another's writing is merged with it, never replaced`() = runBlocking {
+        val s = scene("Notes", Section.Notes)
+        s.appA.createNote("Plan")
+        Editor(s.appA).type("one\n")
+        s.appA.saveNote()
+        val plan = s.groupA().note!!.id
+        s.appB.refresh()
+        s.appB.openNote(plan)
+        val editorA = Editor(s.appA)
+        val editorB = Editor(s.appB)
+        assertEquals("one\n", editorB.text)
+
+        // A saves another line. B is typing; B's sync brings A's line under B's open editor.
+        editorA.type("one\ntwo\n")
+        s.appA.saveNote()
+        editorB.type("zero\none\n")
+        s.appB.refresh()
+        // The save came back merged, and before the screen caught up B typed on: B's text stays as B typed it.
+        editorB.type("zero\none\nand a half\n")
+        assertEquals("zero\none\nand a half\n", editorB.drawn().text)
+        // The next save sends only what was typed since, and both changes are in the note.
+        s.appB.refresh()
+        val merged = s.b.core.readNote(s.g, plan)
+        assertTrue(merged, listOf("zero", "one", "two", "and a half").all { merged.contains(it) })
+        assertEquals(merged, editorB.drawn().text)
+        // Nothing was written twice, and A reads the same.
+        s.appA.refresh()
+        assertEquals(merged, editorA.drawn().text)
+        assertEquals(merged, s.a.core.readNote(s.g, plan))
+        assertEquals(1, Regex("zero").findAll(merged).count())
+        assertEquals(1, Regex("and a half").findAll(merged).count())
+        assertEquals(1, Regex("two").findAll(merged).count())
+
+        // A merged text nobody answered for is not saved over: with the screen not drawn, a second sync writes nothing wrong.
+        editorA.type(merged + "three\n")
+        s.appA.saveNote()
+        s.appB.refresh()
+        s.appB.refresh()
+        assertEquals(merged + "three\n", editorB.drawn().text)
+        assertEquals(merged + "three\n", s.b.core.readNote(s.g, plan))
+
+        // A viewer's editor saves nothing and still follows what others write.
+        s.appA.setRole(s.b.core.userId()!!, "viewer")
+        s.appB.refresh()
+        assertFalse(s.groupB().canWrite)
+        editorA.type(merged + "three\nfour\n")
+        s.appA.saveNote()
+        s.appB.refresh()
+        assertEquals(merged + "three\nfour\n", editorB.drawn().text)
+        assertNull(s.appB.state.value.notice)
+
+        // Leaving the editor closes its sessions: the core holds none of them afterwards.
+        s.appB.back()
+        assertNull(s.groupB().note)
+        assertNull(s.appB.noteInEditor())
+    }
+
+    /**
+     * What the note editor's composable does, without Compose: it holds
+     * the text on the screen, tells the model what is typed, and when the
+     * note's revision moved asks the model whether the merged text is its
+     * to take.
+     */
+    private class Editor(private val app: AppModel) {
+        var text: String = app.noteInEditor()!!
+            private set
+        private var seen = app.state.value.group!!.note!!.revision
+
+        fun type(text: String) {
+            this.text = text
+            app.draftNote(text)
+        }
+
+        /** The screen catches up with the state. */
+        fun drawn(): Editor {
+            val note = app.state.value.group!!.note!!
+            if (note.revision != seen) {
+                seen = note.revision
+                app.noteOffered(note.id, note.revision, text)?.let { text = it }
+            }
+            return this
+        }
     }
 }

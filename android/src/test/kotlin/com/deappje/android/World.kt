@@ -79,6 +79,13 @@ class World(seed: Int = 1) {
         return Phone(core, userId, seams)
     }
 
+    /**
+     * The same phone with its app opened again and nobody asked: the same
+     * storage, secrets and key, and not one call to the server, so it can
+     * be opened while the server, or a part of it, is out of reach.
+     */
+    fun reopened(phone: Phone): Phone = Phone(open(phone.kept), phone.userId, phone.kept)
+
     /** A phone signed in as nobody: no token. */
     fun anonymous(): Phone {
         val seams = Kept(random = SeededRandom(1_000L + ++phoneCount))

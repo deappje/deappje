@@ -20,6 +20,7 @@ import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Stage
 import com.deappje.android.model.back
+import com.deappje.android.model.dismissRefused
 import com.deappje.android.model.handedOver
 import com.deappje.android.media.shareFile
 import kotlinx.coroutines.Job
@@ -47,6 +48,7 @@ fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLoc
         snackbar.showSnackbar(notice)
         model.dismissNotice()
     }
+    if (state.refused.isNotEmpty()) RefusedDialog(state.refused) { model.dismissRefused() }
     when (state.stage) {
         Stage.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         Stage.SignIn -> SignInScreen(state, onSignIn, snackbar)

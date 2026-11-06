@@ -20,5 +20,6 @@ import org.junit.runners.Suite
     PlacesFeatureTest::class,
     MembersFeatureTest::class,
     DerivedFeatureTest::class,
+    FollowupsFeatureTest::class,
 )
 class ShellFeatureSuite

@@ -245,7 +245,7 @@ class ScreensFeatureTest : HostCoreTest() {
 
         // F52: an app started without a network opens on what the phone holds, as who last signed in,
         // and says that what it shows is not fresh. Nothing waits for the server.
-        val cold = AppModel(a.core, ORIGIN, "test", "software X25519")
+        val cold = AppModel(world.reopened(a).core, ORIGIN, "test", "software X25519")
         cold.start()
         assertEquals(Stage.SignedIn, cold.state.value.stage)
         assertEquals(userA, cold.state.value.userId)
@@ -265,8 +265,6 @@ class ScreensFeatureTest : HostCoreTest() {
         assertFalse(cold.state.value.offline)
         assertNull(cold.state.value.syncError)
         assertTrue(cold.state.value.group!!.posts.none { it.pending })
-        appA.refresh()
-        assertFalse(appA.state.value.offline)
-        assertEquals(3, appA.state.value.group!!.posts.size)
+        assertEquals(3, cold.state.value.group!!.posts.size)
     }
 }

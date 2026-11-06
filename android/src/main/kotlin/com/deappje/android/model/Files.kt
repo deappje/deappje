@@ -23,6 +23,9 @@ interface KeptFiles {
 
     /** Forgets every file of a group: it was left, forgotten or deleted. */
     fun forget(groupId: Uuid)
+
+    /** Forgets everything: the account is deleted. */
+    fun forgetAll()
 }
 
 class MemoryFiles : KeptFiles {
@@ -37,6 +40,8 @@ class MemoryFiles : KeptFiles {
     @Synchronized override fun forget(groupId: Uuid) {
         files.keys.removeAll { it.startsWith("$groupId/") }
     }
+
+    @Synchronized override fun forgetAll() = files.clear()
 }
 
 /**

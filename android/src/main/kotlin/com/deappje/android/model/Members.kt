@@ -85,8 +85,7 @@ suspend fun AppModel.leaveGroup() = act {
     core.leaveGroup(g)
     unmirror(g)
     files.forget(g)
-    noteDraft = null
-    noteKnown = null
+    endNoteSessions()
     mutable.update { it.copy(screen = Screen.Groups, group = null) }
     refreshNow()
 }
@@ -142,8 +141,7 @@ suspend fun AppModel.deleteGroup() = act {
     core.deleteGroup(g)
     gone.forEach(::unmirror)
     gone.forEach(files::forget)
-    noteDraft = null
-    noteKnown = null
+    endNoteSessions()
     mutable.update { it.copy(screen = Screen.Groups, group = null) }
     refreshNow()
 }

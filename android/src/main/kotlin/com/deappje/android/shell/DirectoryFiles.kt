@@ -33,4 +33,8 @@ class DirectoryFiles(private val root: File) : KeptFiles {
     @Synchronized override fun forget(groupId: String) {
         File(root, safe(groupId)).deleteRecursively()
     }
+
+    @Synchronized override fun forgetAll() {
+        root.deleteRecursively()
+    }
 }

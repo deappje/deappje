@@ -71,6 +71,8 @@ data class UiState(
     val pending: List<PendingRow> = emptyList(),
     /** The groups that are gone on the server and still held here, until the person forgets them. */
     val gone: List<GoneRow> = emptyList(),
+    /** Writes of this phone the server refused for good, until the person has seen them. */
+    val refused: List<RefusedRow> = emptyList(),
     val group: GroupState? = null,
     /** What a photo is resized to before it is uploaded from this phone, unless a group says otherwise. */
     val uploadQuality: UploadQuality = UploadQuality.DEFAULT,
@@ -164,11 +166,20 @@ class AppModel(
     /** An invite link the phone was opened with before anyone was signed in: joined once someone is. */
     private var openedLink: String? = null
 
-    /** The open note's text as the store has it, as far as the editor knows (Notes.kt). */
-    @Volatile internal var noteKnown: String? = null
+    /** Guards what the note editor and the model share (Notes.kt): the editor types on the main thread while a save runs on another. */
+    internal val noteLock = Any()
 
-    /** What the editor holds of the open note that the store does not have yet; the editor writes it as it is typed. */
-    @Volatile internal var noteDraft: String? = null
+    /** The core's session the open note's editor saves from. */
+    internal var noteSession: Uuid? = null
+
+    /** What the editor holds of the open note, as far as the model knows: told as it is typed, and set when it takes a merged text. */
+    internal var noteHeld: String? = null
+
+    /** A merged text the editor was offered and has not answered yet. */
+    internal var noteOffer: NoteOffer? = null
+
+    /** Sessions the editor has moved on from, to be closed. */
+    internal var staleSessions: List<Uuid> = emptyList()
 
     // ---- Signing in ----
 
@@ -178,7 +189,7 @@ class AppModel(
             val fingerprint = core.fingerprint()
             val deviceId = core.deviceId()
             val pairingCode = core.pairingCode()
-            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId, pairingCode = pairingCode, pairingQr = qrCode(pairingCode), gone = goneGroups()) }
+            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId, pairingCode = pairingCode, pairingQr = qrCode(pairingCode), gone = goneGroups(), refused = refusedWrites()) }
             restore()
         }
     } finally {
@@ -250,6 +261,8 @@ class AppModel(
         core.deleteAccount()
         mirrored.forEach(::unmirror)
         for (key in preferences.keys("gone/")) preferences.set(key, null)
+        files.forgetAll()
+        dismissRefused()
         signedOut()
         mutable.update { it.copy(gone = emptyList()) }
         notice("Your account is deleted. This phone holds nothing of it any more.")
@@ -257,8 +270,12 @@ class AppModel(
 
     /** Back to the sign-in: nothing of the session stays on the screen. */
     private fun signedOut() {
-        noteDraft = null
-        noteKnown = null
+        synchronized(noteLock) {
+            noteSession = null
+            noteHeld = null
+            noteOffer = null
+            staleSessions = emptyList()
+        }
         mutable.update {
             UiState(
                 environment = it.environment,
@@ -337,8 +354,7 @@ class AppModel(
     }
 
     internal suspend fun refreshNow() {
-        // What is being written in the note editor goes into the store first: it is
-        // saved against the text it was written on, before a sync changes that text.
+        // What is being written in the note editor is saved first, so it goes out with this sync.
         flushNote()
         var report: SyncReport? = null
         val reached = try {
@@ -357,12 +373,15 @@ class AppModel(
         if (reached) {
             // Before the lists are read again: the names of what is gone are still in them.
             report?.let(::noteGone)
+            report?.let { noteRefused(it) }
             val failed = report?.failed.orEmpty()
             mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
         }
         // The groups and the members come from the server when it answers and from what it last said when it does not.
         reloadLists()
         reaching { reloadMembers() }
+        // And once more after it: what the sync brought of the open note is merged into what the editor shows.
+        if (reached) flushNote()
         reloadGroup()
         mirrorCalendars()
         report?.let { answerFiles(it) }
@@ -462,8 +481,7 @@ class AppModel(
     /** Goes to [screen]; a group opens on its timeline, read from what the phone holds. */
     suspend fun open(screen: Screen) = quiet {
         flushNote()
-        noteDraft = null
-        noteKnown = null
+        endNoteSessions()
         val group = (screen as? Screen.Group)?.let {
             GroupState(id = it.id, month = thisMonth(), uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id))))
         }
