@@ -92,6 +92,59 @@ Set on 2026-11-06 from the three first passes, which had each chosen differently
    spikes, the core's map and location calls, then the map and live positions in each
    shell's Map section. Until then the section is its list of recommendations.
 
+## Where the shells stand (2026-11-06)
+
+Steps 1 to 3 of the order are in `dev` for all three shells: the core's derivations and
+its second round (what the shells' first passes found missing), and on each shell every
+section of the screen map, the feature suite by number, and what every shell writes the
+same. Each was run and looked at, not only tested: the browser in Chrome at a phone's
+width, Android as a preview APK on an emulator, iOS with a UI test that drives every form
+on the simulator. The previews draw the real screens over the core's in-memory server.
+
+**Left in the order:** step 4, the map and live location (`08-map.md`). Not started: it
+waits for `basable-maps` and for a browser of another project being admitted to its
+bucket.
+
+**Left in the core**, reported by the shells; none stops a screen:
+
+- `edit_object` does not apply "an old reader does not rewrite a newer object", though
+  `Photo` and `TicketShare` are at schema version 2 since a file got its name and type.
+- No value says who last edited it, so the timeline names nobody for a ticked todo and
+  has no entry for an edit. A field on every type; a call for the user.
+- A viewer cannot write their own member profile, because the relay refuses every write
+  of a viewer, so a viewer has no name in a group.
+- An unreachable sign-in service reads as a failed login. What a sync could not do is
+  free text (`SyncReport.failed`), so a shell cannot word it or treat an outage as
+  offline. A refused `note_update` has no words to show, and a refused delete's cascade
+  is reported object by object.
+- The export has no full-size files. A subgroup's keys after a rotation take one sync on
+  each side, since the server lands a generation only for a holder of the one before.
+- For tests only: nothing puts another public key under a device's id through the
+  bindings, so a pairing mismatch is tested on its wording.
+
+**Left per shell:**
+
+- Web: a photo's `taken_at`; a kept file lives only as long as the tab; the
+  non-extractable key, OPFS and a worker still wait on the core's seams.
+- Android: Compose is not rendered in tests (the model is tested, the preview APK is
+  looked at); push has never met a real Firebase project.
+- iOS: no full-size photo is kept, so the phone can put back a ticket the bucket lost but
+  not a photo; push needs the entitlement a provisioning profile brings.
+- All three: a look on real phones. The camera, a scan between two devices, a real push,
+  the share targets and how reactions look were seen on no hardware.
+
+**Calls made on the way that are the user's to overrule:**
+
+- A group deleted on the server is reported and kept until its person forgets it, where
+  `02-group.md` says a device purges it: devices are the store, and a server that lost
+  its database or lied would otherwise empty them.
+- A viewer's refused writes are final: promoting them later does not bring the writes
+  back; the notice keeps their words.
+- A phone keeps the files it may have to put back (tickets) decrypted in its own private
+  directory, and a refused write's words in its preferences until seen.
+- `original` upload quality keeps what the camera wrote into the file.
+- Any device that holds the keys rotates them when a member is gone, a viewer's too.
+
 ## Waits on a person
 
 Not code, and nothing above is blocked on it: the Apple Developer account, signing and
