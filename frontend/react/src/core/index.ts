@@ -12,6 +12,7 @@ export type {
   GroupView,
   Identity,
   Membership,
+  NoteSession,
   ObjectBody,
   ObjectView,
   OptionTally,

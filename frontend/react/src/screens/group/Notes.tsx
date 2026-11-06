@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { describeError, isClientClosed } from "../../core";
+import { describeError, isClientClosed, type NoteSession } from "../../core";
 import { body, type Typed } from "../../core/objects";
 import { navigate, useLinkClick } from "../../router";
 import type { SectionProps } from "./data";
@@ -67,53 +67,57 @@ function AllNotes({ client, groupId, data, write, base, reads }: SectionProps) {
 }
 
 /**
- * A note's editor. The body is the core's: `readNote` combines the note's
- * updates, `saveNote` ends an editing session with the whole text and
- * writes what changed. The core compares that text with the note as the
- * device holds it at that moment, so a session must end before the device
- * learns of anyone else's edit: the editor saves before every sync and
- * when it is left, and the two then merge in the core. Only text typed
- * while a sync was bringing someone's change cannot be merged that way;
- * the editor says so and lets the person choose.
+ * A note's editor, over the core's sessions. `openNote` answers the text
+ * and a session that stands on it; `saveNoteSession` writes the editor's
+ * text as an update against what that session stands on, so what someone
+ * else changed meanwhile is kept, and answers the merged note as a new
+ * session. The rule (core/src/notes.rs, the facade's notes): when the
+ * editor still holds what was sent, it shows the answered text and goes on
+ * from the answered session; when the person typed while the save ran, it
+ * keeps the session it had and saves again. A session not gone on from is
+ * closed. Saved on Save, when the field is left, and when the editor is.
  */
 function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
-  const { client, groupId, data, write, sync, base, reads } = ctx;
+  const { client, groupId, data, write, base, reads } = ctx;
   const onLink = useLinkClick();
-  // `held` is the body as the core last answered it and the editor took it; `text` is what is in the
-  // editor; `theirs` is the body after someone's change came in under text of the person's own.
-  // `live` is the same three as they are this instant, between two renders: what a save decides on.
+  // `held` is the text the editor's session stands on; `text` is what is in the editor.
+  // `live` is both, and the session, as they are this instant, between two renders: what a save decides on.
   const [held, showHeld] = useState<string | undefined>();
   const [text, showText] = useState("");
-  const [theirs, showTheirs] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [title, setTitle] = useState<string | undefined>();
-  const live = useRef<{ held: string | undefined; text: string; theirs: string | undefined }>({ held: undefined, text: "", theirs: undefined });
+  const live = useRef<{ session: string | undefined; held: string | undefined; text: string; saving: Promise<void> | undefined }>({ session: undefined, held: undefined, text: "", saving: undefined });
 
   const setText = (value: string) => {
     live.current.text = value;
     showText(value);
   };
-  /** The editor shows the note as the core has it: nothing of the person's own is in it. */
-  const take = (body: string) => {
-    live.current = { held: body, text: body, theirs: undefined };
-    showHeld(body);
-    showText(body);
-    showTheirs(undefined);
+  const close = (session: string | undefined) => {
+    if (session) void client.core.closeNoteSession(session).catch(() => {});
   };
+  /** The editor goes on from a session: what it stands on is what the editor shows. */
+  const goOn = useCallback(
+    (session: NoteSession) => {
+      const before = live.current.session;
+      live.current = { ...live.current, session: session.session_id, held: session.text, text: session.text };
+      showHeld(session.text);
+      showText(session.text);
+      // The session it had is not gone on from: closed.
+      if (before && before !== session.session_id) void client.core.closeNoteSession(before).catch(() => {});
+    },
+    [client],
+  );
 
-  // Read when the note opens and whenever the group was read again: after a sync, after a save.
+  // Opened when the editor is, and again whenever the group was read again while nothing of the
+  // person's own is in the editor: what others wrote shows. Text of one's own waits for its save, which merges.
   useEffect(() => {
+    if (live.current.session !== undefined && live.current.text !== live.current.held) return;
     let gone = false;
-    client.core.readNote(groupId, note.id).then(
-      (current) => {
-        if (gone) return;
-        const { held, text } = live.current;
-        if (held === undefined || text === held) {
-          take(current);
-        } else if (current !== held) {
-          live.current.theirs = current;
-          showTheirs(current);
-        }
+    client.core.openNote(groupId, note.id).then(
+      (session) => {
+        // Typed meanwhile, or the editor is gone: the session that was opened is not the editor's.
+        if (gone || (live.current.session !== undefined && live.current.text !== live.current.held)) return void client.core.closeNoteSession(session.session_id).catch(() => {});
+        goOn(session);
         setError(undefined);
       },
       (e: unknown) => {
@@ -123,39 +127,42 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
     return () => {
       gone = true;
     };
-  }, [client, groupId, note.id, data]);
+  }, [client, groupId, note.id, data, goOn]);
 
-  /** Ends the editing session: what the editor holds beyond the note is written. */
-  const save = useCallback(
-    async (overTheirs = false) => {
-      const { held, text, theirs } = live.current;
-      if (held === undefined || text === held) return;
-      // Text typed while someone's change came in is not written unasked: it would undo theirs.
-      if (theirs !== undefined && !overTheirs) return;
-      // Claimed at once, so a save that overlaps this one finds nothing left to write.
-      live.current.held = text;
-      live.current.theirs = undefined;
-      try {
-        await client.core.saveNote(groupId, note.id, text);
-      } catch (e) {
-        // Not written: the text is still the person's own, to be saved again.
-        if (live.current.held === text) live.current.held = held;
-        live.current.theirs = theirs;
-        throw e;
+  /** Saves what the editor holds beyond its session; one save at a time, the next one after it. */
+  const save = useCallback((): Promise<void> => {
+    const run = async () => {
+      const { session, held, text: sent } = live.current;
+      if (session === undefined || sent === held) return;
+      const answered = await client.core.saveNoteSession(session, sent);
+      if (live.current.text === sent) {
+        // The editor still holds what was sent: it shows the merged note and goes on from there.
+        goOn(answered);
+      } else {
+        // The person typed while the save ran: the session it was made from stays the editor's, to save again from.
+        void client.core.closeNoteSession(answered.session_id).catch(() => {});
       }
-      if (live.current.held === text) showHeld(text);
-      showTheirs(undefined);
+    };
+    // Sent at once when no save is under way, so what is sent is what the editor held when it was asked.
+    const before = live.current.saving;
+    const mine: Promise<void> = (before ? before.catch(() => {}).then(run) : run()).finally(() => {
+      if (live.current.saving === mine) live.current.saving = undefined;
+    });
+    live.current.saving = mine;
+    return mine;
+  }, [client, goOn]);
+
+  // Leaving the editor saves what is in it, and lets go of its session.
+  useEffect(
+    () => () => {
+      if (reads) return void close(live.current.session);
+      void save()
+        .catch(() => {})
+        .then(() => close(live.current.session));
     },
-    [client, groupId, note.id],
+    // The editor is keyed by its note: this runs when it is left.
+    [],
   );
-
-  useEffect(() => sync.beforeSync(() => save()), [sync.beforeSync, save]);
-  // Leaving the editor ends the session too.
-  useEffect(() => () => void save().catch(() => {}), [save]);
-
-  const takeTheirs = () => {
-    if (theirs !== undefined) take(theirs);
-  };
 
   const rename = async (e: FormEvent) => {
     e.preventDefault();
@@ -166,7 +173,7 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
 
   const remove = async () => {
     // What is in the editor goes with the note.
-    live.current.held = undefined;
+    live.current.text = live.current.held ?? "";
     if (await write.run(() => client.core.deleteObject(groupId, note.id))) navigate(`${base}/notes`, true);
   };
 
@@ -192,19 +199,6 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
         </form>
       )}
       {error && <p className="notice-error">{error}</p>}
-      {theirs !== undefined && (
-        <div className="notice-conflict" role="alert">
-          <p>This note changed on another device while you were typing. Your text is kept here and not saved: saving it would undo their change.</p>
-          <p className="actions">
-            <button type="button" onClick={takeTheirs}>
-              Take theirs
-            </button>
-            <button type="button" onClick={() => void write.run(() => save(true))} disabled={write.busy}>
-              Keep mine
-            </button>
-          </p>
-        </div>
-      )}
       {reads ? (
         // A viewer reads the note: its text, and no editor to change it in.
         <pre className="note" aria-label="The note">
@@ -218,9 +212,9 @@ function Editor({ ctx, note }: { ctx: SectionProps; note: Typed<"Note"> }) {
             void write.run(() => save());
           }}
         >
-          <textarea className="note" value={text} onChange={(e) => setText(e.target.value)} aria-label="The note" rows={14} disabled={held === undefined} />
+          <textarea className="note" value={text} onChange={(e) => setText(e.target.value)} onBlur={() => void save().catch(() => {})} aria-label="The note" rows={14} disabled={held === undefined} />
           <span className="actions">
-            <button type="submit" disabled={write.busy || !dirty || theirs !== undefined}>
+            <button type="submit" disabled={write.busy || !dirty}>
               Save
             </button>
             <span className="meta" role="status">
