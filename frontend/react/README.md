@@ -19,7 +19,7 @@ sends `/api/` to the app and `/.ory/` to Kratos. No image, no pod.
 | `//frontend/react:build` | the production bundle (`dist/`, the `.wasm` content-hashed under `dist/assets/`), the `static` artifact's content |
 | `//frontend/react:wasm` | the core's glue and `.wasm` from `//core:core_wasm`, as `src/wasm/` (generated, never committed) |
 | `//frontend/react:typecheck` | `tsc` over `src/`, tests included: Vite strips types without checking them, so this test is what fails on a type error |
-| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the media and QR unit tests, and the feature suite (`src/*.feature.test.ts(x)`, F01-F69 and F80-F88 of `docs/01-deappje/03-testing.md`; the screens under jsdom, through the app's own routes) |
+| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the QR, the calendar file, amounts, the timeline's wording), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F36-F44, F52, F54, F55, F60-F89 of `docs/01-deappje/03-testing.md`; the screens under jsdom, through the app's own routes) |
 | `//frontend/react:start` | the dev server (`ibazel run //frontend/react:start`), `/api` proxied to an app on localhost:8080 and `/.ory` to a Kratos on localhost:4433 |
 
 ```sh
@@ -43,26 +43,33 @@ src/
     testing.ts     the tests' world: browsers over the wasm ModelServer
     e2e.test.ts    two browsers over the wasm ModelServer
   media/
-    image.ts       a picked image resized to the upload quality, its thumbnail
-                   within 64 KiB; the canvas raster
+    image.ts       a picked image at the upload quality, its thumbnail within
+                   64 KiB; the canvas raster
     quality.ts     the upload quality: this browser's, and a group's own on top
-    attach.ts      a photo or a file handed to the core (uploadFile, the reference
-                   written into the object)
-    show.ts        bytes the core handed over, as something an <img> shows
+    attach.ts      a photo or a file attached through the core (`attachFile`),
+                   its name and type on the reference
+    kept.ts        the bytes of what this tab attached and fetched, to put a file
+                   back when the bucket let it go
+    show.ts        bytes the core handed over, as something the browser shows
+    platform.ts    the two things a test stands in for: the raster, the download
     Qr.tsx         a QR code drawn as SVG
     testing.ts     the tests' model of the canvas, and a QR scanner
   *.feature.test.ts(x)  the feature suite, one file per block of 03-testing.md
-  App.tsx          opens the client, signs out, the routes (Screens), syncs
+  App.tsx          opens the client on who the device knows is signed in, signs
+                   out, the routes (Screens), syncs
   router.ts        in-app navigation (no reload: a session-only key would be lost)
-  sync.ts          sync on load, on focus and every 30 s while visible; what must
-                   be written before a sync pulls
-  screens/         SignIn, Groups, Approvals, ThisBrowser, Join
-    use.ts         useRead and useWrite: what every screen reads and writes through
+  sync.ts          sync on load, on focus and every 30 s while visible
+  report.ts        what a sync's report asks of a shell: what is told, in words,
+                   and a file a holder is asked for
+  screens/         SignIn, Groups, Approvals, ThisBrowser, Join, Notices, Unread
+    use.ts         useRead, useWrite, useDerived: what every screen reads, writes
+                   and has the core derive through
     testing.tsx    what the screen scenarios share
-    group/         Group (the sections, the three pages, the group read once for
-                   all of them: data.ts), Timeline, Chat, Photos, Lists, Notes,
-                   Calendar, Polls, Money (+ Tickets), Places, Members, Invite,
-                   Settings; parts.tsx is what several of them draw the same way
+    group/         Group (the sections, the three pages, the group read for the
+                   page that is shown: data.ts), Timeline (+ activity.ts), Chat,
+                   Photos, Lists, Notes, Calendar (+ ics.ts), Polls, Money
+                   (+ Tickets, amounts.ts), Places, Members, Invite, Settings;
+                   parts.tsx is what several of them draw the same way
   Auth.tsx         Kratos's browser-flow pages (/auth/login, ...)
 ```
 
@@ -73,32 +80,39 @@ in the same place (the bucket answers every path with `index.html`).
 
 | Path | Screen |
 |---|---|
-| `/` | Groups, subgroups under their parent |
-| `/g/<group>` | the group, on its timeline |
-| `/g/<group>/chat`, `/photos`, `/lists`, `/notes`, `/calendar`, `/polls`, `/money`, `/places` | its sections, in the order of `docs/01-deappje/07-shells.md` |
-| `/g/<group>/photos/<album>`, `/photos/<album>/<photo>`, `/lists/<list>`, `/notes/<note>`, `/money/<pool>` | an album, a photo, a list, a note in its editor, a pool |
+| `/` | Groups, subgroups under their parent, what is unread beside each |
+| `/g/<group>` | the group, on its timeline (a side chat: on its chat) |
+| `/g/<group>/chat`, `/photos`, `/lists`, `/notes`, `/calendar`, `/polls`, `/money`, `/places` | its sections, in the order of `docs/01-deappje/07-shells.md`; the ninth is called Map and is at `/places` |
+| `/g/<group>/photos/<album>`, `/photos/<album>/<photo>`, `/lists/<list>`, `/notes/<note>`, `/calendar/<YYYY-MM>`, `/money/<pool>` | an album, a photo, a list, a note in its editor, a month, a pool |
 | `/g/<group>/members`, `/invite`, `/settings` | what a group has beside its sections |
-| `/approvals`, `/browser`, `/join/<code>#<secret>` | key requests, this device, an invite link opened here |
+| `/approvals`, `/browser`, `/join/<code>#<secret>` | key requests and pairing, this device, an invite link opened here |
 
 ### The rule the screens keep
 
 A screen renders what the core answers and does what only the browser can
-(`07-shells.md`). It reads the group once (`screens/group/data.ts`:
-`listObjects`, `listGroups`, `listMembers`) and looks things up in that:
-an object's children, an object by id, a member's name. It sorts and
-formats. It does not derive: balances, tallies, the calendar's birthdays
-and occurrences, the timeline's activity, unread counts, export and what a
-pairing QR says are the core's, and a screen that needs one shows what was
-written and leaves the rest out until the core has it.
+(`07-shells.md`). It reads the group for the page that is shown
+(`screens/group/data.ts`: `listObjectsOf` with the types that page draws,
+`knownGroups`, `knownMembers`) and looks things up in that: an object's
+children, an object by id, a member's name. It sorts and formats. It does
+not derive: the timeline's activity, the calendar with its birthdays, the
+shares and balances, a poll's tally, the unread counts, the export and
+what a pairing QR says are one call of the core each (`useDerived`), asked
+again whenever the group was read again, and drawn as answered.
+
+What every shell writes the same is written as `07-shells.md` has it:
+the upload qualities, the thumbnail, a day as its midnight UTC and an
+all-day event to the midnight after its last day, the general pool by the
+core, a reply under its thread's first message, a ticket's transfer, no
+answer taken on a closed poll, no write offered to a viewer.
 
 A client is closed while screens may still be mounted ("Remember this
 browser" reopens the core). `client.ts` therefore refuses a call on a
 closed client with `ClientClosed` before it reaches the wasm, and frees the
 wasm object only when no call is in flight: wasm-bindgen's `free()` takes
 the object from under a pending call, and a call on a freed object throws
-"null pointer passed to rust" out of a microtask and never settles.
-`useRead` and `useWrite` drop such a refusal, and an answer that a later
-read overtook.
+"null pointer passed to rust" out of a microtask and never settles. The
+hooks in `use.ts` drop such a refusal, and an answer that a later read
+overtook.
 
 The wasm exports (`core/src/wasm.rs`) are the `Core` class with every
 method of the facade as a Promise, `SoftwareDeviceKey` and `ModelServer`.
@@ -131,76 +145,84 @@ sign-in screen, before the device exists.
 
 Does:
 
-- **Session and device**: sign in, register this browser as a `web`
-  device, sync on load, on focus and every 30 seconds, approve pending key
-  requests (fingerprint, platform, whether the invite vouches), join by a
-  pasted or opened invite link. "This browser" shows the fingerprint large,
-  the core's pairing code as a QR and as text to copy, the upload quality
-  for every group without one of its own, and signs out (the core's
-  session, then Kratos's cookie).
-- **Groups**: list and create, a subgroup under its parent (made from the
-  parent's settings), a group without keys in its waiting state.
-- **A group's sections**, each at its own path: the timeline (posts with
-  photos, comments and reactions; edit and delete on one's own), chat
-  (oldest first, a reply under the start of what it answers, photos),
+- **Session and device**: sign in; register this browser as a `web`
+  device; open without a network on what the browser holds, as who last
+  signed in, saying it is not fresh (`knownSession`, `knownGroups`,
+  `knownMembers`); sync on load, on focus and every 30 seconds, and act on
+  what the sync reports. Approve pending key requests (fingerprint,
+  platform, whether the invite vouches) or a device by its pasted pairing
+  code; join by a pasted or opened invite link. "This browser" shows the
+  fingerprint, the core's pairing code as a QR and as text to copy, the
+  upload quality, "Export everything", signing out (a browser that is not
+  remembered takes itself out of the person's devices) and deleting the
+  account.
+- **Groups**: list and create, a subgroup under its parent, a group
+  without keys in its waiting state, what is unread beside each. A group
+  that is gone (deleted, left elsewhere, removed from) is told once and
+  kept, read only, until the person forgets it; it can be exported.
+- **A group's sections**, each at its own path, with what is unread beside
+  it; a section that is shown is seen:
+  the timeline (the core's projection: posts with photos, comments and
+  reactions between the folded activity, each line leading to what it is
+  about; narrowed by kind, a page at a time, a subgroup's among it);
+  chat (oldest first, a reply under the start of what it answers, photos,
+  side chats; deleting a thread's first message asks first);
   photos (albums with covers, an album, a photo at full size with caption,
-  comments and reactions, setting the cover), lists (items in `pos` order,
-  tick, assignee, due, reorder), notes (by title; the editor, which ends
-  its session before every sync so two devices' edits merge in the core),
-  the calendar (events by date, one form that refuses an end before its
-  start), polls (a choice or dates; one's own vote, changed in place),
-  money (pools with the general pool first, expenses split equally, by
-  weight or in exact amounts, settlements, ticket shares with their file),
-  places (venues by category with comments and reactions; a list, no map).
+  comments and reactions, setting the cover);
+  lists (items in `pos` order, tick, assignee, due, reorder, rewording);
+  notes (by title; the editor over the core's sessions, so what is typed
+  while a sync brings someone's change is merged);
+  the calendar (a month as the core derives it: events, each occurrence of
+  a yearly one, the members' birthdays; one form that refuses an end
+  before its start; "Export .ics" of the month or of a year from it);
+  polls (a choice or dates; one's own vote; the core's tally with who said
+  what and the options in the lead; the author rewords the options);
+  money (pools with the general pool first; expenses split equally, by
+  weight or in exact amounts with the core's shares, in the form before
+  anything is written too; balances per currency and "settle up"; a
+  settled pool archived; settlements; ticket shares with their file);
+  Map (the recommendations by category with comments and reactions, a
+  position typed as coordinates; a list, no map yet).
 - **Members, invite, settings**: the members with roles, an admin's role
-  change and removal followed by a key rotation, one's own profile (name,
-  picture, birthday), leaving; an invite with its role, expiry and uses,
-  the link, a QR of the link, copy and the share sheet; the group's
-  profile (name, description, picture, message retention, a subgroup's
-  kind) and this browser's upload quality for the group.
-- **Media**: wherever a photo is attached, a file input; the image is
-  decoded, drawn on a canvas at the upload quality (small 1280, medium
-  2048, large 4096 px on the longest edge, never enlarged) and re-encoded
-  as JPEG, which also drops what the camera wrote beside the pixels; the
-  thumbnail is 320 px on the longest edge and gives up quality, then size,
-  to stay within 64 KiB. The core encrypts and uploads (`uploadFile`) and
-  fetches and decrypts (`downloadFile`). A ticket's file goes up as picked.
+  change and removal followed by a key rotation, the group's devices and
+  taking out one's own, a subgroup's members from the group above, one's
+  own profile, leaving; an invite (an admin's) with its role, expiry and
+  uses, the link, a QR of the link, copy and the share sheet; the group's
+  profile, this browser's upload quality for the group, "Export this
+  group", and for an admin deleting the group for everyone.
+- **A viewer** is offered no write anywhere: no form, no edit, no delete.
+- **Media**: wherever a photo is attached, a file input. At standard (1600
+  px on the longest edge, the default) and high (2560) the image is drawn
+  on a canvas and encoded again as JPEG, which drops what the camera wrote
+  into the file; at original the file goes as picked. The thumbnail is 320
+  px on the longest edge and gives up quality, then size, to stay within
+  64 KiB. Files are attached through the core without a network and
+  uploaded by the next sync; their reference carries their name and type.
+  A file the bucket let go is asked for from the group's devices, and this
+  browser puts back what it still holds the bytes of.
+- **What a sync has to tell** stands above the page until dismissed:
+  messages a group no longer keeps, a write the server refused (with the
+  words that did not go), a dropped or unmergeable edit, a device's
+  changed key.
 
-Does not yet, because it is the core's to derive (the second pass of
-`07-shells.md`): balances and "settle up", archiving a settled pool, poll
-tallies, the members' birthdays and a yearly event's occurrences in the
-calendar, the timeline's collapsed activity, unread counts, the message
-retention sweep, export (a group, everything), `.ics`, and pairing by
-scanning a device's QR (the QR on "This browser" says the fingerprint it
-shows; what a pairing code says is the core's).
+Does not yet:
 
-Does not yet, for other reasons:
-
-- A side chat (a subgroup of kind `chat`) in its parent's chat list: each
-  subgroup is a group of its own in the list.
-- A viewer still sees the forms; the core refuses what they send, and the
-  refusal is what shows. Only the note editor is read-only for a viewer.
-- A photo's `taken_at` (the picked file's metadata is not read), a
-  venue's position (no map to pick it on; one that is set is kept), editing
-  an option of a poll or the text of a todo item.
-- Pinning the tickets one holds so the gate needs no network, and
-  re-uploading a file the bucket has expired: both need more than the
-  facade has (a download that fails says so).
-- A full-size image when offline: only the thumbnail travels with the
-  object.
-- Text typed into a note while a sync brings someone else's change cannot
-  be merged by the shell (`saveNote` ends a session against the note as
-  the device holds it then): the editor keeps it, does not save it over
-  theirs, and asks. A session that spans a sync is the core's to offer.
-- Removing a session-only device from the server when it signs out: the
-  core has `removeDevice` for it now, and the sign-out does not call it
-  yet.
+- A photo's `taken_at`: it would be read from what the camera wrote into
+  the picked file, which the browser has no reader for here.
+- The files this tab attached or fetched are held in memory only: a
+  browser opened again supplies none of them, and the tickets one holds
+  are not kept for a gate without a network. A full-size image needs the
+  server unless it was fetched in this tab.
+- A side chat is not marked as one in the groups list (it is listed under
+  its parent like any subgroup).
+- A mismatch at pairing is told in words but not driven end to end in the
+  suite: the model server offers the browser no way to swap a device's key.
 - `navigator.storage.persist()`, and a Web Worker for the core (which is
   what would make OPFS's synchronous access handles usable and the
   storage seam truly synchronous).
-- No map in Places, by decision: no shell embeds a third party's map
-  (`07-shells.md`). The list ships; the map comes with tiles the project
-  serves itself.
+- No map in the Map section yet, by decision: no shell embeds a third
+  party's map (`07-shells.md`). The list ships; the map comes with tiles
+  the project serves itself (`08-map.md`).
 
 Two things the design asks for wait on the core's seams: a
 **non-extractable WebCrypto X25519 key** needs `DeviceKey::dh_bytes` to be
