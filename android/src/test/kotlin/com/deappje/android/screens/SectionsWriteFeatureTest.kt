@@ -7,6 +7,7 @@ import com.deappje.android.World
 import com.deappje.android.addMember
 import com.deappje.android.body
 import com.deappje.android.model.AppModel
+import com.deappje.android.model.Picked
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.addItem
@@ -172,7 +173,7 @@ class SectionsWriteFeatureTest : HostCoreTest() {
         // A photo added to an album shows in it, here and on the other phone.
         s.appA.openAlbum(summer)
         assertEquals("Summer", s.groupA().album?.title)
-        s.appA.addPhotos(summer, listOf(ImageIoCodec.fixedImage(400, 300, seed = 1), ImageIoCodec.fixedImage(300, 400, seed = 2)))
+        s.appA.addPhotos(summer, listOf(Picked(ImageIoCodec.fixedImage(400, 300, seed = 1)), Picked(ImageIoCodec.fixedImage(300, 400, seed = 2))))
         val photos = s.groupA().album!!.photos
         assertEquals(listOf(400 to 300, 300 to 400), photos.map { it.width to it.height })
         assertTrue(photos.all { it.full != null && it.own })

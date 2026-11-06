@@ -15,6 +15,7 @@ import com.deappje.android.model.AppModel
 import com.deappje.android.model.EventForm
 import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.MemoryPreferences
+import com.deappje.android.model.Picked
 import com.deappje.android.model.PollForm
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
@@ -319,7 +320,9 @@ object PreviewWorld {
     private fun user(n: Int): Uuid = "10000000-0000-4000-8000-%012x".format(n)
 
     /** A picture to attach: a colour, a few shapes and a word, as a JPEG file. */
-    private fun picture(width: Int, height: Int, color: Int, label: String): ByteArray {
+    private fun picture(width: Int, height: Int, color: Int, label: String): Picked = Picked(jpeg(width, height, color, label), "$label.jpg", "image/jpeg")
+
+    private fun jpeg(width: Int, height: Int, color: Int, label: String): ByteArray {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(color)

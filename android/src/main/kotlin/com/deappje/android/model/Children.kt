@@ -1,7 +1,6 @@
 package com.deappje.android.model
 
 import uniffi.deappje_core.Comment
-import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.FileRef
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Photo
@@ -103,27 +102,26 @@ suspend fun AppModel.unreact(parent: Uuid) = write { g ->
 val QUICK_REACTIONS: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "🎉")
 
 /**
- * Attaches the [picked] images under [parent] (a post, an album, a message): each is
- * resized to the upload quality and gets its thumbnail here, then the core
- * encrypts and uploads the file and the photo names it. A photo whose file
- * did not go up is taken back rather than left without one.
+ * Attaches the [picked] images under [parent] (a post, an album, a
+ * message): each is resized to the upload quality and gets its thumbnail
+ * here, then the core seals the file and the photo names it. Nothing here
+ * needs a network: the next sync uploads the file, and the photo after it.
  */
-internal suspend fun AppModel.attach(groupId: Uuid, parent: Uuid, picked: List<ByteArray>) {
+internal suspend fun AppModel.attach(groupId: Uuid, parent: Uuid, picked: List<Picked>) {
     if (picked.isEmpty()) return
     val codec = images ?: throw Refusal("This build has no image codec.")
     val quality = uploadQuality(groupId)
     for (image in picked) {
-        val prepared = Media.prepare(codec, image, quality) ?: throw Refusal("That file is not an image this phone can read.")
+        val prepared = Media.prepare(codec, image.bytes, quality) ?: throw Refusal("That file is not an image this phone can read.")
         fun photo(full: FileRef?) = ObjectBody.Photo(
             Photo(prepared.size.width.toUInt(), prepared.size.height.toUInt(), prepared.takenAtMs, "", prepared.thumbnail, full),
         )
         val id = core.createObject(groupId, parent, photo(null))
-        try {
-            core.editObject(groupId, id, photo(core.uploadFile(groupId, id, SLOT_FULL, prepared.full)))
-        } catch (e: CoreException) {
-            core.deleteObject(groupId, id)
-            throw e
-        }
+        // Standard and high are JPEG whatever was picked; original is the file as it was, under its own name and kind.
+        val reencoded = quality.maxEdge != null
+        val name = fileName(image.name, "photo.jpg", if (reencoded) "jpg" else null)
+        val kind = if (reencoded) "image/jpeg" else mediaType(image.mediaType)
+        core.editObject(groupId, id, photo(attachTo(groupId, id, SLOT_FULL, prepared.full, name, kind)))
     }
 }
 
@@ -131,4 +129,4 @@ internal suspend fun AppModel.attach(groupId: Uuid, parent: Uuid, picked: List<B
 const val SLOT_FULL = "full"
 
 /** Adds photos under [parent]: an album, or a post or message that is already there. */
-suspend fun AppModel.addPhotos(parent: Uuid, images: List<ByteArray>) = write { g -> attach(g, parent, images) }
+suspend fun AppModel.addPhotos(parent: Uuid, images: List<Picked>) = write { g -> attach(g, parent, images) }

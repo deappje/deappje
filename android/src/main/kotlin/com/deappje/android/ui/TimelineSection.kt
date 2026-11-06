@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.deappje.android.media.rememberPhotoSources
 import com.deappje.android.model.ActivityRow
 import com.deappje.android.model.GroupState
+import com.deappje.android.model.Picked
 import com.deappje.android.model.PostRow
 import com.deappje.android.model.UiState
 import com.deappje.android.model.deletePost
@@ -46,7 +47,7 @@ import uniffi.deappje_core.Uuid
 @Composable
 fun TimelineSection(state: UiState, group: GroupState, run: Run) {
     var draft by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf(listOf<ByteArray>()) }
+    var picked by remember { mutableStateOf(listOf<Picked>()) }
     var editing by remember { mutableStateOf<Pair<Uuid, String>?>(null) }
     val sources = rememberPhotoSources { photos -> picked = picked + photos }
     Column {

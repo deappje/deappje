@@ -1,7 +1,6 @@
 package com.deappje.android.model
 
 import uniffi.deappje_core.Album
-import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Uuid
 
@@ -48,22 +47,17 @@ fun AppModel.openAlbum(id: Uuid?) = inGroup { it.copy(openAlbum = id) }
 
 /**
  * Shows a photo full size, wherever it hangs; null closes it. The
- * thumbnail is there at once; the file is downloaded and decrypted by the
- * core, and while the server cannot be reached the thumbnail stays.
+ * thumbnail is there at once; the file comes from this phone when it kept
+ * it (its own photos, and what it showed before), else from the core,
+ * which downloads and decrypts it. While the server cannot be reached,
+ * or once the bucket lost the file, the thumbnail stays.
  */
 suspend fun AppModel.openPhoto(id: Uuid?) = quiet {
     inGroup { it.copy(openPhoto = id, photoFull = null) }
     val group = mutable.value.group ?: return@quiet
     val photoId = id ?: return@quiet
     val file = group.photo?.full ?: return@quiet
-    var bytes: ByteArray? = null
-    try {
-        reaching { bytes = core.downloadFile(group.id, photoId, file) }
-    } catch (e: CoreException.Api) {
-        // The file is gone from the bucket (it expired): the thumbnail is what there is.
-        if (e.code != "not_found") throw e
-        notice("This photo's file is no longer on the server; a member who has it can bring it back.")
-    }
+    val bytes = fetch(group.id, photoId, file)
     inGroup { if (it.openPhoto == photoId) it.copy(photoFull = bytes) else it }
 }
 

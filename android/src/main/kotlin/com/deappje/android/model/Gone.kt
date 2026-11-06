@@ -61,5 +61,6 @@ suspend fun AppModel.forgetGroup(groupId: Uuid) = act {
     core.forgetGroup(groupId)
     preferences.set(GONE + groupId, null)
     unmirror(groupId)
+    files.forget(groupId)
     mutable.update { it.copy(gone = goneGroups()) }
 }

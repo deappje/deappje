@@ -4,7 +4,6 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Currency
-import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.Expense
 import uniffi.deappje_core.ExpenseKind
 import uniffi.deappje_core.ExpensePool
@@ -283,23 +282,17 @@ suspend fun AppModel.deleteSettlement(id: Uuid) = write { g -> core.deleteObject
 const val SLOT_FILE = "file"
 
 /** A ticket of a ticket expense, for a member or for a plus-one by name, with its file when there is one. */
-suspend fun AppModel.addTicketShare(expense: Uuid, holder: Uuid?, holderName: String = "", file: ByteArray? = null) = write { g ->
+suspend fun AppModel.addTicketShare(expense: Uuid, holder: Uuid?, holderName: String = "", file: Picked? = null) = write { g ->
     fun share(ref: FileRef?) = ObjectBody.TicketShare(TicketShare(holder, if (holder == null) holderName.trim() else "", ShareStatus.HELD, ref))
     val id = core.createObject(g, expense, share(null))
-    if (file != null) {
-        try {
-            core.editObject(g, id, share(core.uploadFile(g, id, SLOT_FILE, file)))
-        } catch (e: CoreException) {
-            core.deleteObject(g, id)
-            throw e
-        }
-    }
+    if (file != null) core.editObject(g, id, share(attachTo(g, id, SLOT_FILE, file.bytes, fileName(file.name, "ticket"), mediaType(file.mediaType))))
 }
 
 /** Puts the ticket's file on a share, or another in its place. */
-suspend fun AppModel.attachTicketFile(share: Uuid, file: ByteArray) = write { g ->
+suspend fun AppModel.attachTicketFile(share: Uuid, file: Picked) = write { g ->
     val current = core.readObject(g, share)?.body as? ObjectBody.TicketShare ?: return@write
-    core.editObject(g, share, ObjectBody.TicketShare(current.v1.copy(file = core.uploadFile(g, share, SLOT_FILE, file))))
+    val reference = attachTo(g, share, SLOT_FILE, file.bytes, fileName(file.name, "ticket"), mediaType(file.mediaType))
+    core.editObject(g, share, ObjectBody.TicketShare(current.v1.copy(file = reference)))
 }
 
 /** Where a ticket stands: held, offered to someone else, used at the gate. */
@@ -332,8 +325,8 @@ suspend fun AppModel.transferShare(share: Uuid, to: Uuid) = write { g ->
 suspend fun AppModel.openTicketFile(share: Uuid) = act {
     val g = mutable.value.group?.id ?: return@act
     val file = (core.readObject(g, share)?.body as? ObjectBody.TicketShare)?.v1?.file ?: return@act
-    val bytes = core.downloadFile(g, share, file)
-    inGroup { it.copy(openFile = OpenFile(share, bytes)) }
+    val bytes = fetch(g, share, file) ?: return@act
+    inGroup { it.copy(openFile = OpenFile(share, bytes, file.name, file.mediaType)) }
 }
 
 fun AppModel.closeFile() = inGroup { it.copy(openFile = null) }

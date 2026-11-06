@@ -123,6 +123,8 @@ class AppModel(
     internal val preferences: Preferences = MemoryPreferences(),
     /** The time, for what a form starts from and when an invite ends. */
     internal val now: () -> Long = System::currentTimeMillis,
+    /** The files this phone keeps as they are: its own attachments, and what it fetched to show. */
+    internal val files: KeptFiles = MemoryFiles(),
     /** The phone's own calendar, for the mirror; without one no mirror is offered. */
     internal val phoneCalendar: PhoneCalendar? = null,
     /** A fresh id for what gets one inside an object (a poll's option). */
@@ -149,6 +151,9 @@ class AppModel(
 
     /** The push token the platform handed over before the device was registered. */
     private var pushToken: Pair<String, String>? = null
+
+    /** Whether this run of the app has told the server of the device (and its push token): done at the first sync that reaches it. */
+    private var registered = false
 
     /** The kept session could not be checked yet (no network at the start): asked again at every refresh. */
     @Volatile private var awaitingSession = false
@@ -181,23 +186,25 @@ class AppModel(
     }
 
     /**
-     * Asks who the kept session signs in as. The core asks the server, so
-     * a phone that starts without network cannot know: that is not being
-     * signed out. The app keeps waiting, says it is offline, and asks again
-     * at the next refresh.
+     * Who the kept session signs in as, as far as the phone knows
+     * (`Core.knownSession`): the server's word when it answers, and
+     * otherwise who it last said, so that without a network the app opens
+     * on what the phone holds and writes go into the outbox. Nobody when
+     * there is no session, or when the server says it is over. Only a
+     * session the server never answered for cannot be known offline: the
+     * app says so and asks again at the next refresh.
      */
     private suspend fun restore() {
-        val identity = try {
-            core.restoreSession()
-        } catch (e: CoreException.Login) {
+        val known = try {
+            core.knownSession()
+        } catch (e: CoreException) {
             awaitingSession = true
-            mutable.update { it.copy(offline = true, syncError = describe(e)) }
+            mutable.update { it.copy(restoring = false, offline = true, syncError = describe(e)) }
             return
         }
         awaitingSession = false
-        mutable.update { it.copy(offline = false, syncError = null) }
         try {
-            if (identity != null) signedIn(identity.email)
+            if (known != null) signedIn(known.identity.email, known.fresh) else mutable.update { it.copy(offline = false, syncError = null) }
         } finally {
             mutable.update { it.copy(restoring = false) }
         }
@@ -223,7 +230,7 @@ class AppModel(
         }
         val identity = core.finishLogin(start, code)
         loginStart = null
-        signedIn(identity.email)
+        signedIn(identity.email, fresh = true)
     }
 
     /** Ends the session; the device, its key and its store stay. */
@@ -285,12 +292,10 @@ class AppModel(
         return true
     }
 
-    private suspend fun signedIn(email: String?) {
+    private suspend fun signedIn(email: String?, fresh: Boolean) {
         val userId = core.userId()
-        mutable.update { it.copy(signedIn = true, email = email, userId = userId, restoring = false) }
-        if (reaching { core.registerDevice(PLATFORM) }) {
-            pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
-        }
+        mutable.update { it.copy(signedIn = true, email = email, userId = userId, restoring = false, offline = !fresh) }
+        registered = false
         refreshNow()
         openedLink?.let { link ->
             openedLink = null
@@ -342,16 +347,25 @@ class AppModel(
             if (e.code == PERMISSION_DENIED && sessionEnded()) return
             throw e
         }
+        if (reached && !registered) {
+            // Registering is the server's to hear: until it can, the phone goes on as the device it already is.
+            registered = reaching {
+                core.registerDevice(PLATFORM)
+                pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
+            }
+        }
         if (reached) {
             // Before the lists are read again: the names of what is gone are still in them.
             report?.let(::noteGone)
             val failed = report?.failed.orEmpty()
             mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
-            reloadLists()
-            reloadMembers()
         }
+        // The groups and the members come from the server when it answers and from what it last said when it does not.
+        reloadLists()
+        reaching { reloadMembers() }
         reloadGroup()
         mirrorCalendars()
+        report?.let { answerFiles(it) }
         report?.let(::tell)
     }
 
@@ -367,17 +381,27 @@ class AppModel(
         }
     }
 
-    /** The groups and the key requests, as the server has them now. */
+    /**
+     * The groups as far as the phone knows (`Core.knownGroups`): the
+     * server's list when it answers, the last one it gave when it does
+     * not, each with the caller's role, so a viewer is a viewer offline
+     * too. The key requests are the server's alone: kept as they were
+     * while it is out of reach.
+     */
     private suspend fun reloadLists() {
-        val views = core.listGroups()
+        val known = core.knownGroups()
+        val views = known.groups
+        if (!known.fresh) mutable.update { it.copy(offline = true) }
         val named = views.map { g ->
             val profile = if (g.holdsKeys) core.readObject(g.id, core.groupProfileId(g.id))?.body as? ObjectBody.GroupProfile else null
             Triple(g, profile?.v1?.name?.takeIf { it.isNotBlank() }, profile?.v1?.kind ?: GroupKind.GROUP)
         }
         val groups = nested(named)
-        val pending = core.pendingKeyRequests().map { r -> PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name) }
+        var pending = mutable.value.pending
+        if (known.fresh) reaching { pending = core.pendingKeyRequests().map { r -> PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name) } }
         val open = mutable.value.screen as? Screen.Group
-        if (open != null && groups.none { it.view.id == open.id }) {
+        // A list the server just gave decides; one from memory only says what the phone last heard.
+        if (open != null && known.fresh && groups.none { it.view.id == open.id }) {
             // Removed from it, or it was deleted: there is nothing left to show.
             mutable.update { it.copy(screen = Screen.Groups, group = null) }
         }
@@ -459,7 +483,7 @@ class AppModel(
     override suspend fun pendingKeyRequests() {
         started.await()
         if (!mutable.value.signedIn) return
-        quiet { if (reaching { reloadLists() }) mutable.update { it.copy(offline = false) } }
+        quiet { reloadLists() }
     }
 
     override suspend fun historyReady(requestId: Uuid, throughSeq: Long, complete: Boolean) {

@@ -1,6 +1,5 @@
 package com.deappje.android.screens
 
-import com.deappje.android.FlakyNetwork
 import com.deappje.android.HostCoreTest
 import com.deappje.android.ORIGIN
 import com.deappje.android.World
@@ -211,8 +210,7 @@ class ScreensFeatureTest : HostCoreTest() {
     @Test
     fun `F64 sync indicator - an outage shows the offline state and clears when the server is back`() = runBlocking {
         val (userA) = world.users()
-        val network = FlakyNetwork(world.server)
-        val a = world.phone(userA, transport = network)
+        val a = world.phone(userA)
         val g = newGroup(a, "Flaky")
         val appA = app(a)
         assertEquals(listOf("Flaky"), appA.state.value.groups.map { it.name })
@@ -238,31 +236,37 @@ class ScreensFeatureTest : HostCoreTest() {
         assertNull(appA.state.value.syncError)
         assertEquals(listOf(false), appA.state.value.group!!.posts.map { it.pending })
 
-        // The phone's own network gone (the transport fails, no server answers) is the same state.
-        network.down = true
+        // The phone's own network gone (no request answered at all) is the same state.
+        world.server.setOffline(true)
         appA.post("in airplane mode")
         assertTrue(appA.state.value.offline)
         assertNull(appA.state.value.notice)
         assertEquals(listOf(true, false), appA.state.value.group!!.posts.map { it.pending })
-        network.down = false
-        appA.refresh()
-        assertFalse(appA.state.value.offline)
-        assertEquals(listOf(false, false), appA.state.value.group!!.posts.map { it.pending })
 
-        // An app started without network cannot know who is signed in (the core asks the server):
-        // that is not being signed out. It waits, says it is offline, and goes on by itself.
-        network.down = true
+        // F52: an app started without a network opens on what the phone holds, as who last signed in,
+        // and says that what it shows is not fresh. Nothing waits for the server.
         val cold = AppModel(a.core, ORIGIN, "test", "software X25519")
         cold.start()
-        assertEquals(Stage.Restoring, cold.state.value.stage)
+        assertEquals(Stage.SignedIn, cold.state.value.stage)
+        assertEquals(userA, cold.state.value.userId)
         assertTrue(cold.state.value.offline)
         assertNull(cold.state.value.notice)
+        // F19: the groups as last heard, with the caller's role, and the group's rows from the store.
+        assertEquals(listOf(Triple(g, "Flaky", "admin")), cold.state.value.groups.map { Triple(it.view.id, it.name, it.view.role) })
+        cold.open(Screen.Group(g))
+        assertEquals(listOf("in airplane mode", "written offline"), cold.state.value.group!!.posts.map { it.text })
+        assertTrue(cold.state.value.group!!.canWrite)
+        // A write made offline goes into the outbox and shows as sending.
+        cold.post("from the cold start")
+        assertEquals(listOf(true, true, false), cold.state.value.group!!.posts.map { it.pending })
+        // Back online the same app is fresh again and everything lands.
+        world.server.setOffline(false)
         cold.refresh()
-        assertEquals(Stage.Restoring, cold.state.value.stage)
-        network.down = false
-        cold.refresh()
-        assertEquals(Stage.SignedIn, cold.state.value.stage)
         assertFalse(cold.state.value.offline)
-        assertEquals(listOf("Flaky"), cold.state.value.groups.map { it.name })
+        assertNull(cold.state.value.syncError)
+        assertTrue(cold.state.value.group!!.posts.none { it.pending })
+        appA.refresh()
+        assertFalse(appA.state.value.offline)
+        assertEquals(3, appA.state.value.group!!.posts.size)
     }
 }

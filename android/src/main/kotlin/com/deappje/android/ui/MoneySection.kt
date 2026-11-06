@@ -37,6 +37,7 @@ import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.ExpenseRow
 import com.deappje.android.model.GroupState
 import com.deappje.android.model.MemberRow
+import com.deappje.android.model.Picked
 import com.deappje.android.model.PoolRow
 import com.deappje.android.model.TicketShareRow
 import com.deappje.android.model.UiState
@@ -77,7 +78,7 @@ fun MoneySection(state: UiState, group: GroupState, run: Run) {
     // A ticket's file the model fetched goes to whatever shows its kind.
     LaunchedEffect(group.openFile) {
         group.openFile?.let { file ->
-            if (!viewFile(context, "ticket", file.bytes)) run { notice("No app on this phone opens that file.") }
+            if (!viewFile(context, file.name, file.mediaType, file.bytes)) run { notice("No app on this phone opens that file.") }
             run { closeFile() }
         }
     }
@@ -262,7 +263,7 @@ private fun Tickets(state: UiState, group: GroupState, expense: ExpenseRow, run:
     if (adding) {
         var holder by remember { mutableStateOf<Uuid?>(group.members.firstOrNull { it.me }?.userId) }
         var name by remember { mutableStateOf("") }
-        var file by remember { mutableStateOf<ByteArray?>(null) }
+        var file by remember { mutableStateOf<Picked?>(null) }
         val pick = rememberFilePicker { file = it }
         AlertDialog(
             onDismissRequest = { adding = false },

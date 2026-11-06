@@ -15,10 +15,6 @@ import uniffi.deappje_core.ModelServer
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.ObjectView
 import uniffi.deappje_core.Post
-import uniffi.deappje_core.Request
-import uniffi.deappje_core.Response
-import uniffi.deappje_core.Transport
-import uniffi.deappje_core.TransportException
 import uniffi.deappje_core.Uuid
 
 // The feature suite's world (docs/01-deappje/03-testing.md, "Feature
@@ -65,13 +61,13 @@ class World(seed: Int = 1) {
      * given it (`setSessionToken`), `restoreSession` yields the identity and
      * the device registers. Over [kept] it is a phone whose app was opened
      * again: the same storage, secrets and key, the session read back from
-     * the secrets. [transport] is the phone's network, the server itself
-     * unless a test puts something in between.
+     * the secrets. A part of the server down, or no network at all, is the
+     * model server's to play (`setOutageOf`, `setOffline`).
      */
-    suspend fun phone(userId: Uuid, kept: Kept? = null, transport: Transport = server): Phone {
+    suspend fun phone(userId: Uuid, kept: Kept? = null): Phone {
         val n = ++phoneCount
         val seams = kept ?: Kept(random = SeededRandom(1_000L + n))
-        val core = open(seams, transport)
+        val core = open(seams)
         if (kept == null) {
             val token = "tok-$n"
             server.signIn(token, userId)
@@ -89,8 +85,8 @@ class World(seed: Int = 1) {
         return Phone(open(seams), "", seams)
     }
 
-    private fun open(kept: Kept, transport: Transport = server): Core =
-        Core(transport, kept.storage, kept.secrets, SoftwareDeviceKey.keptOrMinted(kept.secrets, kept.random), kept.random, clock, ORIGIN)
+    private fun open(kept: Kept): Core =
+        Core(server, kept.storage, kept.secrets, SoftwareDeviceKey.keptOrMinted(kept.secrets, kept.random), kept.random, clock, ORIGIN)
 
     /** A is the first user, B and C are others; A's second device signs in as A. */
     fun users(): Users {
@@ -223,22 +219,3 @@ fun uuidV5(namespace: Uuid, name: ByteArray): Uuid {
 /** The app's model over a phone's core, started as the app starts it: the kept session restored, the lists read. */
 suspend fun app(phone: Phone): com.deappje.android.model.AppModel =
     com.deappje.android.model.AppModel(phone.core, ORIGIN, "test", "software X25519", zone = java.time.ZoneOffset.UTC).also { it.start() }
-
-/**
- * A phone's network with two switches: while [down], no request gets
- * through at all (airplane mode); while [uploadsFail], a file's PUT to the
- * bucket does not, everything else does. The model server's own outage is
- * the server answering `unavailable`, and covers the relay and the key
- * exchange only.
- */
-class FlakyNetwork(private val server: Transport) : Transport {
-    @Volatile var down = false
-
-    @Volatile var uploadsFail = false
-
-    override suspend fun send(request: Request): Response {
-        if (down) throw TransportException.Network("no network")
-        if (uploadsFail && request.method == "PUT") throw TransportException.Network("the upload did not get through")
-        return server.send(request)
-    }
-}

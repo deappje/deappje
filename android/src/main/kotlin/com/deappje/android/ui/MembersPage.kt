@@ -146,7 +146,7 @@ private fun ProfileDialog(member: MemberRow, busy: Boolean, run: Run, onDismiss:
     var day by remember { mutableStateOf(member.birthday?.day?.toString().orEmpty()) }
     var month by remember { mutableStateOf(member.birthday?.month?.toInt()) }
     var year by remember { mutableStateOf(member.birthday?.year?.toString().orEmpty()) }
-    val sources = rememberPhotoSources { photos -> photos.firstOrNull()?.let { run { setProfilePicture(it) } } }
+    val sources = rememberPhotoSources { photos -> photos.firstOrNull()?.let { run { setProfilePicture(it.bytes) } } }
     val born = day.trim().toUIntOrNull()?.let { d -> month?.let { m -> Birthday(m.toUInt(), d, year.trim().toUIntOrNull()) } }
     AlertDialog(
         onDismissRequest = onDismiss,

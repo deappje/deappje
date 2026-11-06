@@ -9,21 +9,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import com.deappje.android.model.Picked
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The system's document picker for one file of any kind (a ticket); [onFile] gets its bytes. */
+/** The system's document picker for one file of any kind (a ticket); [onFile] gets it with its name and kind. */
 @Composable
-fun rememberFilePicker(onFile: (ByteArray) -> Unit): () -> Unit {
+fun rememberFilePicker(onFile: (Picked) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-                if (bytes != null) onFile(bytes)
+                val file = withContext(Dispatchers.IO) { picked(context, uri) }
+                if (file != null) onFile(file)
             }
         }
     }
@@ -31,18 +32,20 @@ fun rememberFilePicker(onFile: (ByteArray) -> Unit): () -> Unit {
 }
 
 /**
- * Hands a decrypted file to whatever on this phone shows its kind. The
- * bytes go into the cache's `shared/` (lent out one file at a time by the
- * FileProvider, res/xml/file_paths.xml) and are overwritten by the next.
- * The answer is whether an app took it.
+ * Hands a decrypted file to whatever on this phone shows its kind: the
+ * kind and the name its reference gives it, and for a file from before
+ * references carried them, what its first bytes say. The bytes go into the
+ * cache's `shared/` (lent out one file at a time by the FileProvider,
+ * res/xml/file_paths.xml) and are overwritten by the next. The answer is
+ * whether an app took it.
  */
-fun viewFile(context: Context, name: String, bytes: ByteArray): Boolean {
-    val (type, extension) = kind(bytes)
+fun viewFile(context: Context, name: String, mediaType: String, bytes: ByteArray): Boolean {
+    val (sniffed, extension) = kind(bytes)
     val dir = File(context.cacheDir, "shared").apply { mkdirs() }
     dir.listFiles()?.forEach { it.delete() }
-    val file = File(dir, "$name.$extension").apply { writeBytes(bytes) }
+    val file = File(dir, name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "file.$extension" }).apply { writeBytes(bytes) }
     val view = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(FileProvider.getUriForFile(context, authority(context), file), type)
+        .setDataAndType(FileProvider.getUriForFile(context, authority(context), file), mediaType.ifEmpty { sniffed })
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     return try {
         context.startActivity(view)

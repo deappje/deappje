@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.deappje.android.media.rememberPhotoSources
 import com.deappje.android.model.GroupState
 import com.deappje.android.model.MessageRow
+import com.deappje.android.model.Picked
 import com.deappje.android.model.Screen
 import com.deappje.android.model.UiState
 import com.deappje.android.model.deleteMessage
@@ -47,7 +48,7 @@ import com.deappje.android.model.sendMessage
 @Composable
 fun ChatSection(state: UiState, group: GroupState, run: Run) {
     var draft by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf(listOf<ByteArray>()) }
+    var picked by remember { mutableStateOf(listOf<Picked>()) }
     var replyingTo by remember { mutableStateOf<MessageRow?>(null) }
     var editing by remember { mutableStateOf<MessageRow?>(null) }
     var deleting by remember { mutableStateOf<MessageRow?>(null) }

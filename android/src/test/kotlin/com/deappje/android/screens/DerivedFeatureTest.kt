@@ -1,6 +1,5 @@
 package com.deappje.android.screens
 
-import com.deappje.android.FlakyNetwork
 import com.deappje.android.HostCoreTest
 import com.deappje.android.ORIGIN
 import com.deappje.android.Phone
@@ -427,8 +426,7 @@ class DerivedFeatureTest : HostCoreTest() {
     fun `F79 a group that is gone - told once, still held and exportable, until the person forgets it`() = runBlocking {
         val (userA, userB) = world.users()
         val a = world.phone(userA)
-        val network = FlakyNetwork(world.server)
-        val b = world.phone(userB, transport = network)
+        val b = world.phone(userB)
         val g = newGroup(a, "Us")
         val other = newGroup(a, "Club")
         addMember(a, b, g)
@@ -462,7 +460,7 @@ class DerivedFeatureTest : HostCoreTest() {
 
         // A server's word deletes nothing on a phone: B still holds the group and can export it, without the server.
         assertTrue(b.core.listObjects(g).any { it.body is ObjectBody.Post })
-        network.down = true
+        world.server.setOffline(true)
         appB.exportGroup(g)
         val bundle = appB.state.value.outgoing!!
         assertTrue(bundle.fileName, Regex("^deappje-.*\\.zip$").matches(bundle.fileName))
@@ -470,7 +468,7 @@ class DerivedFeatureTest : HostCoreTest() {
         assertEquals(listOf('P'.code.toByte(), 'K'.code.toByte()), bundle.bytes.take(2))
         appB.handedOver()
         assertNull(appB.state.value.outgoing)
-        network.down = false
+        world.server.setOffline(false)
 
         // Forgetting is the person's act: the phone's rows and keys of the group go, and it leaves the list.
         appB.forgetGroup(g)
@@ -531,8 +529,7 @@ class DerivedFeatureTest : HostCoreTest() {
     @Test
     fun `F77 pairing - scanning a device's QR approves its requests, each refusal in words`() = runBlocking {
         val (userA) = world.users()
-        val network = FlakyNetwork(world.server)
-        val a = world.phone(userA, transport = network)
+        val a = world.phone(userA)
         val g1 = newGroup(a, "Family")
         val g2 = newGroup(a, "Friends")
         val appA = app(a)
@@ -560,10 +557,10 @@ class DerivedFeatureTest : HostCoreTest() {
         // The server out of reach: nothing approved, and said so.
         appA.refresh()
         assertEquals(2, appA.state.value.pending.size)
-        network.down = true
+        world.server.setOffline(true)
         appA.approvePairing(scanned!!)
         assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("The server cannot be reached"))
-        network.down = false
+        world.server.setOffline(false)
         appA.refresh()
         assertEquals(2, appA.state.value.pending.size)
 

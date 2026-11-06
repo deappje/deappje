@@ -10,6 +10,7 @@ import com.deappje.android.model.Amounts
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.PollForm
+import com.deappje.android.model.Picked
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.addSettlement
@@ -216,7 +217,7 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         s.appA.saveExpense(general.id, null, ExpenseForm("concert", 9000, "EUR", userA, listOf(userA to 0L), kind = ExpenseKind.TICKET, date = date.plusDays(5)))
         val concert = expenses(s.appA).first()
         assertEquals(ExpenseKind.TICKET, concert.kind)
-        s.appA.addTicketShare(concert.id, userA, file = pdf)
+        s.appA.addTicketShare(concert.id, userA, file = Picked(pdf, "ticket-row-12.pdf", "application/pdf"))
         s.appA.addTicketShare(concert.id, null, "Bob's cousin")
         fun shares(app: AppModel) = app.state.value.group!!.pool!!.expenses.first { it.id == concert.id }.shares
         assertEquals(listOf(true to ShareStatus.HELD, false to ShareStatus.HELD), shares(s.appA).map { it.mine to it.status })

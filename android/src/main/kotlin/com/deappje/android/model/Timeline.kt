@@ -217,7 +217,7 @@ suspend fun AppModel.showMoreTimeline() = quiet {
 }
 
 /** A post, with the photos picked for it. */
-suspend fun AppModel.post(text: String, photos: List<ByteArray> = emptyList()) = write { g ->
+suspend fun AppModel.post(text: String, photos: List<Picked> = emptyList()) = write { g ->
     val id = core.createObject(g, null, ObjectBody.Post(Post(text.trim())))
     attach(g, id, photos)
 }

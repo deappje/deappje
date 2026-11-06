@@ -53,7 +53,7 @@ fun SettingsPage(state: UiState, group: GroupState, run: Run) {
     var months by remember(settings?.retentionMonths) { mutableStateOf(settings?.retentionMonths ?: DEFAULT_RETENTION_MONTHS) }
     var kind by remember(settings?.kind) { mutableStateOf(settings?.kind ?: GroupKind.GROUP) }
     var subgroup by remember { mutableStateOf(false) }
-    val sources = rememberPhotoSources { photos -> photos.firstOrNull()?.let { run { setGroupPicture(it) } } }
+    val sources = rememberPhotoSources { photos -> photos.firstOrNull()?.let { run { setGroupPicture(it.bytes) } } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Text("Group settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

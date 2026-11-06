@@ -84,6 +84,7 @@ suspend fun AppModel.leaveGroup() = act {
     val g = mutable.value.group?.id ?: return@act
     core.leaveGroup(g)
     unmirror(g)
+    files.forget(g)
     noteDraft = null
     noteKnown = null
     mutable.update { it.copy(screen = Screen.Groups, group = null) }
@@ -140,6 +141,7 @@ suspend fun AppModel.deleteGroup() = act {
     val gone = mutable.value.groups.filter { it.view.id == g || it.view.parentGroupId == g }.map { it.view.id }
     core.deleteGroup(g)
     gone.forEach(::unmirror)
+    gone.forEach(files::forget)
     noteDraft = null
     noteKnown = null
     mutable.update { it.copy(screen = Screen.Groups, group = null) }

@@ -142,8 +142,8 @@ data class GroupState(
 /** A subgroup that is a side chat, as its parent's chat lists it. */
 data class SideChat(val id: Uuid, val name: String?, val waiting: Boolean)
 
-/** A decrypted file on its way to a viewer: whose it is and its bytes. */
-class OpenFile(val objectId: Uuid, val bytes: ByteArray)
+/** A decrypted file on its way to a viewer: whose it is, its bytes, and the name and kind its reference gives it (empty on an older one). */
+class OpenFile(val objectId: Uuid, val bytes: ByteArray, val name: String = "", val mediaType: String = "")
 
 /** Who is who in a group: each member's profile, the one object only that member writes. */
 internal class People(profiles: List<ObjectView>) {
@@ -259,21 +259,27 @@ internal suspend fun AppModel.reloadGroup() {
     reloadUnread()
 }
 
-/** The members as the server lists them; kept as they were while it cannot be reached. */
+/**
+ * The members as far as the phone knows (`Core.knownMembers`): the
+ * server's list when it answers, the last one it gave when it does not.
+ * The devices that hold the keys are the server's to list, and are kept
+ * as they were while it cannot be reached.
+ */
 internal suspend fun AppModel.reloadMembers() {
     val id = mutable.value.group?.id ?: return
     val me = mutable.value.userId
-    val members = core.listMembers(id)
+    val known = core.knownMembers(id)
+    val members = known.members
+    inGroup { g -> if (g.id == id) g.copy(members = members.map { MemberRow(it.userId, it.role, it.joinedAtMs, it.userId.take(8), it.userId == me) }) else g }
+    if (!known.fresh) return
     val devices = core.listDevices(id).map { DeviceRow(it.deviceId, it.userId, it.userId.take(8), it.platform, it.fingerprint, it.thisDevice, it.userId == me && !it.thisDevice) }
     // A subgroup's members come from its parent: who of the parent is not in it yet, by the names they go by there.
     val parent = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.parentGroupId
     val addable = if (parent == null) emptyList() else {
         val names = People(core.listObjectsOf(parent, listOf("MemberProfile"), null))
-        core.listMembers(parent).filter { m -> members.none { it.userId == m.userId } }.map { MemberRow(it.userId, it.role, it.joinedAtMs, names.name(it.userId), false) }
+        core.knownMembers(parent).members.filter { m -> members.none { it.userId == m.userId } }.map { MemberRow(it.userId, it.role, it.joinedAtMs, names.name(it.userId), false) }
     }
-    inGroup { g ->
-        if (g.id == id) g.copy(members = members.map { MemberRow(it.userId, it.role, it.joinedAtMs, it.userId.take(8), it.userId == me) }, devices = devices, addable = addable) else g
-    }
+    inGroup { g -> if (g.id == id) g.copy(devices = devices, addable = addable) else g }
 }
 
 /**

@@ -57,7 +57,7 @@ internal fun chat(held: Held): List<MessageRow> = held.objects
  * hangs in its thread: under the thread's first message
  * (docs/01-deappje/06-object-types.md, `message`).
  */
-suspend fun AppModel.sendMessage(text: String, replyTo: Uuid? = null, photos: List<ByteArray> = emptyList()) = write { g ->
+suspend fun AppModel.sendMessage(text: String, replyTo: Uuid? = null, photos: List<Picked> = emptyList()) = write { g ->
     val quoted = replyTo?.let { core.readObject(g, it) }?.takeIf { it.body is ObjectBody.Message }
     val id = core.createObject(g, quoted?.let { it.parentId ?: it.id }, ObjectBody.Message(Message(text.trim(), quoted?.id)))
     attach(g, id, photos)
