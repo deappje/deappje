@@ -838,4 +838,63 @@ describe("derivations on the screens", () => {
     a.dispose();
     a2.dispose();
   });
+
+  it("F39 one section's objects: a section reads the types it draws, and the general pool is the core's to write (F54)", async () => {
+    const { a, b, g, done } = await pair("Sections");
+    await post(a, g, "a post");
+    await a.core.createObject(g, undefined, body("Message", { text: "a message" }));
+    const list = await a.core.createObject(g, undefined, body("TodoList", { title: "A list" }));
+    await a.core.createObject(g, list, body("TodoItem", { text: "an item", done: false, pos: 1 }));
+    await syncAll(a, b);
+
+    // What the core is asked for, per screen: the calls the shell makes.
+    const asked: string[][] = [];
+    const listObjectsOf = a.core.listObjectsOf.bind(a.core);
+    const all = a.core.listObjects.bind(a.core);
+    let unfiltered = 0;
+    a.client.core.listObjectsOf = (group, types, parent) => {
+      if (group === g) asked.push([...(types ?? [])]);
+      return listObjectsOf(group, types, parent);
+    };
+    a.client.core.listObjects = (group) => {
+      unfiltered += 1;
+      return all(group);
+    };
+
+    open(a, `/g/${g}/chat`);
+    await screen.findByText("a message", { selector: "p.text" });
+    // The chat reads the messages and their photos, with the profiles every screen names people by; nothing else is opened.
+    expect(asked.at(-1)).toEqual(["GroupProfile", "MemberProfile", "Message", "Photo"]);
+    expect((await a.core.listObjectsOf(g, ["Message", "Photo"])).map((o) => o.body.type)).toEqual(["Message"]);
+    go(`/g/${g}/lists/${list}`);
+    await screen.findByRole("checkbox", { name: "an item" });
+    expect(asked.at(-1)).toEqual(["GroupProfile", "MemberProfile", "TodoList", "TodoItem"]);
+    expect((await a.core.listObjectsOf(g, ["TodoItem"], list)).map((o) => fields<Fields["TodoItem"]>(o).text)).toEqual(["an item"]);
+    go(`/g/${g}/members`);
+    await screen.findByRole("list", { name: "Members" });
+    expect(asked.at(-1)).toEqual(["GroupProfile", "MemberProfile"]);
+    // No screen reads everything and filters it.
+    expect(unfiltered).toBe(0);
+    expect(asked.every((types) => types.length > 0)).toBe(true);
+
+    // The general pool: both devices need it before either has synced, and there is one, titled by the core.
+    go(`/g/${g}/money`);
+    await screen.findByRole("link", { name: "General" });
+    const general = a.core.generalPoolId(g);
+    expect(await a.core.readObject(g, general)).toBeUndefined();
+    expect(await b.core.ensureGeneralPool(g)).toBe(general);
+    fireEvent.click(screen.getByRole("link", { name: "General" }));
+    const form = within(await screen.findByRole("form", { name: "A new expense" }));
+    fireEvent.change(form.getByLabelText("What for"), { target: { value: "coffee" } });
+    fireEvent.change(form.getByLabelText("Amount"), { target: { value: "6" } });
+    fireEvent.click(form.getByRole("button", { name: "Add the expense" }));
+    await screen.findByText("coffee", { selector: "strong" });
+    await settled();
+    await syncAll(b, a, b);
+    for (const by of [a, b]) {
+      expect((await by.core.listObjectsOf(g, ["ExpensePool"])).map((o) => [o.id, fields<Fields["ExpensePool"]>(o).title, o.pending])).toEqual([[general, "General", false]]);
+      expect((await by.core.listObjectsOf(g, ["Expense"], general)).map((o) => fields<Fields["Expense"]>(o).description)).toEqual(["coffee"]);
+    }
+    done();
+  });
 });

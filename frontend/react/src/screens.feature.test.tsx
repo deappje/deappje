@@ -432,7 +432,7 @@ describe("screens", () => {
     go(`/g/${g}/notes/${note}`);
     await waitFor(() => expect(screen.getByLabelText("The note").textContent).toBe("the note's text"));
     go(`/g/${g}/money/${pool}`);
-    expect(screen.getByRole("button", { name: "Fetch the ticket of Anna" })).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Fetch the ticket of Anna" })).toBeDefined();
     expect(within(screen.getByRole("list", { name: "Tickets of a concert" })).getByText("held")).toBeDefined();
     // Nothing of theirs waits to be sent, and the group goes on syncing.
     expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
@@ -444,7 +444,7 @@ describe("screens", () => {
     focus();
     await screen.findByRole("textbox", { name: "Write a post" });
     expect(screen.queryByText("You read this group only.")).toBeNull();
-    expect(screen.getByRole("group", { name: "React" })).toBeDefined();
+    expect(await screen.findByRole("group", { name: "React" })).toBeDefined();
     a.dispose();
     b.dispose();
   });

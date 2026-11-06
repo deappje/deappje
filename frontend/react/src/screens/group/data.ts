@@ -27,6 +27,8 @@ export class GroupData {
     readonly generalPoolId: string,
     /** The subgroups of this group the user is in, as the server lists them, each with what its profile says when the device can read it. */
     readonly subgroups: Subgroup[] = [],
+    /** The types `objects` was asked for: what a screen may look for in it. */
+    private readonly types: readonly TypeName[] = [],
   ) {
     for (const o of objects) {
       this.byId.set(o.id, o);
@@ -36,6 +38,11 @@ export class GroupData {
         else this.byParent.set(o.parent_id, [o]);
       }
     }
+  }
+
+  /** Whether the objects of these types were read: a screen that needs others waits for the next read. */
+  holds(types: readonly TypeName[]): boolean {
+    return types.every((t) => this.types.includes(t));
   }
 
   get(id: string | undefined): ObjectView | undefined {
@@ -92,6 +99,9 @@ export interface Subgroup {
   chat: boolean;
 }
 
+/** What every screen of a group draws from: the group's own profile, and the members' for their names. */
+export const ALWAYS: readonly TypeName[] = ["GroupProfile", "MemberProfile"];
+
 function oldestFirst(a: ObjectView, b: ObjectView): number {
   return a.authored_at_ms - b.authored_at_ms || (a.id < b.id ? -1 : 1);
 }
@@ -101,11 +111,13 @@ function oldestFirst(a: ObjectView, b: ObjectView): number {
  * which answers offline too, and the group's entry from the server, which
  * may not. When the server cannot be asked the objects still show.
  */
-export function useGroup(client: Client, groupId: string, sync: SyncState): { read: Read<GroupData>; write: Write } {
+export function useGroup(client: Client, groupId: string, sync: SyncState, needs: readonly TypeName[]): { read: Read<GroupData>; write: Write } {
+  // Only the types the shown screen draws are asked for and opened (`listObjectsOf`).
+  const types = [...ALWAYS, ...needs.filter((t) => !ALWAYS.includes(t))];
   const read = useRead(
     sync,
     async () => {
-      const objects = (await client.core.listObjects(groupId)).sort(oldestFirst);
+      const objects = (await client.core.listObjectsOf(groupId, types)).sort(oldestFirst);
       let group: GroupView | undefined;
       let members: Membership[] | undefined;
       let unreachable: string | undefined;
@@ -127,9 +139,9 @@ export function useGroup(client: Client, groupId: string, sync: SyncState): { re
         if (isClientClosed(e)) throw e;
         unreachable = describeError(e);
       }
-      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId), subgroups);
+      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId), subgroups, types);
     },
-    [client, groupId],
+    [client, groupId, types.join()],
   );
   const write = useWrite(sync, read.reload);
   return { read, write };

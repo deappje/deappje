@@ -114,9 +114,9 @@ function Pool({ ctx, poolId, pool, standing }: { ctx: SectionProps; poolId: stri
   const nameOf = (id: string) => data.nameOf(id);
   const title = pool?.body.fields.title || (poolId === data.generalPoolId ? GENERAL : "Untitled");
 
-  /** The general pool is written by the first device that needs it. */
+  /** The general pool is written by the first device that needs it, and the writing is the core's (`ensureGeneralPool`). */
   const ensurePool = async () => {
-    if (!pool) await client.core.createObjectWithId(groupId, poolId, undefined, body("ExpensePool", { title: GENERAL, archived: false }));
+    if (!pool && poolId === data.generalPoolId) await client.core.ensureGeneralPool(groupId);
   };
 
   const remove = async () => {

@@ -1,5 +1,6 @@
 import { type ComponentType, useEffect, useRef } from "react";
 import type { Client, GroupSection } from "../../core";
+import type { TypeName } from "../../core/objects";
 import { useLinkClick } from "../../router";
 import type { SyncState } from "../../sync";
 import { Unread } from "../Unread";
@@ -25,6 +26,8 @@ interface Page {
   screen: ComponentType<SectionProps>;
   /** The section as the core counts what is unread in it; a page that is no section has none. */
   section?: GroupSection;
+  /** The object types the page draws, beside the profiles every page has. */
+  types: TypeName[];
 }
 
 /**
@@ -33,23 +36,24 @@ interface Page {
  * browser, a scrolling bar under the title at a phone's width.
  */
 export const SECTIONS: Page[] = [
-  { path: "", title: "Timeline", screen: Timeline, section: "timeline" },
-  { path: "chat", title: "Chat", screen: Chat, section: "chat" },
-  { path: "photos", title: "Photos", screen: Photos, section: "photos" },
-  { path: "lists", title: "Lists", screen: Lists, section: "lists" },
-  { path: "notes", title: "Notes", screen: Notes, section: "notes" },
-  { path: "calendar", title: "Calendar", screen: Calendar, section: "calendar" },
-  { path: "polls", title: "Polls", screen: Polls, section: "polls" },
-  { path: "money", title: "Money", screen: Money, section: "money" },
+  // The timeline's lines name and lead to what happened anywhere in the group, so it reads what they can be about.
+  { path: "", title: "Timeline", screen: Timeline, section: "timeline", types: ["Post", "Photo", "Comment", "Reaction", "Album", "TodoList", "TodoItem", "Note", "ExpensePool", "Expense", "Event", "Poll", "Message", "Venue"] },
+  { path: "chat", title: "Chat", screen: Chat, section: "chat", types: ["Message", "Photo"] },
+  { path: "photos", title: "Photos", screen: Photos, section: "photos", types: ["Album", "Photo", "Comment", "Reaction"] },
+  { path: "lists", title: "Lists", screen: Lists, section: "lists", types: ["TodoList", "TodoItem"] },
+  { path: "notes", title: "Notes", screen: Notes, section: "notes", types: ["Note"] },
+  { path: "calendar", title: "Calendar", screen: Calendar, section: "calendar", types: ["Event"] },
+  { path: "polls", title: "Polls", screen: Polls, section: "polls", types: ["Poll", "Vote"] },
+  { path: "money", title: "Money", screen: Money, section: "money", types: ["ExpensePool", "Expense", "Settlement", "TicketShare"] },
   // The ninth section is the Map (round 26); until it has its tiles it is the list of recommendations.
-  { path: "places", title: "Map", screen: Places, section: "places" },
+  { path: "places", title: "Map", screen: Places, section: "places", types: ["Venue", "Comment", "Reaction"] },
 ];
 
 /** What a group has beside its sections: who is in it, how someone joins, how it is set up. */
 export const PAGES: Page[] = [
-  { path: "members", title: "Members", screen: Members },
-  { path: "invite", title: "Invite", screen: Invite },
-  { path: "settings", title: "Settings", screen: Settings },
+  { path: "members", title: "Members", screen: Members, types: [] },
+  { path: "invite", title: "Invite", screen: Invite, types: [] },
+  { path: "settings", title: "Settings", screen: Settings, types: [] },
 ];
 
 /**
@@ -58,7 +62,8 @@ export const PAGES: Page[] = [
  * the same place.
  */
 export function Group({ client, groupId, userId, sync, path }: { client: Client; groupId: string; userId: string; sync: SyncState; path: string[] }) {
-  const { read, write } = useGroup(client, groupId, sync);
+  const shownPage = [...SECTIONS, ...PAGES].find((s) => s.path === (path[0] ?? ""));
+  const { read, write } = useGroup(client, groupId, sync, shownPage?.types ?? []);
   const onLink = useLinkClick();
   const base = `/g/${groupId}`;
   const data = read.data;
@@ -143,7 +148,13 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
         {error && <p className="notice-error">{error}</p>}
         {data.unreachable && !error && <p className="notice">The server could not be asked ({data.unreachable}); this is what the browser holds.</p>}
         {gone ? <p className="notice">This group is not yours any more. What this browser holds of it is shown here until you forget it; its settings export it.</p> : reads && <p className="notice">You read this group only.</p>}
-        {page && Section ? (
+        {page && Section && !data.holds(page.types) ? (
+          // The group was read for another page: this one's objects are on their way.
+          <>
+            <h2 id="section-title">{page.title}</h2>
+            <p className="notice">Loading…</p>
+          </>
+        ) : page && Section ? (
           <>
             <h2 id="section-title">{page.title}</h2>
             <Section client={client} groupId={groupId} userId={userId} data={data} write={write} sync={sync} reads={reads} base={base} rest={path.slice(1)} />
