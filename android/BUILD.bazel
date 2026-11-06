@@ -292,6 +292,7 @@ kt_jvm_library(
         "SystemClockTest",
         "FileStorageTest",
         "FilePreferencesTest",
+        "DirectoryFilesTest",
         "EncryptedFileSecretsTest",
         "DeviceKeyTest",
         "EndToEndTest",

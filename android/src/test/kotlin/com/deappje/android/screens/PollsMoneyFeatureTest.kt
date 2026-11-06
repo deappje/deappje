@@ -231,8 +231,18 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         // B opens the file the core decrypts, and marks the ticket used at the gate.
         s.appB.openTicketFile(shares(s.appB)[0].id)
         assertArrayEquals(pdf, s.groupB().openFile!!.bytes)
+        // The file is handed to a viewer under the name and the kind its reference carries.
+        assertEquals("ticket-row-12.pdf" to "application/pdf", s.groupB().openFile!!.let { it.name to it.mediaType })
+        assertEquals("ticket-row-12.pdf", shares(s.appB)[0].file!!.name)
         s.appB.closeFile()
         assertNull(s.groupB().openFile)
+        // Once opened it is on B's phone: at a gate with no network the ticket still opens.
+        world.server.setOffline(true)
+        s.appB.openTicketFile(shares(s.appB)[0].id)
+        assertArrayEquals(pdf, s.groupB().openFile!!.bytes)
+        s.appB.closeFile()
+        world.server.setOffline(false)
+        s.appB.refresh()
         s.appB.setShareStatus(shares(s.appB)[0].id, ShareStatus.USED)
         s.appA.refresh()
         assertEquals(ShareStatus.USED, shares(s.appA)[0].status)

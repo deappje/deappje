@@ -430,8 +430,12 @@ class AppModel(
             reaching {
                 val me = mutable.value.userId
                 pending = core.pendingKeyRequests().map { r ->
-                    val profile = core.readObject(r.groupId, core.memberProfileId(r.groupId, r.userId))?.body as? ObjectBody.MemberProfile
-                    PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name, r.userId == me, profile?.v1?.displayName?.takeIf { it.isNotBlank() })
+                    val group = groups.firstOrNull { it.view.id == r.groupId }
+                    // Who asks, by the name they go by in that group, or in its parent when they have none there yet.
+                    val name = listOfNotNull(r.groupId, group?.view?.parentGroupId).firstNotNullOfOrNull { g ->
+                        (core.readObject(g, core.memberProfileId(g, r.userId))?.body as? ObjectBody.MemberProfile)?.v1?.displayName?.takeIf { it.isNotBlank() }
+                    }
+                    PendingRow(r, group?.name, r.userId == me, name)
                 }
             }
         }

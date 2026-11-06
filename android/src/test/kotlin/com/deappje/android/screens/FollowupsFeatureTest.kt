@@ -6,20 +6,30 @@ import com.deappje.android.World
 import com.deappje.android.addMember
 import com.deappje.android.app
 import com.deappje.android.model.AppModel
+import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.GroupPage
 import com.deappje.android.model.MemoryPreferences
 import com.deappje.android.model.Picked
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.Stage
+import com.deappje.android.model.UploadQuality
+import com.deappje.android.model.addMember
+import com.deappje.android.model.addPhotos
 import com.deappje.android.model.comment
 import com.deappje.android.model.createInvite
 import com.deappje.android.model.createList
 import com.deappje.android.model.deletePost
 import com.deappje.android.model.dismissRefused
+import com.deappje.android.model.leaveGroup
 import com.deappje.android.model.openPhoto
 import com.deappje.android.model.post
+import com.deappje.android.model.removeMember
 import com.deappje.android.model.renameList
+import com.deappje.android.model.saveExpense
+import com.deappje.android.model.saveProfile
+import com.deappje.android.model.sendMessage
+import com.deappje.android.model.setGroupUploadQuality
 import com.deappje.android.model.setRole
 import com.deappje.android.model.showPage
 import com.deappje.android.model.showSection
@@ -32,6 +42,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.deappje_core.ServerPart
+import java.time.LocalDate
 import java.time.ZoneOffset
 
 /**
@@ -260,5 +271,236 @@ class FollowupsFeatureTest : HostCoreTest() {
         appB.refresh()
         appB.open(Screen.Group(g))
         assertEquals(listOf("the first post"), appB.state.value.group!!.posts.map { it.text })
+    }
+
+    @Test
+    fun `F36 files - a reference says what the file is called and what it is, and a viewer attaches nothing`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        val codec = ImageIoCodec()
+        val appA = AppModel(a.core, ORIGIN, "test", "software X25519", zone = ZoneOffset.UTC, images = codec).also { it.start() }
+        val appB = AppModel(b.core, ORIGIN, "test", "software X25519", zone = ZoneOffset.UTC, images = codec).also { it.start() }
+        for (app in listOf(appA, appB)) app.open(Screen.Group(g))
+        val image = ImageIoCodec.fixedImage(640, 480)
+
+        // A resized photo is a JPEG under the picked file's name; a name that came as a path keeps its last part only.
+        appA.post("named", listOf(Picked(image, "/storage/emulated/0/DCIM/Camera/IMG 7.png", "image/png"), Picked(image), Picked(image, "odd", "image/\u00e9")))
+        assertNull(appA.state.value.notice)
+        appB.refresh()
+        val photos = appB.state.value.group!!.posts.single().photos
+        assertEquals(listOf("IMG 7.jpg" to "image/jpeg", "photo.jpg" to "image/jpeg", "odd.jpg" to "image/jpeg"), photos.map { it.full!!.name to it.full!!.mediaType })
+
+        // The original is the file as picked: its own name, and its kind when that is one a reference can carry.
+        appA.setGroupUploadQuality(UploadQuality.Original)
+        appA.post("as it was", listOf(Picked(image, "scan.png", "image/png"), Picked(image, "strange.bin", "image/\u00e9")))
+        assertNull(appA.state.value.notice)
+        appB.refresh()
+        val originals = appB.state.value.group!!.posts.first().photos
+        assertEquals(listOf("scan.png" to "image/png", "strange.bin" to ""), originals.map { it.full!!.name to it.full!!.mediaType })
+
+        // A viewer is refused by the core before anything is kept; promoted again, the same attachment goes.
+        appA.setRole(userB, "viewer")
+        appB.refresh()
+        val post = appB.state.value.group!!.posts.first().id
+        appB.addPhotos(post, listOf(Picked(image, "mine.png", "image/png")))
+        assertNotNull(appB.state.value.notice)
+        appB.dismissNotice()
+        assertEquals(2, appB.state.value.group!!.posts.first().photos.size)
+        appA.setRole(userB, "member")
+        appB.refresh()
+        appB.addPhotos(post, listOf(Picked(image, "mine.png", "image/png")))
+        assertNull(appB.state.value.notice)
+        appA.refresh()
+        assertEquals(listOf("scan.png", "strange.bin", "mine.jpg"), appA.state.value.group!!.posts.first().photos.map { it.full!!.name })
+    }
+
+    @Test
+    fun `F39 one section's objects - a section reads its own types when it is shown, with what is pending and without what is deleted`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        val appA = app(a)
+        val appB = app(b)
+        for (app in listOf(appA, appB)) app.open(Screen.Group(g))
+        fun groupB() = appB.state.value.group!!
+
+        // A writes into three sections.
+        appA.post("a post")
+        appA.showSection(Section.Chat)
+        appA.sendMessage("a message")
+        appA.showSection(Section.Lists)
+        appA.createList("a list")
+
+        // B is on the timeline: the sync brought everything, and the timeline's rows are what was read.
+        appB.refresh()
+        assertEquals(listOf("a post"), groupB().posts.map { it.text })
+        assertTrue(groupB().chat.isEmpty())
+        assertTrue(groupB().lists.isEmpty())
+        // What is new elsewhere is known without reading it: the core counts it.
+        assertEquals(setOf(Section.Chat, Section.Lists), groupB().unread.keys)
+        // Each section reads its own when shown, and the one left keeps what it had.
+        appB.showSection(Section.Chat)
+        assertEquals(listOf("a message"), groupB().chat.map { it.text })
+        assertEquals(listOf("a post"), groupB().posts.map { it.text })
+        appB.showSection(Section.Lists)
+        assertEquals(listOf("a list"), groupB().lists.map { it.title })
+
+        // A pending write is listed as pending; a deleted object and what went with it are not listed.
+        world.server.setOffline(true)
+        appB.createList("written offline")
+        assertEquals(listOf("a list" to false, "written offline" to true), groupB().lists.map { it.title to it.pending })
+        world.server.setOffline(false)
+        appA.showSection(Section.Timeline)
+        val post = appA.state.value.group!!.posts.single().id
+        appA.comment(post, "under the post")
+        appA.deletePost(post)
+        appB.showSection(Section.Timeline)
+        appB.refresh()
+        assertTrue(groupB().posts.isEmpty())
+        assertEquals(emptyList<String>(), b.core.listObjectsOf(g, listOf("Post", "Comment"), null).map { it.id })
+        // The same on both phones.
+        for (app in listOf(appA, appB)) app.showSection(Section.Lists)
+        appA.refresh()
+        assertEquals(appA.state.value.group!!.lists.map { it.title }, groupB().lists.map { it.title })
+        assertTrue(groupB().lists.none { it.pending })
+    }
+
+    @Test
+    fun `F51 subgroup trust is parent trust - a member added to a subgroup reads it with nobody approving, and a new device follows its parent`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val g = newGroup(a, "Family")
+        addMember(a, b, g)
+        val appA = app(a)
+        val appB = app(b)
+        appA.open(Screen.Group(g))
+        appA.saveProfile("Anna", null)
+        appB.open(Screen.Group(g))
+        appB.saveProfile("Bob", null)
+        appA.refresh()
+
+        // A makes a subgroup and adds B from the parent's members: no invite, no request, no approval.
+        appA.createGroup("Surprise", parent = g)
+        val sub = appA.state.value.groups.first { it.name == "Surprise" }.view.id
+        appA.open(Screen.Group(sub))
+        appA.showPage(GroupPage.Members)
+        assertEquals(listOf("Bob"), appA.state.value.group!!.addable.map { it.name })
+        appA.addMember(userB)
+        assertNull(appA.state.value.notice)
+        assertTrue(appA.state.value.group!!.addable.isEmpty())
+        appA.showPage(GroupPage.Sections)
+        appA.post("only for the two of us")
+        appB.refresh()
+        assertTrue(appA.state.value.pending.isEmpty())
+        val row = appB.state.value.groups.first { it.view.id == sub }
+        assertTrue(row.view.holdsKeys)
+        assertEquals(1, row.depth)
+        appB.open(Screen.Group(sub))
+        assertEquals(listOf("only for the two of us"), appB.state.value.group!!.posts.map { it.text })
+
+        // B's second phone asks for both. One approval into the parent is the only tap: the subgroup follows by itself.
+        val b2 = world.phone(userB)
+        b2.core.sync()
+        appA.refresh()
+        val asked = appA.state.value.pending.filter { it.request.deviceId == b2.core.deviceId() }
+        assertEquals(listOf("Bob"), asked.map { it.name }.distinct())
+        appA.approve(asked.first { it.request.groupId == g }.request.requestId)
+        b2.core.sync()
+        appA.refresh()
+        b2.core.sync()
+        assertTrue(appA.state.value.pending.isEmpty())
+        val appB2 = app(b2)
+        assertTrue(appB2.state.value.groups.filter { it.view.id == g || it.view.id == sub }.all { it.view.holdsKeys })
+        appB2.open(Screen.Group(sub))
+        assertEquals(listOf("only for the two of us"), appB2.state.value.group!!.posts.map { it.text })
+    }
+
+    @Test
+    fun `F53 rotation after a member is gone - nobody taps anything, and who stays reads what is written after`() = runBlocking {
+        val (userA, userB, userC) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val c = world.phone(userC)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        addMember(a, c, g)
+        val appA = app(a)
+        val appB = app(b)
+        val appC = app(c)
+        for (app in listOf(appA, appB, appC)) app.open(Screen.Group(g))
+        appA.post("before")
+        appB.refresh()
+        appC.refresh()
+
+        // C leaves from the members page. No screen of anyone rotates anything.
+        appC.showPage(GroupPage.Members)
+        appC.leaveGroup()
+        assertTrue(appC.state.value.groups.none { it.view.id == g })
+        // The next of the two to sync makes the next key by itself, once; the other receives it.
+        val first = a.core.sync()
+        assertEquals(listOf(g), first.keysRotated)
+        val second = b.core.sync()
+        assertTrue(second.keysRotated.isEmpty())
+        assertTrue(second.toString(), second.keysReceived.contains(g))
+        assertTrue(a.core.sync().keysRotated.isEmpty())
+        // What is written after is read by who stayed.
+        appA.post("after C left")
+        appB.refresh()
+        assertEquals(listOf("after C left", "before"), appB.state.value.group!!.posts.map { it.text })
+        assertNull(appA.state.value.notice)
+        assertNull(appB.state.value.notice)
+
+        // An admin removing a member rotates on the spot, and the sync after it does not rotate again.
+        appA.showPage(GroupPage.Members)
+        appA.removeMember(userB)
+        assertNull(appA.state.value.notice)
+        assertEquals(listOf(userA), appA.state.value.group!!.members.map { it.userId })
+        assertTrue(a.core.sync().keysRotated.isEmpty())
+    }
+
+    @Test
+    fun `F54 the general pool - two phones need it before either synced and there is one pool after`() = runBlocking {
+        val (userA, userB) = world.users()
+        val a = world.phone(userA)
+        val b = world.phone(userB)
+        val g = newGroup(a, "Us")
+        addMember(a, b, g)
+        val appA = app(a)
+        val appB = app(b)
+        for (app in listOf(appA, appB)) {
+            app.open(Screen.Group(g))
+            app.showSection(Section.Money)
+        }
+        // The section offers the general pool before anybody wrote it.
+        val general = appA.state.value.group!!.pools.single()
+        assertTrue(general.general)
+        assertFalse(general.created)
+        assertEquals(general.id, a.core.generalPoolId(g))
+
+        // Each adds an expense to it with no network: each phone has the core make the pool.
+        world.server.setOffline(true)
+        val day = LocalDate.of(2026, 11, 6)
+        appA.saveExpense(general.id, null, ExpenseForm("bread", 300, "EUR", userA, listOf(userA to 0L, userB to 0L), date = day))
+        appB.saveExpense(general.id, null, ExpenseForm("milk", 200, "EUR", userB, listOf(userA to 0L, userB to 0L), date = day))
+        world.server.setOffline(false)
+        appA.refresh()
+        appB.refresh()
+        appA.refresh()
+
+        // One pool, under the one title, with both expenses, and nothing waiting.
+        for (app in listOf(appA, appB)) {
+            val pools = app.state.value.group!!.pools
+            assertEquals(listOf(Triple(general.id, "General", true)), pools.map { Triple(it.id, it.title, it.created) })
+            assertEquals(setOf("bread", "milk"), pools.single().expenses.map { it.description }.toSet())
+            assertFalse(pools.single().pending)
+            assertTrue(pools.single().expenses.none { it.pending })
+        }
+        assertEquals(1, b.core.listObjectsOf(g, listOf("ExpensePool"), null).size)
     }
 }
