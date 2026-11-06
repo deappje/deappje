@@ -1,4 +1,33 @@
-export type { CoreError, GroupView, Identity, Membership, ObjectBody, ObjectView, PendingRequestView, SyncReport } from "../wasm/deappje_core.js";
+export type {
+  Balance,
+  CalendarEntry,
+  CoreError,
+  CurrencyBalances,
+  DeviceView,
+  ExpenseShare,
+  ExportBundle,
+  GoneGroup,
+  GroupSection,
+  GroupUnread,
+  GroupView,
+  Identity,
+  Membership,
+  NoteSession,
+  ObjectBody,
+  ObjectView,
+  OptionTally,
+  PairingError,
+  PendingRequestView,
+  PollTally,
+  PoolBalances,
+  ReactionCount,
+  SyncReport,
+  TimelineEntry,
+  TimelineKind,
+  Transfer,
+} from "../wasm/deappje_core.js";
+// The one derivation that needs no core: the shares of an expense that is still a form.
+export { splitExpense } from "../wasm/deappje_core.js";
 export { type Client, ClientClosed, isClientClosed, openClient } from "./client";
 export { type CoreModule, loadCore } from "./load";
 export { COOKIE_SESSION, isRemembered, setRemembered, SIGN_OUT_URL, signInUrl } from "./session";

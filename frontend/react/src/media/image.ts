@@ -5,16 +5,23 @@
 // is given; what those bytes are is decided here, before it sees them, so
 // the upload quality sets what every member gets.
 
-/** How large a photo is uploaded: the longest edge it is brought down to. */
-export type Quality = "small" | "medium" | "large";
+/**
+ * How a photo is uploaded, the same on every shell
+ * (docs/01-deappje/07-shells.md, "What every shell writes the same"):
+ * resized to a longest edge and re-encoded as JPEG, or the file as picked.
+ */
+export type Quality = "standard" | "high" | "original";
 
-export const QUALITIES: Record<Quality, { label: string; edge: number; jpeg: number }> = {
-  small: { label: "Small (1280 px)", edge: 1280, jpeg: 0.8 },
-  medium: { label: "Medium (2048 px)", edge: 2048, jpeg: 0.85 },
-  large: { label: "Large (4096 px)", edge: 4096, jpeg: 0.9 },
+export const QUALITIES: Record<Quality, { label: string; resize?: { edge: number; jpeg: number } }> = {
+  standard: { label: "Standard (1600 px)", resize: { edge: 1600, jpeg: 0.82 } },
+  high: { label: "High (2560 px)", resize: { edge: 2560, jpeg: 0.88 } },
+  original: { label: "Original (the file as picked)" },
 };
 
-export const DEFAULT_QUALITY: Quality = "medium";
+export const DEFAULT_QUALITY: Quality = "standard";
+
+/** What the setting says of its choices, wherever it is offered. */
+export const QUALITY_NOTE = "Standard and high resize a photo and encode it again before it is encrypted, which drops what the camera wrote into the file: where and when it was taken. Original uploads the file whole, with all of that in it.";
 
 export function isQuality(value: unknown): value is Quality {
   return typeof value === "string" && Object.hasOwn(QUALITIES, value);
@@ -44,7 +51,7 @@ export interface Raster {
 
 /** What the core is given for one photo. */
 export interface Prepared {
-  /** The file for the `full` slot: the image at the upload quality. */
+  /** The file for the `full` slot: the image at the upload quality, or the file as picked. */
   full: Uint8Array;
   /** The size of `full`, in pixels. */
   width: number;
@@ -80,16 +87,19 @@ export async function thumbnail(picture: Picture): Promise<Uint8Array> {
 }
 
 /**
- * A picked image as the core gets it: resized to the upload quality (never
- * enlarged) and re-encoded, which also drops what the camera wrote beside
- * the pixels, and its thumbnail.
+ * A picked image as the core gets it, and its thumbnail. At standard and
+ * high it is resized to the quality's longest edge (never enlarged) and
+ * encoded again, which also drops what the camera wrote beside the
+ * pixels. At original the file goes as it was picked, whole; it is still
+ * decoded, for its size and its thumbnail.
  */
 export async function prepare(file: Blob, quality: Quality, raster: Raster): Promise<Prepared> {
   const picture = await raster.decode(file);
   try {
-    const { edge, jpeg } = QUALITIES[quality];
-    const { width, height } = fit(picture.width, picture.height, edge);
-    return { full: await picture.encode(width, height, jpeg), width, height, thumbnail: await thumbnail(picture) };
+    const { resize } = QUALITIES[quality];
+    if (!resize) return { full: new Uint8Array(await file.arrayBuffer()), width: picture.width, height: picture.height, thumbnail: await thumbnail(picture) };
+    const { width, height } = fit(picture.width, picture.height, resize.edge);
+    return { full: await picture.encode(width, height, resize.jpeg), width, height, thumbnail: await thumbnail(picture) };
   } finally {
     picture.close();
   }

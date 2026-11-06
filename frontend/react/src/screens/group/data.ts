@@ -18,13 +18,19 @@ export class GroupData {
     readonly group: GroupView | undefined,
     /** The group's members as the server last listed them; absent when it could not be asked. */
     readonly members: Membership[] | undefined,
-    /** Why the server could not be asked, if it could not. */
+    /** Why nothing is known of the group's entry and members, if nothing is: the server could not be asked and the device never heard. */
     readonly unreachable: string | undefined,
+    /** Whether the group's entry and members are the server's answer of now, or what the device last heard. */
+    readonly fresh: boolean,
     /** Every live object the device holds, oldest first. */
     readonly objects: ObjectView[],
     /** The ids of the group's two singletons, as the core derives them: its profile and its general expense pool. */
     private readonly profileId: string,
     readonly generalPoolId: string,
+    /** The subgroups of this group the user is in, as the server lists them, each with what its profile says when the device can read it. */
+    readonly subgroups: Subgroup[] = [],
+    /** The types `objects` was asked for: what a screen may look for in it. */
+    private readonly types: readonly TypeName[] = [],
   ) {
     for (const o of objects) {
       this.byId.set(o.id, o);
@@ -34,6 +40,11 @@ export class GroupData {
         else this.byParent.set(o.parent_id, [o]);
       }
     }
+  }
+
+  /** Whether the objects of these types were read: a screen that needs others waits for the next read. */
+  holds(types: readonly TypeName[]): boolean {
+    return types.every((t) => this.types.includes(t));
   }
 
   get(id: string | undefined): ObjectView | undefined {
@@ -81,6 +92,18 @@ export class GroupData {
   }
 }
 
+/** A subgroup as its parent's screens name it. */
+export interface Subgroup {
+  id: string;
+  /** Absent while the device holds no key of it. */
+  name: string | undefined;
+  /** A side chat of its parent, or a group of its own. */
+  chat: boolean;
+}
+
+/** What every screen of a group draws from: the group's own profile, and the members' for their names. */
+export const ALWAYS: readonly TypeName[] = ["GroupProfile", "MemberProfile"];
+
 function oldestFirst(a: ObjectView, b: ObjectView): number {
   return a.authored_at_ms - b.authored_at_ms || (a.id < b.id ? -1 : 1);
 }
@@ -90,24 +113,48 @@ function oldestFirst(a: ObjectView, b: ObjectView): number {
  * which answers offline too, and the group's entry from the server, which
  * may not. When the server cannot be asked the objects still show.
  */
-export function useGroup(client: Client, groupId: string, sync: SyncState): { read: Read<GroupData>; write: Write } {
+export function useGroup(client: Client, groupId: string, sync: SyncState, needs: readonly TypeName[]): { read: Read<GroupData>; write: Write } {
+  // Only the types the shown screen draws are asked for and opened (`listObjectsOf`).
+  const types = [...ALWAYS, ...needs.filter((t) => !ALWAYS.includes(t))];
   const read = useRead(
     sync,
     async () => {
-      const objects = (await client.core.listObjects(groupId)).sort(oldestFirst);
+      const objects = (await client.core.listObjectsOf(groupId, types)).sort(oldestFirst);
       let group: GroupView | undefined;
       let members: Membership[] | undefined;
       let unreachable: string | undefined;
+      let subgroups: Subgroup[] = [];
+      let fresh = true;
       try {
-        group = (await client.core.listGroups()).find((g) => g.id === groupId);
-        if (group) members = await client.core.listMembers(groupId);
+        // The server's answer, or what the device last heard when it gives none: the role is known without a network.
+        const known = await client.core.knownGroups();
+        const groups = known.groups;
+        fresh = known.fresh;
+        group = groups.find((g) => g.id === groupId);
+        if (group) {
+          const listed = await client.core.knownMembers(groupId).catch((e: unknown) => {
+            if (isClientClosed(e)) throw e;
+            return undefined;
+          });
+          members = listed?.members;
+          fresh = fresh && listed?.fresh !== false;
+        }
+        subgroups = await Promise.all(
+          groups
+            .filter((g) => g.parent_group_id === groupId)
+            .map(async (g) => {
+              const profile = g.holds_keys ? await client.core.readObject(g.id, client.core.groupProfileId(g.id)) : undefined;
+              const fields = profile && isType(profile, "GroupProfile") ? profile.body.fields : undefined;
+              return { id: g.id, name: fields?.name, chat: fields?.kind === "Chat" };
+            }),
+        );
       } catch (e) {
         if (isClientClosed(e)) throw e;
         unreachable = describeError(e);
       }
-      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId));
+      return new GroupData(group, members, unreachable, fresh && unreachable === undefined, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId), subgroups, types);
     },
-    [client, groupId],
+    [client, groupId, types.join()],
   );
   const write = useWrite(sync, read.reload);
   return { read, write };
@@ -122,6 +169,12 @@ export interface SectionProps {
   data: GroupData;
   write: Write;
   sync: SyncState;
+  /**
+   * The person reads this group only (a viewer): no form and no edit or
+   * delete is shown. The core's refusal is the backstop, not the screen
+   * (docs/01-deappje/07-shells.md, "What every shell writes the same").
+   */
+  reads: boolean;
   /** The group's own path, `/g/<id>`. */
   base: string;
   /** What follows the section in the path: an album, a list, a note, a pool. */

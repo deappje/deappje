@@ -5,6 +5,7 @@ import { useLinkClick, useLocation, navigate } from "./router";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { Join } from "./screens/Join";
+import { Notices } from "./screens/Notices";
 import { SignIn } from "./screens/SignIn";
 import { Group } from "./screens/group/Group";
 import { ThisBrowser } from "./screens/ThisBrowser";
@@ -14,6 +15,21 @@ import { type SyncState, useSync } from "./sync";
 export interface Session {
   client: Client;
   identity: Identity | undefined;
+  /** False when the server could not be reached and this is who the device remembers; the app then shows what it holds. */
+  fresh?: boolean;
+}
+
+/**
+ * Who a client is signed in as, as far as the device knows
+ * (`knownSession`): the server's answer when it gives one, and without a
+ * network who last signed in here, so the app opens on what the browser
+ * holds. A browser the server knows registers itself as a `web` device (a
+ * repeat refreshes); without the server it is the device it was.
+ */
+export async function sessionOf(client: Client): Promise<Session> {
+  const known = await client.core.knownSession();
+  if (known?.fresh) await client.core.registerDevice("web");
+  return { client, identity: known?.identity, fresh: known?.fresh ?? true };
 }
 
 const PENDING_JOIN = "deappje.pending-join";
@@ -21,15 +37,12 @@ const PENDING_JOIN = "deappje.pending-join";
 /**
  * Opens the core as this browser and asks who the cookie signs in as. The
  * browser's session is a cookie the core cannot read, so the core gets the
- * marker and its transport sends the cookie (core/session.ts); a browser
- * that is signed in registers itself as a `web` device, a repeat refreshes.
+ * marker and its transport sends the cookie (core/session.ts).
  */
 async function openBrowser(module: CoreModule, remember: boolean): Promise<Session> {
   const client = await openClient(module, { remember, origin: window.location.origin });
   await client.core.setSessionToken(COOKIE_SESSION);
-  const identity = await client.core.restoreSession();
-  if (identity) await client.core.registerDevice("web");
-  return { client, identity };
+  return sessionOf(client);
 }
 
 /**
@@ -79,6 +92,21 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
     if (session && !session.identity && joining) sessionStorage.setItem(PENDING_JOIN, location.pathname + location.hash);
   }, [session, joining, location]);
 
+  // Opened without the server: once a sync gets through, the server is asked who is signed in, and the browser registers.
+  const stale = session?.identity !== undefined && session.fresh === false;
+  const reachable = sync.tick > 0 && !sync.offline;
+  useEffect(() => {
+    if (!session || !stale || !reachable) return;
+    let gone = false;
+    sessionOf(session.client).then(
+      (now) => !gone && setSession(now),
+      () => {},
+    );
+    return () => {
+      gone = true;
+    };
+  }, [session, stale, reachable]);
+
   const chooseRemember = (value: boolean) => {
     setRemembered(value);
     setRemember(value);
@@ -91,11 +119,25 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
    */
   const signOut = async () => {
     if (!session) return;
+    const { core } = session.client;
     try {
-      await session.client.core.logout();
+      // A browser that is not remembered is a device for this one session: signed out, it is no
+      // device of the person's any more, so the server forgets it and it forgets what it held.
+      if (!session.client.remember) await core.removeDevice(await core.deviceId());
+    } catch {
+      // Not reachable: the device stays listed until it is taken out from another one.
+    }
+    try {
+      await core.logout();
     } catch {
       // Signed out here either way; Kratos ends what is left.
     }
+    signedOut();
+  };
+
+  /** The sign-in screen at once, and Kratos, which holds the cookie the core cannot read, ends the browser's session. */
+  const signedOut = () => {
+    if (!session) return;
     setSession({ client: session.client, identity: undefined });
     navigate("/", true);
     leave(SIGN_OUT_URL);
@@ -132,8 +174,9 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
   }
 
   return (
-    <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline}>
-      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} />
+    <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline} notices={<Notices client={session.client} sync={sync} />}>
+      {stale && <p className="notice">The server could not be reached. This is what the browser held when it last could; what you write is sent when it can be.</p>}
+      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} onSignedOut={signedOut} />
     </Shell>
   );
 }
@@ -145,19 +188,19 @@ const GROUP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
  * and whatever of it follows, `/join/<code>#<secret>` an invite link
  * opened here; anything else is the list of groups.
  */
-export function Screens({ client, identity, sync, remember, onRemember, onSignOut }: { client: Client; identity: Identity; sync: SyncState; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void }) {
+export function Screens({ client, identity, sync, remember, onRemember, onSignOut, onSignedOut }: { client: Client; identity: Identity; sync: SyncState; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void; onSignedOut: () => void }) {
   const location = useLocation();
   const path = location.pathname.split("/").filter(Boolean);
   // Keyed by the group: another group is another screen, with nothing of the last one left on it.
   if (path[0] === "g" && GROUP_ID.test(path[1] ?? "")) return <Group key={path[1]} client={client} groupId={path[1]} userId={identity.id} sync={sync} path={path.slice(2)} />;
   if (location.pathname === "/approvals") return <Approvals client={client} sync={sync} />;
-  if (location.pathname === "/browser") return <ThisBrowser client={client} identity={identity} remember={remember} onRemember={onRemember} onSignOut={onSignOut} sync={sync} />;
+  if (location.pathname === "/browser") return <ThisBrowser client={client} identity={identity} remember={remember} onRemember={onRemember} onSignOut={onSignOut} onSignedOut={onSignedOut} sync={sync} />;
   if (path[0] === "join") return <Join client={client} link={location.pathname + location.hash} sync={sync} />;
   return <Groups client={client} sync={sync} />;
 }
 
 /** The frame of every screen: the brand, the navigation and, signed in, the sync indicator. */
-export function Shell({ children, signedIn, onLink, syncing, syncError, offline }: { children: React.ReactNode; signedIn: boolean; onLink: ReturnType<typeof useLinkClick>; syncing?: boolean; syncError?: string; offline?: boolean }) {
+export function Shell({ children, signedIn, onLink, syncing, syncError, offline, notices }: { children: React.ReactNode; signedIn: boolean; onLink: ReturnType<typeof useLinkClick>; syncing?: boolean; syncError?: string; offline?: boolean; notices?: React.ReactNode }) {
   return (
     <>
       <header className="topbar">
@@ -183,6 +226,7 @@ export function Shell({ children, signedIn, onLink, syncing, syncError, offline 
           )}
         </nav>
       </header>
+      {notices}
       <main className="panel">{children}</main>
     </>
   );

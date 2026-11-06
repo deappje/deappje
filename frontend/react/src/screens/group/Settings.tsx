@@ -1,10 +1,12 @@
 import { type FormEvent, useState } from "react";
+import { describeError, isClientClosed } from "../../core";
 import { body, type GroupKind } from "../../core/objects";
-import { isQuality, QUALITIES, thumbnail } from "../../media/image";
-import { useRaster } from "../../media/platform";
+import { isQuality, QUALITIES, QUALITY_NOTE, thumbnail } from "../../media/image";
+import { useDownload, useRaster } from "../../media/platform";
 import { deviceQuality, groupQuality, setGroupQuality } from "../../media/quality";
 import { inlineImage } from "../../media/show";
 import { navigate } from "../../router";
+import { exported } from "../Notices";
 import type { SectionProps } from "./data";
 
 /** The months a chat message is kept; the profile's own default is twelve. */
@@ -24,13 +26,38 @@ const RETENTION = [
  * what is this browser's alone, the upload quality for this group.
  */
 export function Settings(ctx: SectionProps) {
-  const { groupId, data } = ctx;
+  const { client, groupId, data, reads } = ctx;
+  const download = useDownload();
+  const [problem, setProblem] = useState<string | undefined>();
   const [quality, setQuality] = useState(() => groupQuality(groupId) ?? "");
 
   const chooseQuality = (value: string) => {
     setGroupQuality(groupId, isQuality(value) ? value : undefined);
     setQuality(value);
   };
+
+  const exportIt = (
+    <div className="fields">
+      <h3>Export</h3>
+      <p className="meta">Everything this browser holds of the group, as a ZIP archive to read without the app: a page per section, the objects as data, the thumbnails as images. Full-size files are not in it.</p>
+      {problem && <p className="notice-error">{problem}</p>}
+      <span className="actions">
+        <button type="button" onClick={() => void exported(client, groupId).then(download, (e: unknown) => !isClientClosed(e) && setProblem(describeError(e)))}>
+          Export this group
+        </button>
+      </span>
+    </div>
+  );
+
+  // A viewer changes nothing of the group and adds no photo to it: there is nothing here to set.
+  if (reads) {
+    return (
+      <>
+        <p className="notice">{data.profile?.description || "This group has no description."}</p>
+        {exportIt}
+      </>
+    );
+  }
 
   return (
     <>
@@ -50,9 +77,45 @@ export function Settings(ctx: SectionProps) {
             ))}
           </select>
         </label>
-        <p className="meta">A photo is resized before it is encrypted, so this sets what every member gets of the photos you add here.</p>
+        <p className="meta">This sets what every member gets of the photos you add here. {QUALITY_NOTE}</p>
       </div>
+      {exportIt}
+      {data.group?.role === "admin" && <DeleteGroup {...ctx} />}
     </>
+  );
+}
+
+/** Deleting a group is an admin's, for everyone, and is asked twice with what is lost said first. */
+function DeleteGroup({ client, groupId, data, write }: SectionProps) {
+  const [asking, setAsking] = useState(false);
+  const remove = async () => {
+    if (await write.run(() => client.core.deleteGroup(groupId))) navigate("/", true);
+  };
+  return (
+    <div className="fields">
+      <h3>Delete this group</h3>
+      {asking ? (
+        <>
+          <p role="alert">
+            This deletes {data.profile?.name ?? "the group"} and its subgroups for everyone, with everything in them: the posts and their photos, the chat, the albums, the lists, the notes, the calendar, the polls, the money and the recommendations, and every file on the server. The other members' devices keep what they hold until each forgets it. It cannot be undone.
+          </p>
+          <span className="actions">
+            <button type="button" onClick={() => void remove()} disabled={write.busy}>
+              Delete it for everyone
+            </button>
+            <button type="button" className="link" onClick={() => setAsking(false)}>
+              Keep it
+            </button>
+          </span>
+        </>
+      ) : (
+        <span className="actions">
+          <button type="button" className="link" onClick={() => setAsking(true)} disabled={write.busy}>
+            Delete this group
+          </button>
+        </span>
+      )}
+    </div>
   );
 }
 

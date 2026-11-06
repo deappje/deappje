@@ -122,6 +122,24 @@ describe("sections", () => {
     focus();
     await waitFor(() => expect(texts()).toEqual(["hello, all", "hi back", "fourth", "sure", "from Bob, last"]));
     expect(message("from Bob, last").getByText(/^Bob · /)).toBeDefined();
+
+    // A thread's first message takes its replies along: the screen says so first, and only then deletes.
+    fireEvent.click(message("fourth").getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(texts()).toEqual(["hello, all", "hi back", "sure", "from Bob, last"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await settled();
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/^The replies to this message are deleted with it\./);
+    expect(texts()).toEqual(["hello, all", "hi back", "sure", "from Bob, last"]);
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Keep" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((await ofType(a, g, "Message")).map((m) => m.id)).toContain(m1);
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Delete" }));
+    fireEvent.click(message("hello, all").getByRole("button", { name: "Delete it and its replies" }));
+    await waitFor(() => expect(texts()).toEqual(["from Bob, last"]));
+    await settled();
+    await b.core.sync();
+    expect((await ofType(b, g, "Message")).map((m) => fields<Fields["Message"]>(m).text)).toEqual(["from Bob, last"]);
     done();
   });
 
@@ -286,9 +304,17 @@ describe("sections", () => {
     const butter = (await seenBy(b, g, "TodoItem")).map((o) => fields<Fields["TodoItem"]>(o)).find((f) => f.text === "butter");
     expect(butter).toEqual({ text: "butter", done: false, assignee: B, due: Date.UTC(2026, 11, 24), pos: 4 });
 
+    // An item's words are changed in place.
+    fireEvent.click(screen.getByRole("button", { name: "Edit milk" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "What milk says" }), { target: { value: "oat milk" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(shown()).toEqual(["oat milk", "eggs", "bread", "butter"]));
+    await settled();
+    expect((await seenBy(b, g, "TodoItem")).map((o) => fields<Fields["TodoItem"]>(o).text).sort()).toEqual(["bread", "butter", "eggs", "oat milk"]);
+
     // An item deleted is gone from the list; the list deleted takes its items along.
     fireEvent.click(screen.getByRole("button", { name: "Delete eggs" }));
-    await waitFor(() => expect(shown()).toEqual(["milk", "bread", "butter"]));
+    await waitFor(() => expect(shown()).toEqual(["oat milk", "bread", "butter"]));
     await settled();
     fireEvent.click(screen.getByRole("button", { name: "Delete the list" }));
     await screen.findByText("No lists yet.");
@@ -299,7 +325,7 @@ describe("sections", () => {
     done();
   });
 
-  it("F80 notes: the notes by title; an edit saved on one device and another on a second merge after both sync", async () => {
+  it("F80 notes: the notes by title; an edit saved on one device and another on a second merge after both sync; the editor's session spans a sync (F38)", async () => {
     const { a, b, g, done } = await pair("Notes");
     await a.core.createObject(g, undefined, body("Note", { title: "Zebra crossing" }));
     await a.core.createObject(g, undefined, body("Note", { title: "Agenda" }));
@@ -349,49 +375,50 @@ describe("sections", () => {
     expect(await b.core.readNote(g, n)).toBe("bread\nmilk\neggs\n");
     expect(await a.core.readNote(g, n)).toBe("bread\nmilk\neggs\n");
 
-    // What is typed and not saved yet is written before the next sync pulls, so it merges the same way.
+    // The editor's session stays open across a sync (F38): what Bob wrote arrives under text Anna has typed
+    // and not saved; her save writes against what her session stands on, so both are kept.
     type("bread\nmilk\neggs\nbutter\n");
     await b.core.saveNote(g, n, "jam\nbread\nmilk\neggs\n");
     await b.core.sync();
     focus();
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await waitFor(async () => expect(await a.core.readNote(g, n)).toBe("jam\nbread\nmilk\neggs\n"));
+    // Her text is still hers, unsaved, as she typed it.
+    expect(editor().value).toBe("bread\nmilk\neggs\nbutter\n");
+    expect(screen.getByRole("status").textContent).toBe("Not saved yet");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    // Saved, the editor shows the merged note.
     await waitFor(() => expect(editor().value).toBe("jam\nbread\nmilk\neggs\nbutter\n"));
-    expect(screen.getByRole("status").textContent).toBe("Saved");
-    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
     await settled();
     await b.core.sync();
     expect(await b.core.readNote(g, n)).toBe("jam\nbread\nmilk\neggs\nbutter\n");
 
-    // Text typed while a sync brings someone's change is kept and not saved over theirs: the person chooses.
+    // Typed on while a save runs: the editor keeps what she typed, saves again from the session it had,
+    // and nothing is written twice.
     const merged = "jam\nbread\nmilk\neggs\nbutter\n";
-    await b.core.saveNote(g, n, `${merged}tea\n`);
-    await b.core.sync();
-    focus();
-    type(`${merged}coffee\n`);
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/changed on another device while you were typing/);
-    expect(editor().value).toBe(`${merged}coffee\n`);
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
-    focus();
-    await waitFor(() => expect(indicator().textContent).toBe(""));
-    expect(await a.core.readNote(g, n)).toBe(`${merged}tea\n`);
-    fireEvent.click(screen.getByRole("button", { name: "Take theirs" }));
-    expect(editor().value).toBe(`${merged}tea\n`);
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("Saved");
-
-    // The other choice: mine, as it stands, over theirs.
-    await b.core.saveNote(g, n, `${merged}tea\nsugar\n`);
-    await b.core.sync();
-    focus();
+    type(`${merged}tea\n`);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     type(`${merged}tea\nhoney\n`);
-    await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(async () => expect(await a.core.readNote(g, n)).toBe(`${merged}tea\n`));
+    expect(editor().value).toBe(`${merged}tea\nhoney\n`);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", false));
+    expect(screen.getByRole("status").textContent).toBe("Not saved yet");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
     await settled();
     expect(editor().value).toBe(`${merged}tea\nhoney\n`);
     await b.core.sync();
     expect(await b.core.readNote(g, n)).toBe(`${merged}tea\nhoney\n`);
+    // Leaving the field saves too.
+    type(`${merged}tea\nhoney\nsugar\n`);
+    fireEvent.blur(editor());
+    await waitFor(async () => expect(await a.core.readNote(g, n)).toBe(`${merged}tea\nhoney\nsugar\n`));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
+    type(`${merged}tea\nhoney\n`);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Saved"));
+    await settled();
 
     // Leaving the editor ends the session: what was typed is the note's.
     type(`${merged}tea\nhoney\nleft unsaved\n`);
@@ -419,7 +446,7 @@ describe("sections", () => {
     done();
   });
 
-  it("F80 notes, a viewer: the editor shows the note and writes nothing", async () => {
+  it("F80 notes, a viewer: the note is shown as its text and nothing is written", async () => {
     const { A, B } = world.users();
     const a = await world.browser(A);
     const b = await world.browser(B);
@@ -430,9 +457,10 @@ describe("sections", () => {
     await syncAll(a, b);
 
     open(b, `/g/${g}/notes/${n}`);
-    const editor = () => screen.getByRole("textbox", { name: "The note" }) as HTMLTextAreaElement;
-    await waitFor(() => expect(editor().value).toBe("milk\n"));
-    expect(editor().readOnly).toBe(true);
+    // The note's text, and no editor to change it in.
+    const text = () => screen.getByLabelText("The note").textContent;
+    await waitFor(() => expect(text()).toBe("milk\n"));
+    expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByText("You read this group only.")).toBeDefined();
     expect(section().queryByRole("button")).toBeNull();
     // The core refuses a viewer's session like every write of theirs, before the outbox:
@@ -441,11 +469,11 @@ describe("sections", () => {
     expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
     expect((await b.core.sync()).failed).toEqual([]);
     expect(await b.core.readNote(g, n)).toBe("milk\n");
-    // What a member writes still reaches the viewer's editor.
+    // What a member writes still reaches the viewer's screen.
     await a.core.saveNote(g, n, "milk\nbread\n");
     await a.core.sync();
     focus();
-    await waitFor(() => expect(editor().value).toBe("milk\nbread\n"));
+    await waitFor(() => expect(text()).toBe("milk\nbread\n"));
     a.dispose();
     b.dispose();
   });
@@ -497,7 +525,7 @@ describe("sections", () => {
     await a.core.createObject(g, undefined, body("Event", { title: "Drinks", starts: at("2026-12-24T16:00"), ends: at("2026-12-24T17:00"), all_day: false, location: "", yearly: false }));
     await syncAll(a, b);
 
-    open(a, `/g/${g}/calendar`);
+    open(a, `/g/${g}/calendar/2026-12`);
     await screen.findByText("Dinner");
     /** The calendar as it reads: each date with the events under it. */
     const calendar = () => [...document.querySelectorAll("section.day")].map((day) => [day.querySelector("time")!.getAttribute("datetime"), ...[...day.querySelectorAll("li strong")].map((e) => e.textContent)]);
@@ -578,7 +606,20 @@ describe("sections", () => {
     expect(entry("Mum").getByText("All day · every year")).toBeDefined();
     await settled();
     const mum = (await seenBy(b, g, "Event")).map((o) => fields<Fields["Event"]>(o)).find((f) => f.title === "Mum");
+    // One day: from its midnight UTC to the midnight after it.
     expect(mum).toEqual({ title: "Mum", starts: Date.UTC(2026, 11, 21), ends: Date.UTC(2026, 11, 22), all_day: true, location: "", yearly: true });
+    // Several days: it ends at the midnight after its last day; the form reads it back as the days it was given.
+    fill(form(), { Title: "Skiing", Starts: "2026-12-27", Ends: "2026-12-30" });
+    fireEvent.click(form().getByRole("button", { name: "Add the event" }));
+    await waitFor(() => expect(calendar().at(-1)).toEqual(["2026-12-27", "Skiing"]));
+    await settled();
+    const skiing = (await ofType(a, g, "Event")).find((o) => fields<Fields["Event"]>(o).title === "Skiing")!;
+    expect(fields<Fields["Event"]>(skiing)).toMatchObject({ starts: Date.UTC(2026, 11, 27), ends: Date.UTC(2026, 11, 31), all_day: true });
+    expect(entry("Skiing").getByText(/^All day, until .*30/)).toBeDefined();
+    fireEvent.click(entry("Skiing").getByRole("button", { name: "Edit Skiing" }));
+    const days = within(screen.getByRole("form", { name: "Edit Skiing" }));
+    expect([days.getByLabelText("Starts"), days.getByLabelText("Ends")].map((i) => (i as HTMLInputElement).value)).toEqual(["2026-12-27", "2026-12-30"]);
+    fireEvent.click(days.getByRole("button", { name: "Cancel" }));
 
     // A delete, and what the other device planned meanwhile.
     fireEvent.click(entry("Market").getByRole("button", { name: "Delete Market" }));
@@ -587,8 +628,16 @@ describe("sections", () => {
     await b.core.createObject(g, undefined, body("Event", { title: "New Year", starts: Date.UTC(2027, 0, 1), ends: Date.UTC(2027, 0, 2), all_day: true, location: "", yearly: true }));
     await b.core.sync();
     focus();
-    await waitFor(() => expect(calendar().at(-1)).toEqual(["2027-01-01", "New Year"]));
-    expect((await ofType(b, g, "Event")).map((o) => fields<Fields["Event"]>(o).title).sort()).toEqual(["Christmas dinner", "Concert", "Drinks", "Mum", "New Year"]);
+    // It is next month's: the month is in the path, and the months beside it one step away.
+    await waitFor(() => expect(calendar().flat()).not.toContain("Market"));
+    expect(calendar().flat()).not.toContain("New Year");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Month" })).getByRole("link", { name: "Later" }));
+    expect(window.location.pathname).toBe(`/g/${g}/calendar/2027-01`);
+    await waitFor(() => expect(calendar()).toEqual([["2027-01-01", "New Year"]]));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Month" })).getByRole("link", { name: "Earlier" }));
+    expect(window.location.pathname).toBe(`/g/${g}/calendar/2026-12`);
+    await waitFor(() => expect(calendar().at(-1)).toEqual(["2026-12-27", "Skiing"]));
+    expect((await ofType(b, g, "Event")).map((o) => fields<Fields["Event"]>(o).title).sort()).toEqual(["Christmas dinner", "Concert", "Drinks", "Mum", "New Year", "Skiing"]);
     done();
   });
 
@@ -637,7 +686,7 @@ describe("sections", () => {
     expect(await votes(b, where.id)).toHaveLength(1);
     expect(await answers(b, where.id, A)).toEqual([{ option_id: club, answer: "Yes" }]);
 
-    // Another member's vote is theirs: this screen shows one's own, and adds nothing up.
+    // Another member's vote is theirs: one's own answer stays one's own, and how they add up is the core's tally (F73).
     await b.core.createObject(g, where.id, body("Vote", { answers: [{ option_id: pub, answer: "Yes" }] }));
     await b.core.sync();
     focus();
@@ -645,7 +694,19 @@ describe("sections", () => {
     await settled();
     expect(poll("Where?").getByRole("status").textContent).toBe("Your answer: Club");
     expect(poll("Where?").getAllByRole("radio").map((r) => (r as HTMLInputElement).checked)).toEqual([false, true, false]);
-    expect(screen.getByRole("article", { name: "Where?" }).textContent).not.toMatch(/Bob|\d answers?|votes?/);
+    await waitFor(() => expect(poll("Where?").getByText("2 answered")).toBeDefined());
+
+    // Who started the poll rewords an option: the same option, so the votes on it stand.
+    fireEvent.click(poll("Where?").getByRole("button", { name: "Edit the options" }));
+    const options = within(screen.getByRole("form", { name: "The options of Where?" }));
+    expect(options.getByLabelText("Option 1")).toHaveProperty("value", "Pub");
+    fireEvent.change(options.getByLabelText("Option 1"), { target: { value: "The Pub" } });
+    fireEvent.click(options.getByRole("button", { name: "Save the options" }));
+    await waitFor(() => expect(poll("Where?").getAllByRole("radio").map((r) => r.closest("label")!.textContent)).toEqual(["The Pub", "Club", "Home"]));
+    await settled();
+    expect(fields<Fields["Poll"]>(await a.core.readObject(g, where.id)).options.map((o) => [o.id, o.text])).toEqual([[pub, "The Pub"], [club, "Club"], [choice.options[2].id, "Home"]]);
+    expect(await votes(a, where.id)).toHaveLength(2);
+    expect(poll("Where?").getByText("2 answered")).toBeDefined();
 
     // A dates poll: a yes, maybe or no on each date.
     fireEvent.change(form().getByLabelText("Kind"), { target: { value: "Dates" } });
@@ -791,9 +852,9 @@ describe("sections", () => {
     expect(screen.queryByText("the exact shares do not sum to the amount")).toBeNull();
     await settled();
     expect(await stored(a, "tickets")).toMatchObject({ amount: 3000, split: "Exact", participants: [{ user_id: A, share: 1000 }, { user_id: B, share: 2000 }] });
-    // Newest day first; nothing is added up on this screen.
+    // Newest day first. What it all comes to is the core's, shown under them (F72).
     expect(expenses().getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["tickets", "taxi", "dinner"]);
-    expect(section().queryByText(/owes|balance|settle up/i)).toBeNull();
+    await screen.findByRole("region", { name: "Balances" });
 
     // A settlement: written down, taken back, never edited.
     expect(screen.queryByRole("list", { name: "Settlements" })).toBeNull();
@@ -869,7 +930,7 @@ describe("sections", () => {
     const share = (await ofType(a, g, "TicketShare"))[0];
     const held = fields<Fields["TicketShare"]>(share);
     expect(share.parent_id).toBe(concert.id);
-    expect(held).toMatchObject({ holder_user_id: A, holder_name: "", status: "Held", file: { slot: "file" } });
+    expect(held).toMatchObject({ holder_user_id: A, holder_name: "", status: "Held", file: { slot: "file", name: "ticket.pdf", media_type: "application/pdf" } });
     expect(world.server.hasBlob(`g/${g}/o/${share.id}/file`)).toBe(true);
     await b.core.sync();
     expect(await b.core.downloadFile(g, share.id, fields<Fields["TicketShare"]>(await b.core.readObject(g, share.id)).file!)).toEqual(pdf);
@@ -879,7 +940,7 @@ describe("sections", () => {
     URL.createObjectURL = (blob: Blob) => `blob:test/${shown.push(blob)}`;
     URL.revokeObjectURL = () => {};
     fireEvent.click(tickets().getByRole("button", { name: "Fetch the ticket of Anna" }));
-    const link = await tickets().findByRole("link", { name: "Open the ticket of Anna" });
+    const link = await tickets().findByRole("link", { name: "Open the ticket of Anna (ticket.pdf)" });
     expect(link.getAttribute("href")).toBe("blob:test/1");
     expect(shown[0].type).toBe("application/pdf");
     expect(new Uint8Array(await shown[0].arrayBuffer())).toEqual(pdf);
@@ -930,7 +991,7 @@ describe("sections", () => {
     done();
   });
 
-  it("F84 places: venues by category; adding one shows it; a comment and a reaction under it", async () => {
+  it("F84 map, the list: the group's recommendations (venues) by category; adding one shows it; a comment and a reaction under it", async () => {
     const { a, b, g, done } = await pair("Places");
     const venue = (name: string, category: Fields["Venue"]["category"], more: Partial<Fields["Venue"]> = {}) => a.core.createObject(g, undefined, body("Venue", { name, category, address: "", url: "", notes: "", ...more }));
     const crown = await venue("The Crown", "Pub", { address: "1 High Street", geo: { lat: 52.37, lng: 4.9 }, url: "javascript:alert(1)" });
@@ -942,7 +1003,10 @@ describe("sections", () => {
     open(a, `/g/${g}/places`);
     await screen.findByRole("article", { name: "The Crown" });
     /** The list as it reads: each category with the venues under it. */
-    const places = () => [...document.querySelectorAll("section.day")].map((c) => [c.querySelector("h3")!.textContent, ...[...c.querySelectorAll("article")].map((v) => v.getAttribute("aria-label"))]);
+    const places = () => [...document.querySelectorAll("section.day")].map((c) => [c.querySelector("h4")!.textContent, ...[...c.querySelectorAll("article")].map((v) => v.getAttribute("aria-label"))]);
+    // The section is the Map; what it has until its tiles is the list, headed Recommendations.
+    expect(screen.getByRole("heading", { name: "Map", level: 2 })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Recommendations", level: 3 })).toBeDefined();
     expect(places()).toEqual([
       ["Bars", "Alibi"],
       ["Pubs", "Anchor", "The Crown"],
@@ -1007,6 +1071,19 @@ describe("sections", () => {
     await settled();
     await b.core.sync();
     expect(fields<Fields["Venue"]>(await b.core.readObject(g, crown))).toEqual({ name: "The Crown", category: "Bar", address: "1 High Street", geo: { lat: 52.37, lng: 4.9 }, url: "", notes: "" });
+
+    // A place's position is typed, both numbers or neither, with a point or a comma; there is no map to pick it on.
+    fireEvent.click(place("Anchor").getByRole("button", { name: "Edit Anchor" }));
+    const position = within(screen.getByRole("form", { name: "Edit Anchor" }));
+    fireEvent.change(position.getByLabelText("Latitude"), { target: { value: "52.3623" } });
+    fireEvent.click(position.getByRole("button", { name: "Save the place" }));
+    expect(screen.getByRole("alert").textContent).toBe("A position is a latitude and a longitude: give both, or neither.");
+    fireEvent.change(position.getByLabelText("Longitude"), { target: { value: "4,8838" } });
+    fireEvent.click(position.getByRole("button", { name: "Save the place" }));
+    await place("Anchor").findByText("52.3623, 4.8838");
+    await settled();
+    await b.core.sync();
+    expect(fields<Fields["Venue"]>((await ofType(b, g, "Venue")).find((v) => fields<Fields["Venue"]>(v).name === "Anchor")).geo).toEqual({ lat: 52.3623, lng: 4.8838 });
 
     // The list is all there is: no map, and nothing of a third party's on the page.
     expect(document.querySelector("iframe, canvas, script, link[rel='stylesheet'], img")).toBeNull();

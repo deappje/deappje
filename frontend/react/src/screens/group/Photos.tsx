@@ -35,7 +35,7 @@ function Gone({ ctx, what, to }: { ctx: SectionProps; what: string; to?: string 
   );
 }
 
-function Albums({ client, groupId, data, write, base }: SectionProps) {
+function Albums({ client, groupId, data, write, base, reads }: SectionProps) {
   const onLink = useLinkClick();
   const albums = data.all("Album");
   const [title, setTitle] = useState("");
@@ -67,18 +67,20 @@ function Albums({ client, groupId, data, write, base }: SectionProps) {
           })}
         </ul>
       )}
-      <form className="row" onSubmit={create}>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new album's title" aria-label="A new album's title" disabled={write.busy} />
-        <button type="submit" disabled={write.busy || !title.trim()}>
-          Create
-        </button>
-      </form>
+      {!reads && (
+        <form className="row" onSubmit={create}>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new album's title" aria-label="A new album's title" disabled={write.busy} />
+          <button type="submit" disabled={write.busy || !title.trim()}>
+            Create
+          </button>
+        </form>
+      )}
     </>
   );
 }
 
 function Album({ ctx, album }: { ctx: SectionProps; album: Typed<"Album"> }) {
-  const { client, groupId, data, write, base } = ctx;
+  const { client, groupId, data, write, base, reads } = ctx;
   const onLink = useLinkClick();
   const raster = useRaster();
   const photos = data.children(album.id, "Photo");
@@ -143,23 +145,27 @@ function Album({ ctx, album }: { ctx: SectionProps; album: Typed<"Album"> }) {
           })}
         </ul>
       )}
-      <p className="actions">
-        <PickPhotos label="Add photos" onPick={(files) => void add(files)} disabled={write.busy} round={round} />
-      </p>
-      <p className="actions">
-        <button type="button" className="link" onClick={() => setTitle(album.body.fields.title)} disabled={write.busy}>
-          Rename the album
-        </button>
-        <button type="button" className="link" onClick={() => void remove()} disabled={write.busy}>
-          Delete the album
-        </button>
-      </p>
+      {!reads && (
+        <>
+          <p className="actions">
+            <PickPhotos label="Add photos" onPick={(files) => void add(files)} disabled={write.busy} round={round} />
+          </p>
+          <p className="actions">
+            <button type="button" className="link" onClick={() => setTitle(album.body.fields.title)} disabled={write.busy}>
+              Rename the album
+            </button>
+            <button type="button" className="link" onClick={() => void remove()} disabled={write.busy}>
+              Delete the album
+            </button>
+          </p>
+        </>
+      )}
     </>
   );
 }
 
 function OnePhoto({ ctx, album, photo }: { ctx: SectionProps; album: Typed<"Album">; photo: Typed<"Photo"> }) {
-  const { client, groupId, data, write, base } = ctx;
+  const { client, groupId, data, write, base, reads } = ctx;
   const onLink = useLinkClick();
   const [caption, setCaption] = useState<string | undefined>();
   const isCover = album.body.fields.cover_photo_id === photo.id;
@@ -201,21 +207,23 @@ function OnePhoto({ ctx, album, photo }: { ctx: SectionProps; album: Typed<"Albu
         </form>
       )}
       <Byline of={photo} data={data} />
-      <p className="actions">
-        <button type="button" className="link" onClick={() => setCaption(photo.body.fields.caption)} disabled={write.busy}>
-          {photo.body.fields.caption ? "Change the caption" : "Add a caption"}
-        </button>
-        {isCover ? (
-          <span className="meta">This is the album's cover.</span>
-        ) : (
-          <button type="button" className="link" onClick={() => void write.run(() => client.core.editObject(groupId, album.id, body("Album", { ...album.body.fields, cover_photo_id: photo.id })))} disabled={write.busy}>
-            Use as the cover
+      {!reads && (
+        <p className="actions">
+          <button type="button" className="link" onClick={() => setCaption(photo.body.fields.caption)} disabled={write.busy}>
+            {photo.body.fields.caption ? "Change the caption" : "Add a caption"}
           </button>
-        )}
-        <button type="button" className="link" onClick={() => void remove()} disabled={write.busy}>
-          Delete the photo
-        </button>
-      </p>
+          {isCover ? (
+            <span className="meta">This is the album's cover.</span>
+          ) : (
+            <button type="button" className="link" onClick={() => void write.run(() => client.core.editObject(groupId, album.id, body("Album", { ...album.body.fields, cover_photo_id: photo.id })))} disabled={write.busy}>
+              Use as the cover
+            </button>
+          )}
+          <button type="button" className="link" onClick={() => void remove()} disabled={write.busy}>
+            Delete the photo
+          </button>
+        </p>
+      )}
       <Reactions of={photo.id} ctx={ctx} />
       <Comments of={photo.id} ctx={ctx} />
     </>

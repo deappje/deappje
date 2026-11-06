@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Shell } from "./App";
 import type { ObjectBody } from "./core";
 import { body } from "./core/objects";
-import { addMember, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { addMember, failure, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { SignIn } from "./screens/SignIn";
@@ -192,7 +192,7 @@ describe("screens", () => {
     a.dispose();
   });
 
-  it("F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls, Money, Places in that order; each opens its list", async () => {
+  it("F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls, Money, Map in that order; each opens its list", async () => {
     const { A } = world.users();
     const a = await world.browser(A);
     const g = await newGroup(a, "Everything");
@@ -202,7 +202,10 @@ describe("screens", () => {
     await make(body("Album", { title: "An album" }));
     await make(body("TodoList", { title: "A list" }));
     await make(body("Note", { title: "A note" }));
-    await make(body("Event", { title: "An event", starts: 1_800_000_000_000, ends: 1_800_003_600_000, all_day: false, location: "", yearly: false }));
+    // Today, so the calendar shows it in the month it opens on.
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    await make(body("Event", { title: "An event", starts: today, ends: today + 86_400_000, all_day: true, location: "", yearly: false }));
     await make(body("Poll", { question: "A poll?", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "Yes", pos: 1 }], multi: false }));
     await make(body("ExpensePool", { title: "A pool", archived: false }));
     await make(body("Venue", { name: "A place", category: "Pub", address: "", url: "", notes: "" }));
@@ -211,13 +214,13 @@ describe("screens", () => {
     open(a, `/g/${g}`);
     await screen.findByRole("heading", { name: "Everything" });
     const sections = within(screen.getByRole("navigation", { name: "Sections" }));
-    const titles = ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"];
+    const titles = ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Map"];
     expect(sections.getAllByRole("link").map((l) => l.textContent)).toEqual(titles);
     const paths = ["", "/chat", "/photos", "/lists", "/notes", "/calendar", "/polls", "/money", "/places"];
     expect(sections.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(paths.map((p) => `/g/${g}${p}`));
     // A group opens on its timeline.
     expect(sections.getByRole("link", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.getByText("a post")).toBeDefined();
+    expect(await screen.findByText("a post")).toBeDefined();
 
     // Each opens its list, at a path of its own.
     const shows = ["a post", "a message", "An album", "A list", "A note", "An event", "A poll?", "A pool", "A place"];
@@ -227,7 +230,7 @@ describe("screens", () => {
       expect(screen.getByRole("heading", { name: title, level: 2 })).toBeDefined();
       expect(sections.getByRole("link", { name: title }).getAttribute("aria-current")).toBe("page");
       expect(sections.getAllByRole("link").filter((l) => l.getAttribute("aria-current") === "page")).toHaveLength(1);
-      expect(within(document.querySelector("section.section") as HTMLElement).getByText(shows[i])).toBeDefined();
+      expect(await within(document.querySelector("section.section") as HTMLElement).findByText(shows[i])).toBeDefined();
       // The other sections' content is not on the page.
       for (const other of shows.filter((_, j) => j !== i)) expect(screen.queryByText(other)).toBeNull();
     }
@@ -282,7 +285,8 @@ describe("screens", () => {
     // Bob's comment and reaction under it, with whose they are.
     const comment = within(beach.getByRole("list", { name: "Comments" })).getByText("lovely").closest("li")!;
     expect(within(comment).getByText(/^Bob · /)).toBeDefined();
-    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["❤️ Bob"]);
+    // The post's reactions as the core counts them per emoji, who reacted behind each.
+    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => [li.textContent, li.getAttribute("title")])).toEqual([["❤️ 1", "Bob"]]);
     expect(within(entry("from Bob")).queryByRole("list", { name: "Comments" })).toBeNull();
     expect(within(entry("from Bob")).queryByRole("list", { name: "Reactions" })).toBeNull();
 
@@ -310,11 +314,12 @@ describe("screens", () => {
     // Anna reacts: one reaction per person, so another choice changes it and the same takes it back.
     const reacted = () => within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => li.textContent);
     fireEvent.click(beach.getByRole("button", { name: "React with 👍" }));
-    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "👍 Anna"]));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ 1", "👍 1"]));
     expect(beach.getByRole("button", { name: "React with 👍" }).getAttribute("aria-pressed")).toBe("true");
     await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
     fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
-    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob", "🎉 Anna"]));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ 1", "🎉 1"]));
+    expect(within(beach.getByRole("list", { name: "Reactions" })).getAllByRole("listitem").map((li) => [li.className, li.getAttribute("title")])).toEqual([["", "Bob"], ["mine", "Anna"]]);
     expect((await ofType(a, g, "Reaction")).filter((r) => r.author === A)).toHaveLength(1);
     await waitFor(() => expect(screen.queryByText(/sending/)).toBeNull());
     await b.core.sync();
@@ -322,7 +327,7 @@ describe("screens", () => {
     expect((await ofType(b, g, "Comment")).map((c) => (c.body.fields as { text: string }).text).sort()).toEqual(["lovely", "thank you"]);
     await waitFor(() => expect(beach.getByRole("button", { name: "React with 🎉" })).toHaveProperty("disabled", false));
     fireEvent.click(beach.getByRole("button", { name: "React with 🎉" }));
-    await waitFor(() => expect(reacted()).toEqual(["❤️ Bob"]));
+    await waitFor(() => expect(reacted()).toEqual(["❤️ 1"]));
     expect(beach.getByRole("button", { name: "React with 🎉" }).getAttribute("aria-pressed")).toBe("false");
 
     // The full size comes through the core when the photo is opened.
@@ -347,6 +352,102 @@ describe("screens", () => {
     expect(await b.core.readObject(g, theirComment)).toBeUndefined();
     expect(await ofType(b, g, "Reaction")).toEqual([]);
     expect((await ofType(b, g, "Post")).map((o) => (o.body.fields as { text: string }).text)).toEqual(["from Bob"]);
+    a.dispose();
+    b.dispose();
+  });
+
+  it("F65 sections, a viewer: every section shows what the group holds and offers no write", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Read only");
+    const make = (value: ObjectBody, parent?: string) => a.core.createObject(g, parent, value);
+    await make(body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    const p = await post(a, g, "a post");
+    await make(body("Comment", { text: "a comment" }), p);
+    await make(body("Reaction", { emoji: "🎉" }), p);
+    await make(body("Photo", { width: 1, height: 1, caption: "on the post", thumbnail: [...PNG] }), p);
+    await make(body("Message", { text: "a message" }));
+    const album = await make(body("Album", { title: "An album" }));
+    const photo = await make(body("Photo", { width: 1, height: 1, caption: "in the album", thumbnail: [...PNG] }), album);
+    const list = await make(body("TodoList", { title: "A list" }));
+    await make(body("TodoItem", { text: "an item", done: true, assignee: A, due: Date.UTC(2026, 11, 24), pos: 1 }), list);
+    const note = await make(body("Note", { title: "A note" }));
+    await a.core.saveNote(g, note, "the note's text");
+    await make(body("Event", { title: "An event", starts: Date.UTC(2026, 11, 24), ends: Date.UTC(2026, 11, 25), all_day: true, location: "", yearly: false }));
+    await make(body("Poll", { question: "A poll?", kind: "Choice", options: [{ id: crypto.randomUUID(), text: "An option", pos: 1 }], multi: false }));
+    const pool = a.core.generalPoolId(g);
+    await a.core.createObjectWithId(g, pool, undefined, body("ExpensePool", { title: "General", archived: false }));
+    const tickets = await make(body("Expense", { amount: 9000, currency: "EUR", paid_by: A, participants: [{ user_id: A, share: 0 }], split: "Equal", kind: "Ticket", description: "a concert", date: Date.UTC(2026, 10, 3) }), pool);
+    const share = await make(body("TicketShare", { holder_user_id: A, holder_name: "", status: "Held" }), tickets);
+    await a.core.editObject(g, share, body("TicketShare", { holder_user_id: A, holder_name: "", status: "Held", file: await a.core.uploadFile(g, share, "file", Uint8Array.of(1, 2, 3)) }));
+    await make(body("Settlement", { from: A, to: A === B ? A : B, amount: 100, currency: "EUR", date: Date.UTC(2026, 10, 4) }), pool);
+    await make(body("Venue", { name: "A place", category: "Pub", address: "", url: "", notes: "" }));
+    await a.core.sync();
+    await addMember(a, b, g, "viewer");
+
+    open(b, `/g/${g}`);
+    await screen.findByText("a post");
+    expect(screen.getByText("You read this group only.")).toBeDefined();
+    const main = () => screen.getByRole("main");
+    /** What on the screen could change the group: a field, a choice, a file, or a button that is not for looking. */
+    const writes = () => [
+      // What narrows the view (the timeline's "Show") changes nothing of the group.
+      ...[...main().querySelectorAll("form, textarea, select, input:not([disabled])")].filter((e) => !e.closest("label")?.textContent?.startsWith("Show")),
+      ...within(main())
+        .queryAllByRole("button")
+        .filter((x) => !/^(Show .* (full size|small)|Fetch the ticket of .*|Leave the group|Export .*)$/.test(x.getAttribute("aria-label") ?? x.textContent ?? "")),
+    ].map((e) => `${e.tagName.toLowerCase()} ${e.getAttribute("aria-label") ?? e.textContent}`);
+
+    const pages: [string, string][] = [
+      ["", "a comment"],
+      ["/chat", "a message"],
+      ["/photos", "An album"],
+      [`/photos/${album}`, "An album"],
+      [`/photos/${album}/${photo}`, "in the album"],
+      ["/lists", "A list"],
+      [`/lists/${list}`, "an item"],
+      ["/notes", "A note"],
+      [`/notes/${note}`, "A note"],
+      ["/calendar/2026-12", "An event"],
+      ["/polls", "An option"],
+      ["/money", "General"],
+      [`/money/${pool}`, "a concert"],
+      ["/places", "A place"],
+      ["/members", "Anna"],
+      ["/invite", "An admin of the group invites. Ask one of them for a link."],
+      ["/settings", "This group has no description."],
+    ];
+    for (const [path, shown] of pages) {
+      go(`/g/${g}${path}`);
+      await waitFor(() => expect(within(main()).getAllByText(shown).length, path).toBeGreaterThan(0));
+      expect(writes(), path || "/").toEqual([]);
+    }
+    // What a viewer reads is all there: the reaction, the tick as it stands, who does it and when, the ticket's file to fetch.
+    go(`/g/${g}`);
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Reactions" })).getByRole("listitem").textContent).toBe("🎉 1"));
+    go(`/g/${g}/lists/${list}`);
+    expect(screen.getByRole("checkbox", { name: "an item" })).toMatchObject({ checked: true, disabled: true });
+    expect(screen.getByText(/^Anna · due .*24/)).toBeDefined();
+    go(`/g/${g}/notes/${note}`);
+    await waitFor(() => expect(screen.getByLabelText("The note").textContent).toBe("the note's text"));
+    go(`/g/${g}/money/${pool}`);
+    expect(await screen.findByRole("button", { name: "Fetch the ticket of Anna" })).toBeDefined();
+    expect(within(screen.getByRole("list", { name: "Tickets of a concert" })).getByText("held")).toBeDefined();
+    // The core is the backstop: a viewer's write and a viewer's file are refused before anything is sent (F36).
+    expect(await failure(b.core.uploadFile(g, photo, "full", Uint8Array.of(1, 2, 3)))).toMatchObject({ kind: "forbidden" });
+    expect(await failure(b.core.attachFile(g, photo, "full", Uint8Array.of(1, 2, 3)))).toMatchObject({ kind: "forbidden" });
+    // Nothing of theirs waits to be sent, and the group goes on syncing.
+    expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
+    expect((await b.core.sync()).failed).toEqual([]);
+
+    // Made a member, the same screens offer what a member may do.
+    await a.core.setMemberRole(g, B, "member");
+    go(`/g/${g}`);
+    focus();
+    await screen.findByRole("textbox", { name: "Write a post" });
+    expect(screen.queryByText("You read this group only.")).toBeNull();
+    expect(await screen.findByRole("group", { name: "React" })).toBeDefined();
     a.dispose();
     b.dispose();
   });

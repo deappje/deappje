@@ -2,7 +2,7 @@ import { type FormEvent, useState } from "react";
 import { body, type Fields, type Typed } from "../../core/objects";
 import { navigate, useLinkClick } from "../../router";
 import type { SectionProps } from "./data";
-import { dayOf, dayValue } from "./dates";
+import { dayOf, dayTitle, dayValue } from "./dates";
 
 /** A list's items in the order their `pos` gives; two at one position keep a steady order by id. */
 function ordered(items: Typed<"TodoItem">[]): Typed<"TodoItem">[] {
@@ -32,7 +32,7 @@ export function Lists(ctx: SectionProps) {
   return <OneList ctx={ctx} list={list} />;
 }
 
-function AllLists({ client, groupId, data, write, base }: SectionProps) {
+function AllLists({ client, groupId, data, write, base, reads }: SectionProps) {
   const onLink = useLinkClick();
   const lists = data.all("TodoList");
   const [title, setTitle] = useState("");
@@ -59,22 +59,32 @@ function AllLists({ client, groupId, data, write, base }: SectionProps) {
           ))}
         </ul>
       )}
-      <form className="row" onSubmit={create}>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new list's title" aria-label="A new list's title" disabled={write.busy} />
-        <button type="submit" disabled={write.busy || !title.trim()}>
-          Create
-        </button>
-      </form>
+      {!reads && (
+        <form className="row" onSubmit={create}>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A new list's title" aria-label="A new list's title" disabled={write.busy} />
+          <button type="submit" disabled={write.busy || !title.trim()}>
+            Create
+          </button>
+        </form>
+      )}
     </>
   );
 }
 
 function OneList({ ctx, list }: { ctx: SectionProps; list: Typed<"TodoList"> }) {
-  const { client, groupId, data, write, base } = ctx;
+  const { client, groupId, data, write, base, reads } = ctx;
   const onLink = useLinkClick();
   const items = ordered(data.children(list.id, "TodoItem"));
   const [text, setText] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; text: string } | undefined>();
   const busy = write.busy;
+
+  const rename = async (e: FormEvent) => {
+    e.preventDefault();
+    const item = items.find((i) => i.id === renaming?.id);
+    if (!item || !renaming?.text.trim()) return;
+    if (await write.run(() => client.core.editObject(groupId, item.id, body("TodoItem", { ...item.body.fields, text: renaming.text.trim() })))) setRenaming(undefined);
+  };
 
   const change = (item: Typed<"TodoItem">, fields: Partial<Fields["TodoItem"]>) => void write.run(() => client.core.editObject(groupId, item.id, body("TodoItem", { ...item.body.fields, ...fields })));
 
@@ -115,48 +125,71 @@ function OneList({ ctx, list }: { ctx: SectionProps; list: Typed<"TodoList"> }) 
             const f = item.body.fields;
             return (
               <li key={item.id} className={item.pending ? "pending" : ""}>
-                <label className={f.done ? "tick done" : "tick"}>
-                  <input type="checkbox" checked={f.done} onChange={() => change(item, { done: !f.done })} disabled={busy} />
-                  {f.text}
-                </label>
-                <span className="actions">
-                  <select value={f.assignee ?? ""} onChange={(e) => change(item, { assignee: e.target.value || undefined })} aria-label={`Who does ${f.text}`} disabled={busy}>
-                    <option value="">Nobody</option>
-                    {/* Someone who has left stays named on what they were given. */}
-                    {f.assignee && !data.people.some((p) => p.id === f.assignee) && <option value={f.assignee}>{data.nameOf(f.assignee)}</option>}
-                    {data.people.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <input type="date" value={dayValue(f.due)} onChange={(e) => change(item, { due: dayOf(e.target.value) })} aria-label={`When ${f.text} is due`} disabled={busy} />
-                  <button type="button" className="link" onClick={() => move(i, i - 1)} aria-label={`Move ${f.text} up`} disabled={busy || i === 0}>
-                    Up
-                  </button>
-                  <button type="button" className="link" onClick={() => move(i, i + 1)} aria-label={`Move ${f.text} down`} disabled={busy || i === items.length - 1}>
-                    Down
-                  </button>
-                  <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, item.id))} aria-label={`Delete ${f.text}`} disabled={busy}>
-                    Delete
-                  </button>
-                </span>
+                {renaming?.id === item.id ? (
+                  <form className="row" onSubmit={rename}>
+                    <input value={renaming.text} onChange={(e) => setRenaming({ id: item.id, text: e.target.value })} aria-label={`What ${f.text} says`} autoFocus />
+                    <button type="submit" disabled={busy || !renaming.text.trim()}>
+                      Save
+                    </button>
+                    <button type="button" className="link" onClick={() => setRenaming(undefined)}>
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <label className={f.done ? "tick done" : "tick"}>
+                    <input type="checkbox" checked={f.done} onChange={() => change(item, { done: !f.done })} disabled={busy || reads} />
+                    {f.text}
+                  </label>
+                )}
+                {reads ? (
+                  <span className="meta">{[f.assignee && data.nameOf(f.assignee), f.due !== undefined && `due ${dayTitle(dayValue(f.due))}`].filter(Boolean).join(" · ")}</span>
+                ) : (
+                  <span className="actions">
+                    <select value={f.assignee ?? ""} onChange={(e) => change(item, { assignee: e.target.value || undefined })} aria-label={`Who does ${f.text}`} disabled={busy}>
+                      <option value="">Nobody</option>
+                      {/* Someone who has left stays named on what they were given. */}
+                      {f.assignee && !data.people.some((p) => p.id === f.assignee) && <option value={f.assignee}>{data.nameOf(f.assignee)}</option>}
+                      {data.people.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input type="date" value={dayValue(f.due)} onChange={(e) => change(item, { due: dayOf(e.target.value) })} aria-label={`When ${f.text} is due`} disabled={busy} />
+                    <button type="button" className="link" onClick={() => setRenaming({ id: item.id, text: f.text })} aria-label={`Edit ${f.text}`} disabled={busy}>
+                      Edit
+                    </button>
+                    <button type="button" className="link" onClick={() => move(i, i - 1)} aria-label={`Move ${f.text} up`} disabled={busy || i === 0}>
+                      Up
+                    </button>
+                    <button type="button" className="link" onClick={() => move(i, i + 1)} aria-label={`Move ${f.text} down`} disabled={busy || i === items.length - 1}>
+                      Down
+                    </button>
+                    <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, item.id))} aria-label={`Delete ${f.text}`} disabled={busy}>
+                      Delete
+                    </button>
+                  </span>
+                )}
               </li>
             );
           })}
         </ol>
       )}
-      <form className="row" onSubmit={add}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="A new item" aria-label="A new item" disabled={busy} />
-        <button type="submit" disabled={busy || !text.trim()}>
-          Add
-        </button>
-      </form>
-      <p className="actions">
-        <button type="button" className="link" onClick={() => void remove()} disabled={busy}>
-          Delete the list
-        </button>
-      </p>
+      {!reads && (
+        <>
+          <form className="row" onSubmit={add}>
+            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="A new item" aria-label="A new item" disabled={busy} />
+            <button type="submit" disabled={busy || !text.trim()}>
+              Add
+            </button>
+          </form>
+          <p className="actions">
+            <button type="button" className="link" onClick={() => void remove()} disabled={busy}>
+              Delete the list
+            </button>
+          </p>
+        </>
+      )}
     </>
   );
 }

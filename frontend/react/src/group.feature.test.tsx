@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { App } from "./App";
+import { App, sessionOf } from "./App";
 import { SIGN_OUT_URL } from "./core";
 import { body, type Fields } from "./core/objects";
-import { addMember, failure, fields, newGroup, ofType, post, syncAll, World } from "./core/testing";
+import { addMember, addOwnDevice, failure, fields, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { THUMBNAIL_MAX_BYTES } from "./media/image";
 import { deviceQuality, uploadQuality } from "./media/quality";
 import { fixedImage, readEncoded, scanQr } from "./media/testing";
@@ -242,15 +242,20 @@ describe("a group's members, invites and settings", () => {
 
     // The upload quality for this group is this browser's own: nothing of it is written to the group.
     const before = (await b.core.listObjects(g)).map((o) => [o.id, o.edited_at_ms]);
-    expect(uploadQuality(g)).toBe("medium");
-    fireEvent.change(screen.getByLabelText("Upload quality for this group"), { target: { value: "small" } });
-    expect(uploadQuality(g)).toBe("small");
-    expect(uploadQuality("another-group")).toBe("medium");
+    expect(uploadQuality(g)).toBe("standard");
+    expect(within(screen.getByLabelText("Upload quality for this group")).getAllByRole("option").map((o) => o.textContent)).toEqual(["As this browser's: Standard (1600 px)", "Standard (1600 px)", "High (2560 px)", "Original (the file as picked)"]);
+    // The setting says what original keeps.
+    expect(screen.getByText(/Original uploads the file whole/)).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Upload quality for this group"), { target: { value: "high" } });
+    expect(uploadQuality(g)).toBe("high");
+    expect(uploadQuality("another-group")).toBe("standard");
     expect((await b.core.listObjects(g)).map((o) => [o.id, o.edited_at_ms])).toEqual(before);
     cleanup();
 
-    // The device page, in the app itself: the fingerprint, and a QR that says the same.
+    // The device page, in the app itself: the fingerprint, and the pairing code as a QR.
     const left: string[] = [];
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
     const session = { client: a.client, identity: { id: A } };
     const opened = async () => session;
     window.history.replaceState(null, "", "/browser");
@@ -259,14 +264,22 @@ describe("a group's members, invites and settings", () => {
     const fingerprint = await a.core.fingerprint();
     expect(fingerprint).toMatch(/^[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$/);
     await waitFor(() => expect(document.querySelector(".fingerprint-large")!.textContent).toBe(fingerprint));
-    expect(scanQr(screen.getByRole("img", { name: "QR code of this browser's fingerprint" }))).toBe(fingerprint);
+    // The QR is the core's pairing code, and the same text is beside it to copy where there is no camera.
+    const pairing = await a.core.pairingCode();
+    expect(pairing).toMatch(new RegExp(`^deappje://pair/${await a.core.deviceId()}/[0-9a-f]{64}$`));
+    expect(scanQr(screen.getByRole("img", { name: "QR code for pairing this browser" }))).toBe(pairing);
+    expect(screen.getByText(pairing, { selector: "code" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Copy the code" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copied."));
+    expect(copied).toEqual([pairing]);
     expect(screen.getByText(await a.core.deviceId())).toBeDefined();
     // This browser's upload quality, for every group without one of its own.
-    expect(screen.getByLabelText("Upload quality")).toHaveProperty("value", "medium");
-    fireEvent.change(screen.getByLabelText("Upload quality"), { target: { value: "large" } });
-    expect(deviceQuality()).toBe("large");
-    expect(uploadQuality("another-group")).toBe("large");
-    expect(uploadQuality(g)).toBe("small");
+    expect(screen.getByLabelText("Upload quality")).toHaveProperty("value", "standard");
+    expect(screen.getByText(/Original uploads the file whole/)).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Upload quality"), { target: { value: "original" } });
+    expect(deviceQuality()).toBe("original");
+    expect(uploadQuality("another-group")).toBe("original");
+    expect(uploadQuality(g)).toBe("high");
 
     // Sign out returns to sign-in: the core's session is over and the browser's is ended by Kratos.
     expect(screen.getByRole("link", { name: "Groups" })).toBeDefined();
@@ -307,6 +320,17 @@ describe("a group's members, invites and settings", () => {
     await waitFor(async () => expect(fields<Fields["GroupProfile"]>(await a.core.readObject(sub.id, a.core.groupProfileId(sub.id))).kind).toBe("Chat"));
     await settled();
 
+    // A side chat is listed with its parent's chat, and is its chat and nothing else.
+    go(`/g/${family}/chat`);
+    const side = within(await screen.findByRole("navigation", { name: "Side chats" }));
+    expect(side.getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")])).toEqual([["A present for Bob", `/g/${sub.id}/chat`]]);
+    fireEvent.click(side.getByRole("link", { name: "A present for Bob" }));
+    await screen.findByRole("heading", { name: "A present for Bob", level: 1 });
+    expect(within(screen.getByRole("navigation", { name: "Sections" })).getAllByRole("link").map((l) => l.textContent)).toEqual(["Chat"]);
+    go(`/g/${sub.id}`);
+    expect(await screen.findByRole("heading", { name: "Chat", level: 2 })).toBeDefined();
+    expect(screen.getByRole("textbox", { name: "Write a message" })).toBeDefined();
+
     // In the list it stands under its group; the others keep their order around it.
     go("/");
     await screen.findByRole("link", { name: "A present for Bob" });
@@ -323,5 +347,196 @@ describe("a group's members, invites and settings", () => {
     expect((await b.core.listGroups()).map((x) => x.id)).toEqual([family]);
     a.dispose();
     b.dispose();
+  });
+
+  it("F78 devices: a group's devices with whose they are; one's own other device is taken out and the keys rotated; a browser that is not remembered takes itself out when it signs out", async () => {
+    const { A, B } = world.users();
+    const [a, a2, b] = [await world.browser(A), await world.browser(A), await world.browser(B)];
+    const g = await newGroup(a, "Devices");
+    await addMember(a, b, g);
+    await addOwnDevice(a, a2, g);
+    await a.core.createObject(g, undefined, body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    await b.core.createObject(g, undefined, body("MemberProfile", { display_name: "Bob", avatar: [] }));
+    await syncAll(a, b, a, a2);
+
+    open(a, `/g/${g}/members`);
+    const devices = () => within(screen.getByRole("region", { name: "Devices" }));
+    // Every holder as the core lists it: whose, the platform, the fingerprint its own screen shows, and which is this one.
+    const listed = await a.core.listDevices(g);
+    await waitFor(() => expect(devices().getAllByRole("listitem")).toHaveLength(3));
+    expect(devices().getAllByRole("listitem").map((li) => [li.querySelector("strong")!.textContent, li.querySelector("code")!.textContent, /\(this browser\)/.test(li.textContent!)])).toEqual(listed.map((d) => [d.user_id === A ? "Anna" : "Bob", d.fingerprint, d.this_device]));
+    expect(listed.filter((d) => d.this_device).map((d) => d.fingerprint)).toEqual([await a.core.fingerprint()]);
+    // Only one's own other device can be taken out.
+    const other = await a2.core.fingerprint();
+    expect(devices().getAllByRole("button").map((x) => x.getAttribute("aria-label"))).toEqual([`Take out the web device ${other}`]);
+    fireEvent.click(devices().getByRole("button", { name: `Take out the web device ${other}` }));
+    expect(devices().getByRole("alert").textContent).toMatch(/has to be approved again/);
+    expect(await a.core.listDevices(g)).toHaveLength(3);
+    fireEvent.click(devices().getByRole("button", { name: "Take it out" }));
+    await waitFor(() => expect(devices().getAllByRole("listitem")).toHaveLength(2));
+    expect((await a.core.listDevices(g)).map((d) => d.fingerprint)).not.toContain(other);
+    await settled();
+    // The keys were rotated after it: what is written now, Bob reads and the device taken out does not get.
+    const after = await post(a, g, "after the device was taken out");
+    await syncAll(a, b);
+    expect(await b.core.readObject(g, after)).toBeDefined();
+    await a2.core.sync().catch(() => {});
+    expect(await a2.core.readObject(g, after)).toBeUndefined();
+    cleanup();
+
+    // A browser that is not remembered is a device for one session: signing out takes it out of the group's devices.
+    const a3 = await world.browser(A);
+    await addOwnDevice(a, a3, g);
+    const mine = await a3.core.deviceId();
+    expect((await a.core.listDevices(g)).map((d) => d.device_id)).toContain(mine);
+    const session = { client: a3.client, identity: { id: A } };
+    const opened = async () => session;
+    window.history.replaceState(null, "", "/browser");
+    render(<App module={world.module} open={opened} leave={() => {}} />);
+    await screen.findByRole("heading", { name: "This browser" });
+    expect(screen.getByText(/^This browser is not remembered: signing out takes it out of your devices/)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("link", { name: "Sign in with Basable" });
+    expect((await a.core.listDevices(g)).map((d) => d.device_id)).not.toContain(mine);
+    expect(await a3.core.listObjects(g)).toEqual([]);
+    expect(await a3.core.restoreSession()).toBeUndefined();
+    for (const x of [a, a2, b]) x.dispose();
+  });
+
+  it("F79 deleting: a parent's member is added to a subgroup; an admin deletes a group for everyone and a person their account, each asked first with what is lost", async () => {
+    const { A, B, C } = world.users();
+    const [a, b, c] = [await world.browser(A), await world.browser(B), await world.browser(C)];
+    const g = await newGroup(a, "Family");
+    await addMember(a, b, g);
+    await b.core.createObject(g, undefined, body("MemberProfile", { display_name: "Bob", avatar: [] }));
+    await syncAll(b, a);
+    const sub = await a.core.createGroup(g);
+    await a.core.createObject(sub, undefined, profile("Surprise"));
+    await a.core.sync();
+
+    // In the subgroup, someone of the group above is added without an invite, as a member or a viewer.
+    open(a, `/g/${sub}/members`);
+    const form = within(await screen.findByRole("form", { name: "Add someone from the group above" }));
+    await waitFor(() => expect(within(form.getByLabelText("Who")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose…", "Bob"]));
+    fireEvent.change(form.getByLabelText("Who"), { target: { value: B } });
+    fireEvent.change(form.getByLabelText("As"), { target: { value: "viewer" } });
+    fireEvent.click(form.getByRole("button", { name: "Add to this subgroup" }));
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Members" })).getAllByRole("listitem")).toHaveLength(2));
+    expect((await a.core.listMembers(sub)).map((m) => [m.user_id, m.role]).sort()).toEqual([[A, "admin"], [B, "viewer"]].sort());
+    await waitFor(() => expect(within(form.getByLabelText("Who")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Everyone of it is here already"]));
+    // Bob's device holds the parent's key, so it gets the subgroup's by itself: nobody is asked to approve.
+    await b.core.sync();
+    await a.core.sync();
+    await b.core.sync();
+    expect((await b.core.listGroups()).find((x) => x.id === sub)).toMatchObject({ holds_keys: true, role: "viewer" });
+    expect(await a.core.pendingKeyRequests()).toEqual([]);
+    // A group that is no subgroup has no such form: it is joined by invite.
+    go(`/g/${g}/members`);
+    await screen.findByRole("region", { name: "Devices" });
+    expect(screen.queryByRole("form", { name: "Add someone from the group above" })).toBeNull();
+
+    // Deleting the group is an admin's: a member is not offered it.
+    cleanup();
+    open(b, `/g/${g}/settings`);
+    await screen.findByRole("button", { name: "Export this group" });
+    expect(screen.queryByRole("button", { name: "Delete this group" })).toBeNull();
+    cleanup();
+    open(a, `/g/${g}/settings`);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete this group" }));
+    // Asked first, with what is lost.
+    expect(screen.getByRole("alert").textContent).toMatch(/^This deletes Family and its subgroups for everyone, with everything in them/);
+    expect((await a.core.listGroups()).map((x) => x.id).sort()).toEqual([g, sub].sort());
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete this group" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete it for everyone" }));
+    await screen.findByText("No groups yet. Create one, or paste an invite link.");
+    expect(window.location.pathname).toBe("/");
+    expect(await a.core.listGroups()).toEqual([]);
+    expect(await a.core.listObjects(g)).toEqual([]);
+    // Bob's next sync is told both are gone, deleted.
+    expect((await b.core.sync()).groups_gone.map((x) => [x.group_id, x.deleted]).sort()).toEqual([[g, true], [sub, true]].sort());
+    cleanup();
+
+    // A person deletes their account from the device page: asked first, then signed out with nothing left here.
+    const alone = await newGroup(c, "Alone");
+    const left: string[] = [];
+    const session = { client: c.client, identity: { id: C } };
+    const opened = async () => session;
+    window.history.replaceState(null, "", "/browser");
+    render(<App module={world.module} open={opened} leave={(url) => void left.push(url)} />);
+    await screen.findByRole("heading", { name: "This browser" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/^This deletes your account for good\./);
+    fireEvent.click(screen.getByRole("button", { name: "Keep my account" }));
+    expect((await c.core.listGroups()).map((x) => x.id)).toEqual([alone]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete my account for good" }));
+    await screen.findByRole("link", { name: "Sign in with Basable" });
+    expect(left).toEqual([SIGN_OUT_URL]);
+    expect(await c.core.listObjects(alone)).toEqual([]);
+    expect(await failure(c.core.listGroups())).toBeDefined();
+    for (const x of [a, b]) x.dispose();
+  });
+
+  it("F52 offline start: the app opens on what the browser holds and says it is not fresh; a viewer is a viewer without a network (F19)", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const mine = await newGroup(a, "Writes here");
+    const theirs = await newGroup(a, "Reads here");
+    await addMember(a, b, mine);
+    await addMember(a, b, theirs, "viewer");
+    await a.core.createObject(mine, undefined, body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    await post(a, mine, "held before the network went");
+    await post(a, theirs, "read only, also offline");
+    await syncAll(a, b);
+    // The app has listed the groups and their members while it could, as it does on every screen.
+    expect((await b.core.knownGroups()).fresh).toBe(true);
+    for (const g of [mine, theirs]) expect((await b.core.knownMembers(g)).fresh).toBe(true);
+
+    // The tab is opened again with no network at all: no word to the server gets through.
+    world.server.setOffline(true);
+    const again = world.reopened(b);
+    const opened = async () => sessionOf(again.client);
+    window.history.replaceState(null, "", "/");
+    render(<App module={world.module} open={opened} leave={() => {}} />);
+    // It opens on the groups it last heard of, by the names it holds, and says so.
+    await screen.findByRole("link", { name: "Writes here" });
+    expect(screen.getByRole("link", { name: "Reads here" })).toBeDefined();
+    expect(screen.getByText(/^The server could not be reached\. This is what the browser held when it last could/)).toBeDefined();
+    expect(screen.getByText("As this browser last heard it: the server could not be reached.")).toBeDefined();
+    await waitFor(() => expect(indicator().textContent).toBe("offline"));
+    expect((await again.core.knownSession())?.fresh).toBe(false);
+
+    // A group opens on what the browser holds; its members and the person's role are as last heard.
+    fireEvent.click(screen.getByRole("link", { name: "Writes here" }));
+    await screen.findByText("held before the network went");
+    expect(screen.getByText(/^The server could not be reached: this is what the browser holds/)).toBeDefined();
+    // What is written goes into the outbox and shows as waiting.
+    fireEvent.change(screen.getByRole("textbox", { name: "Write a post" }), { target: { value: "written without a network" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    const written = (await screen.findByText("written without a network", { selector: "p.text" })).closest("li") as HTMLElement;
+    expect(within(written).getByText(/ · sending/)).toBeDefined();
+    go(`/g/${mine}/members`);
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Members" })).getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["Anna", B.slice(0, 8)]));
+    // A viewer is a viewer without a network: the role is known, and no write is offered.
+    go(`/g/${theirs}`);
+    await screen.findByText("read only, also offline");
+    expect(screen.getByText("You read this group only.")).toBeDefined();
+    expect(screen.queryByRole("textbox", { name: "Write a post" })).toBeNull();
+    expect(await failure(post(again, theirs, "refused offline too"))).toMatchObject({ kind: "forbidden" });
+
+    // The network is back: the next sync gets through, the server answers who is signed in, and nothing says stale any more.
+    world.server.setOffline(false);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await waitFor(() => expect(screen.queryByText(/^The server could not be reached/)).toBeNull());
+    expect((await again.core.knownSession())?.fresh).toBe(true);
+    await a.core.sync();
+    expect((await ofType(a, mine, "Post")).map((o) => fields<Fields["Post"]>(o).text).sort()).toEqual(["held before the network went", "written without a network"]);
+    for (const x of [a, b]) x.dispose();
   });
 });

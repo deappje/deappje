@@ -23,26 +23,29 @@ function webLink(url: string): string | undefined {
 }
 
 /**
- * A group's places: its venues by category, each with its comments and
- * reactions. A list, and nothing else: no shell embeds a map of a third
- * party, since whoever serves the tiles sees where a device looks
- * (docs/01-deappje/07-shells.md). A venue's position is kept as it was
- * written, for the map of the project's own tiles.
+ * A group's Map section, as far as it goes without a map: the group's
+ * recommendations, its venues by category, each with its comments and
+ * reactions. No shell embeds a map of a third party, since whoever serves
+ * the tiles sees where a device looks (docs/01-deappje/07-shells.md); the
+ * map comes on tiles the project serves itself (08-map.md). A venue's
+ * position is kept as it was written, for that map.
  */
 export function Places(ctx: SectionProps) {
-  const { client, groupId, data, write } = ctx;
+  const { client, groupId, data, write, reads } = ctx;
   const venues = data.all("Venue").sort((a, b) => a.body.fields.name.localeCompare(b.body.fields.name));
   const [editing, setEditing] = useState<string | undefined>();
   const edited = data.one(editing, "Venue");
 
   return (
     <>
+      <p className="notice">The map itself comes later, on tiles of the project's own. Until then, the list.</p>
+      <h3>Recommendations</h3>
       {venues.length === 0 ? (
-        <p className="notice">No places yet.</p>
+        <p className="notice">No recommendations yet.</p>
       ) : (
         CATEGORIES.filter(({ category }) => venues.some((v) => v.body.fields.category === category)).map(({ category, title }) => (
           <section key={category} className="day" aria-labelledby={`places-${category}`}>
-            <h3 id={`places-${category}`}>{title}</h3>
+            <h4 id={`places-${category}`}>{title}</h4>
             <ul className="posts">
               {venues
                 .filter((v) => v.body.fields.category === category)
@@ -56,6 +59,11 @@ export function Places(ctx: SectionProps) {
                           <strong>{f.name}</strong>
                         </p>
                         {f.address && <p className="text">{f.address}</p>}
+                        {f.geo && (
+                          <p className="meta">
+                            {f.geo.lat}, {f.geo.lng}
+                          </p>
+                        )}
                         {f.url && (
                           <p className="text">
                             {link ? (
@@ -69,14 +77,18 @@ export function Places(ctx: SectionProps) {
                         )}
                         {f.notes && <p className="text">{f.notes}</p>}
                         <Byline of={v} data={data}>
-                          {" · "}
-                          <button type="button" className="link" onClick={() => setEditing(v.id)} aria-label={`Edit ${f.name}`} disabled={write.busy}>
-                            Edit
-                          </button>
-                          {" · "}
-                          <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, v.id))} aria-label={`Delete ${f.name}`} disabled={write.busy}>
-                            Delete
-                          </button>
+                          {!reads && (
+                            <>
+                              {" · "}
+                              <button type="button" className="link" onClick={() => setEditing(v.id)} aria-label={`Edit ${f.name}`} disabled={write.busy}>
+                                Edit
+                              </button>
+                              {" · "}
+                              <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, v.id))} aria-label={`Delete ${f.name}`} disabled={write.busy}>
+                                Delete
+                              </button>
+                            </>
+                          )}
                         </Byline>
                         <Reactions of={v.id} ctx={ctx} />
                         <Comments of={v.id} ctx={ctx} />
@@ -89,7 +101,7 @@ export function Places(ctx: SectionProps) {
         ))
       )}
       {/* Keyed by what it edits: another place, or none, is another form. */}
-      <VenueForm key={edited?.id ?? "new"} ctx={ctx} venue={edited} onDone={() => setEditing(undefined)} />
+      {!reads && <VenueForm key={edited?.id ?? "new"} ctx={ctx} venue={edited} onDone={() => setEditing(undefined)} />}
     </>
   );
 }
@@ -102,14 +114,20 @@ function VenueForm({ ctx, venue, onDone }: { ctx: SectionProps; venue: Typed<"Ve
   const [address, setAddress] = useState(was?.address ?? "");
   const [url, setUrl] = useState(was?.url ?? "");
   const [notes, setNotes] = useState(was?.notes ?? "");
+  // Where it is, as two numbers: there is no map to pick it on yet.
+  const [lat, setLat] = useState(was?.geo ? String(was.geo.lat) : "");
+  const [lng, setLng] = useState(was?.geo ? String(was.geo.lng) : "");
   const [problem, setProblem] = useState<string | undefined>();
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setProblem("The place needs a name.");
+    const typed = [lat, lng].map((v) => v.trim().replace(",", "."));
+    if ((typed[0] === "") !== (typed[1] === "")) return setProblem("A position is a latitude and a longitude: give both, or neither.");
+    const geo = typed[0] === "" ? undefined : { lat: Number(typed[0]), lng: Number(typed[1]) };
+    if (geo && (!Number.isFinite(geo.lat) || !Number.isFinite(geo.lng))) return setProblem("A latitude and a longitude are numbers, like 52.3623 and 4.8838.");
     setProblem(undefined);
-    // What the form does not show, the position, stays as it was.
-    const fields: Fields["Venue"] = { ...was, name: name.trim(), category, address: address.trim(), url: url.trim(), notes: notes.trim() };
+    const fields: Fields["Venue"] = { name: name.trim(), category, address: address.trim(), geo, url: url.trim(), notes: notes.trim() };
     const value = body("Venue", fields);
     const saved = await write.run(() => (venue ? client.core.editObject(groupId, venue.id, value) : client.core.createObject(groupId, undefined, value)));
     if (!saved) return;
@@ -117,6 +135,8 @@ function VenueForm({ ctx, venue, onDone }: { ctx: SectionProps; venue: Typed<"Ve
       onDone();
     } else {
       setName("");
+      setLat("");
+      setLng("");
       setAddress("");
       setUrl("");
       setNotes("");
@@ -144,6 +164,14 @@ function VenueForm({ ctx, venue, onDone }: { ctx: SectionProps; venue: Typed<"Ve
       <label>
         Address
         <input value={address} onChange={(e) => setAddress(e.target.value)} disabled={write.busy} />
+      </label>
+      <label>
+        Latitude
+        <input value={lat} onChange={(e) => setLat(e.target.value)} inputMode="decimal" placeholder="52.3623" disabled={write.busy} />
+      </label>
+      <label>
+        Longitude
+        <input value={lng} onChange={(e) => setLng(e.target.value)} inputMode="decimal" placeholder="4.8838" disabled={write.busy} />
       </label>
       <label>
         Link

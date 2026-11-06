@@ -2,11 +2,14 @@ import { type FormEvent, useState } from "react";
 import type { Client, GroupView } from "../core";
 import { useLinkClick } from "../router";
 import type { SyncState } from "../sync";
+import { Unread } from "./Unread";
 import { useRead, useWrite } from "./use";
 
 interface GroupRow extends GroupView {
   /** The profile's name, when the device can read it. */
   name: string | undefined;
+  /** What changed in it since this device last looked, as the core counts it. */
+  unread: number;
 }
 
 /** The group's profile, the first object in every group. */
@@ -28,9 +31,11 @@ export function nested<T extends GroupView>(groups: T[]): { group: T; depth: num
 export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
   const read = useRead(
     sync,
-    async (): Promise<GroupRow[]> => {
-      const views = await client.core.listGroups();
-      return Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g) })));
+    async (): Promise<{ rows: GroupRow[]; fresh: boolean }> => {
+      // The server's list, or what the browser last heard of it when the server cannot be reached.
+      const known = await client.core.knownGroups();
+      const unread = new Map((await client.core.unreadCounts()).map((u) => [u.group_id, u.total]));
+      return { rows: await Promise.all(known.groups.map(async (g) => ({ ...g, name: await groupName(client, g), unread: unread.get(g.id) ?? 0 }))), fresh: known.fresh };
     },
     [client],
   );
@@ -38,7 +43,7 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
   const [name, setName] = useState("");
   const [link, setLink] = useState("");
   const onLink = useLinkClick();
-  const groups = read.data;
+  const groups = read.data?.rows;
   const error = write.error ?? read.error;
   const busy = write.busy;
 
@@ -64,6 +69,7 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
     <>
       <h1>Groups</h1>
       {error && <p className="notice-error">{error}</p>}
+      {read.data?.fresh === false && <p className="notice">As this browser last heard it: the server could not be reached.</p>}
       {groups === undefined ? (
         <p className="notice">Loading…</p>
       ) : groups.length === 0 ? (
@@ -75,6 +81,7 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
               <a href={`/g/${g.id}`} onClick={onLink}>
                 {g.name ?? <span className="notice">{g.holds_keys ? "Unnamed group" : "Waiting for a member to approve this browser"}</span>}
               </a>
+              <Unread count={g.unread} />
               <span className="meta">{[depth > 0 ? "subgroup" : "", g.phase === "holder" ? "" : g.phase === "catching_up" ? "catching up" : g.holds_keys ? "new" : "no key yet"].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
