@@ -23,8 +23,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::Membership;
-use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, PendingRequestView, SyncReport};
-use crate::harness::ModelServer;
+use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, NoteSession, PendingRequestView, SyncReport};
+use crate::harness::{ModelServer, ServerPart};
 use crate::kratos::{Identity, LoginStart};
 use crate::shell::{Clock, DeviceKey, Random, Secrets, SoftwareDeviceKey, Storage};
 use crate::transport::{Header, Request, Response, Transport, TransportError};
@@ -134,6 +134,27 @@ export interface Membership {
     joined_at_ms: number;
 }
 
+/** Who is signed in, as far as the device knows (`knownSession`). */
+export interface KnownSession {
+    identity: Identity;
+    /** The server said so just now; otherwise this is who the kept session last signed in as, and it could not be reached. */
+    fresh: boolean;
+}
+
+/** The groups the user is in, as far as the device knows (`knownGroups`). */
+export interface KnownGroups {
+    groups: GroupView[];
+    /** The server said so just now; otherwise this is what it said last, and it could not be reached. */
+    fresh: boolean;
+}
+
+/** A group's members, as far as the device knows (`knownMembers`). */
+export interface KnownMembers {
+    members: Membership[];
+    /** The server said so just now; otherwise this is what it said last, and it could not be reached. */
+    fresh: boolean;
+}
+
 /** A device that holds a group's keys. */
 export interface DeviceView {
     device_id: string;
@@ -201,6 +222,46 @@ export interface SyncReport {
     retention_swept: RetentionSweep[];
     /** Groups this device holds that are not the user's any more, told once per run; what it holds of them stays until `forgetGroup`. */
     groups_gone: GoneGroup[];
+    /** Writes the server refused for good; they left the outbox. What may still land (an outage) stays in it. */
+    writes_refused: RefusedWrite[];
+    /** Objects another device misses the file of and this one holds: where the shell still has the bytes, `supplyFile` puts the file back. */
+    files_wanted: FileWanted[];
+    /** What became of this device's `requestFile`s. */
+    files_answered: FileAnswer[];
+    /** Groups this sync minted the next key generation for, because a member is gone since the last one. */
+    keys_rotated: string[];
+    /** How many files attached with `attachFile` this sync put into the bucket. */
+    files_uploaded: number;
+}
+
+/** An object another device misses the file of (the bucket keeps a file for 28 days). */
+export interface FileWanted {
+    group_id: string;
+    object_id: string;
+    /** The file the object names: its slot, size and hash. */
+    file: FileRef;
+}
+
+/** What became of a `requestFile`. */
+export interface FileAnswer {
+    group_id: string;
+    object_id: string;
+    /** A holder put the file back: download it again. Otherwise nobody did while the relay kept the request (28 days). */
+    restored: boolean;
+}
+
+/**
+ * A write the server refused for good at sync (a member who is a viewer by the time it is pushed, a value the
+ * server will never take): it left the outbox and the object is as the server has it again.
+ */
+export interface RefusedWrite {
+    group_id: string;
+    object_id: string;
+    write: "create" | "edit" | "delete";
+    /** Why, in the server's words. */
+    reason: string;
+    /** What this device had written, for a create and an edit: the words that did not go. */
+    body?: ObjectBody;
 }
 
 /** A group this device holds rows or keys of that is not the user's any more. */
@@ -217,12 +278,34 @@ export interface RetentionSweep {
     messages: number;
 }
 
+/**
+ * A note open in an editor (`openNote`, `saveNoteSession`): the session to continue from and the text the
+ * editor shows from here on.
+ */
+export interface NoteSession {
+    /** What the text stands on, kept by the core while the page lives: hand it to the next `saveNoteSession`. */
+    session_id: string;
+    /** The note with everything this device holds merged in. */
+    text: string;
+    /** Whether the save wrote a `note_update`; false from `openNote`. */
+    saved: boolean;
+    /** Whether `text` differs from the text handed in: someone else's change is in it. */
+    merged: boolean;
+}
+
+/** A part of the model server a test takes down by itself (`ModelServer.setOutageOf`). */
+export type ServerPart = "group" | "relay" | "device" | "storage" | "bucket" | "kratos";
+
 /** A file in the bucket, inside its object's value. Byte fields cross as number arrays. */
 export interface FileRef {
     slot: string;
     sha256: number[];
     size: number;
     content_key: number[];
+    /** The file's name as its uploader had it; set it on what `uploadFile` answers. Empty or absent when none was given. */
+    name?: string;
+    /** The file's media type (`application/pdf`); set it on what `uploadFile` answers. Empty or absent when unknown. */
+    media_type?: string;
 }
 
 export type ObjectTypeName =
@@ -724,13 +807,23 @@ fn pending_to_js(p: &PendingRequestView) -> JsValue {
         .done()
 }
 
-fn report_to_js(r: &SyncReport) -> JsValue {
+fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
     let invalid: Array = r.invalid.iter().map(|w| Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("reason", w.reason.as_str()).done()).collect();
     let pins: Array = r.pin_alerts.iter().map(|p| Obj::new().id("device_id", p.device_id).set("pinned", p.pinned.as_str()).set("offered", p.offered.as_str()).done()).collect();
     let dropped: Array = r.edits_dropped.iter().map(|d| Obj::new().id("group_id", d.group_id).id("object_id", d.object_id).done()).collect();
     let gone: Array = r.groups_gone.iter().map(|g| Obj::new().id("group_id", g.group_id).set("deleted", g.deleted).done()).collect();
     let swept: Array = r.retention_swept.iter().map(|w| Obj::new().id("group_id", w.group_id).set("messages", f64::from(w.messages)).done()).collect();
-    Obj::new()
+    let refused = Array::new();
+    for w in &r.writes_refused {
+        let body = w.body.as_ref().map(serialize).transpose()?;
+        refused.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("write", w.write.as_str()).set("reason", w.reason.as_str()).opt("body", body).done());
+    }
+    let wanted = Array::new();
+    for w in &r.files_wanted {
+        wanted.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("file", serialize(&w.file)?).done());
+    }
+    let answered: Array = r.files_answered.iter().map(|a| Obj::new().id("group_id", a.group_id).id("object_id", a.object_id).set("restored", a.restored).done()).collect();
+    Ok(Obj::new()
         .ids("changed", &r.changed)
         .ids("keys_received", &r.keys_received)
         .ids("started_over", &r.started_over)
@@ -741,7 +834,16 @@ fn report_to_js(r: &SyncReport) -> JsValue {
         .set("edits_dropped", dropped)
         .set("retention_swept", swept)
         .set("groups_gone", gone)
-        .done()
+        .set("writes_refused", refused)
+        .set("files_wanted", wanted)
+        .set("files_answered", answered)
+        .ids("keys_rotated", &r.keys_rotated)
+        .set("files_uploaded", f64::from(r.files_uploaded))
+        .done())
+}
+
+fn note_session_to_js(n: &NoteSession) -> JsValue {
+    Obj::new().id("session_id", n.session_id).set("text", n.text.as_str()).set("saved", n.saved).set("merged", n.merged).done()
 }
 
 fn export_to_js(e: &crate::export::ExportBundle) -> JsValue {
@@ -885,6 +987,18 @@ impl WasmCore {
         Ok(self.inner.restore_session().await.map_err(js_error)?.map_or(JsValue::UNDEFINED, |i| identity_to_js(&i)))
     }
 
+    /// Who the kept session signs in as: from the server when it answers,
+    /// otherwise who it last said, `fresh` saying which, so the page opens
+    /// on what the browser holds without a network. Undefined when there
+    /// is no session or the server says it is over (which signs out).
+    #[wasm_bindgen(js_name = knownSession, unchecked_return_type = "KnownSession | undefined")]
+    pub async fn known_session(&self) -> Result<JsValue, JsValue> {
+        Ok(match self.inner.known_session().await.map_err(js_error)? {
+            Some(known) => Obj::new().set("identity", identity_to_js(&known.identity)).set("fresh", known.fresh).done(),
+            None => JsValue::UNDEFINED,
+        })
+    }
+
     /// Starts a native sign-in that returns to `returnTo` (the phones'
     /// flow; the browser is sent to Kratos's `/self-service/login/browser`).
     #[wasm_bindgen(js_name = startLogin, unchecked_return_type = "LoginStart")]
@@ -927,6 +1041,23 @@ impl WasmCore {
     #[wasm_bindgen(js_name = listGroups, unchecked_return_type = "GroupView[]")]
     pub async fn list_groups(&self) -> Result<JsValue, JsValue> {
         Ok(list(&self.inner.list_groups().await.map_err(js_error)?, group_to_js))
+    }
+
+    /// The groups the user is in, from the server when it answers and
+    /// otherwise as it last listed them, `fresh` saying which: the
+    /// caller's role in each is there without a network.
+    #[wasm_bindgen(js_name = knownGroups, unchecked_return_type = "KnownGroups")]
+    pub async fn known_groups(&self) -> Result<JsValue, JsValue> {
+        let known = self.inner.known_groups().await.map_err(js_error)?;
+        Ok(Obj::new().set("groups", list(&known.groups, group_to_js)).set("fresh", known.fresh).done())
+    }
+
+    /// A group's members, from the server when it answers and otherwise
+    /// as it last listed them to this device, `fresh` saying which.
+    #[wasm_bindgen(js_name = knownMembers, unchecked_return_type = "KnownMembers")]
+    pub async fn known_members(&self, group_id: String) -> Result<JsValue, JsValue> {
+        let known = self.inner.known_members(id(&group_id, "groupId")?).await.map_err(js_error)?;
+        Ok(Obj::new().set("members", list(&known.members, membership_to_js)).set("fresh", known.fresh).done())
     }
 
     /// A new group, or a subgroup of `parentGroupId`: created on the
@@ -975,8 +1106,10 @@ impl WasmCore {
     }
 
     /// Adds a member of the parent group to a subgroup, as `member` or
-    /// `viewer`, without an invite. Their devices ask for its keys at their
-    /// next sync.
+    /// `viewer`, without an invite. Their devices that hold the parent's
+    /// key get the subgroup's keys without anyone approving: at once when
+    /// this device made the subgroup, otherwise after their next sync and
+    /// a holder's.
     #[wasm_bindgen(js_name = addMember, unchecked_return_type = "Membership")]
     pub async fn add_member(&self, group_id: String, user_id: String, role: String) -> Result<JsValue, JsValue> {
         Ok(membership_to_js(&self.inner.add_member(id(&group_id, "groupId")?, id(&user_id, "userId")?, role).await.map_err(js_error)?))
@@ -1029,7 +1162,9 @@ impl WasmCore {
         Ok(join_to_js(&self.inner.join(link).await.map_err(js_error)?))
     }
 
-    /// The key requests this device may approve.
+    /// The key requests this device may approve: the ones that need a
+    /// person. A subgroup's request from a device that holds the parent's
+    /// key is answered here and is not in the list.
     #[wasm_bindgen(js_name = pendingKeyRequests, unchecked_return_type = "PendingRequestView[]")]
     pub async fn pending_key_requests(&self) -> Result<JsValue, JsValue> {
         Ok(list(&self.inner.pending_key_requests().await.map_err(js_error)?, pending_to_js))
@@ -1064,7 +1199,7 @@ impl WasmCore {
     /// a member and the device holds none.
     #[wasm_bindgen(unchecked_return_type = "SyncReport")]
     pub async fn sync(&self) -> Result<JsValue, JsValue> {
-        Ok(report_to_js(&self.inner.sync().await.map_err(js_error)?))
+        report_to_js(&self.inner.sync().await.map_err(js_error)?)
     }
 
     // ---- Objects ----
@@ -1073,6 +1208,15 @@ impl WasmCore {
     #[wasm_bindgen(js_name = listObjects, unchecked_return_type = "ObjectView[]")]
     pub async fn list_objects(&self, group_id: String) -> Result<JsValue, JsValue> {
         serialize(&self.inner.list_objects(id(&group_id, "groupId")?).await)
+    }
+
+    /// The live objects of the types named (as `ObjectBody` has them;
+    /// none is every type) and, with `parentId`, under that parent: one
+    /// section's objects, without opening the rest of the group.
+    #[wasm_bindgen(js_name = listObjectsOf, unchecked_return_type = "ObjectView[]")]
+    pub async fn list_objects_of(&self, group_id: String, #[wasm_bindgen(unchecked_param_type = "ObjectTypeName[] | undefined")] object_types: JsValue, parent_id: Option<String>) -> Result<JsValue, JsValue> {
+        let object_types: Vec<String> = if object_types.is_undefined() || object_types.is_null() { Vec::new() } else { deserialize(object_types, "objectTypes")? };
+        serialize(&self.inner.list_objects_of(id(&group_id, "groupId")?, object_types, opt_id(parent_id, "parentId")?).await.map_err(js_error)?)
     }
 
     /// One object, if held and readable.
@@ -1134,6 +1278,14 @@ impl WasmCore {
     #[wasm_bindgen(js_name = generalPoolId)]
     pub fn general_pool_id(&self, group_id: String) -> Result<String, JsValue> {
         Ok(self.inner.general_pool_id(id(&group_id, "groupId")?).to_string())
+    }
+
+    /// Makes sure the group's general expense pool exists, written with
+    /// the title "General" when this device holds none, and answers its
+    /// id: what a shell calls before it writes into the general pool.
+    #[wasm_bindgen(js_name = ensureGeneralPool, unchecked_return_type = "string")]
+    pub async fn ensure_general_pool(&self, group_id: String) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_str(&self.inner.ensure_general_pool(id(&group_id, "groupId")?).await.map_err(js_error)?.to_string()))
     }
 
     // ---- The derivations ----
@@ -1266,6 +1418,31 @@ impl WasmCore {
         Ok(JsValue::from_bool(self.inner.save_note(id(&group_id, "groupId")?, id(&note_id, "noteId")?, text).await.map_err(js_error)?))
     }
 
+    /// Opens a note for an editor that may stay open across syncs: its
+    /// text now, and a session that remembers what that text stands on.
+    #[wasm_bindgen(js_name = openNote, unchecked_return_type = "NoteSession")]
+    pub async fn open_note(&self, group_id: String, note_id: String) -> Result<JsValue, JsValue> {
+        Ok(note_session_to_js(&self.inner.open_note(id(&group_id, "groupId")?, id(&note_id, "noteId")?).await.map_err(js_error)?))
+    }
+
+    /// Saves what the editor holds as an update against what its session
+    /// stands on, never against what a sync brought since. Answers the
+    /// note as it is now as a session to continue from: show its `text`
+    /// and hand its `session_id` to the next save. The session handed in
+    /// stays good, standing on what it just saved: an editor whose person
+    /// typed on while the call ran keeps it and saves again.
+    #[wasm_bindgen(js_name = saveNoteSession, unchecked_return_type = "NoteSession")]
+    pub async fn save_note_session(&self, session_id: String, text: String) -> Result<JsValue, JsValue> {
+        Ok(note_session_to_js(&self.inner.save_note_session(id(&session_id, "sessionId")?, text).await.map_err(js_error)?))
+    }
+
+    /// Ends a note session.
+    #[wasm_bindgen(js_name = closeNoteSession, unchecked_return_type = "undefined")]
+    pub async fn close_note_session(&self, session_id: String) -> Result<JsValue, JsValue> {
+        self.inner.close_note_session(id(&session_id, "sessionId")?).await;
+        Ok(done())
+    }
+
     // ---- Files ----
 
     /// Encrypts and uploads a file into an object's slot; the reference
@@ -1275,7 +1452,39 @@ impl WasmCore {
         serialize(&self.inner.upload_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, slot, bytes).await.map_err(js_error)?)
     }
 
-    /// Downloads and decrypts a file of an object.
+    /// Attaches a file to an object with or without a network: seals it,
+    /// answers its reference at once and keeps the sealed bytes for the
+    /// next sync to upload. Until the file is in the bucket the write of
+    /// the object that names it waits in the outbox, and `downloadFile`
+    /// answers the file from the browser's storage.
+    #[wasm_bindgen(js_name = attachFile, unchecked_return_type = "FileRef")]
+    pub async fn attach_file(&self, group_id: String, object_id: String, slot: String, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.attach_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, slot, bytes).await.map_err(js_error)?)
+    }
+
+    /// Asks the group's other devices for an object's file, after
+    /// `downloadFile` rejected with `not_found` (the bucket keeps a file
+    /// for 28 days). True when holders were asked: a later sync names the
+    /// object in `files_answered`. False when no other device holds the
+    /// group.
+    #[wasm_bindgen(js_name = requestFile, unchecked_return_type = "boolean")]
+    pub async fn request_file(&self, group_id: String, object_id: String) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_bool(self.inner.request_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?).await.map_err(js_error)?))
+    }
+
+    /// Puts an object's file back into the bucket for the devices that
+    /// asked (`files_wanted`): `bytes` are the file as `downloadFile`
+    /// answered it. Rejects with `crypto` for bytes that are not that
+    /// file. True when this device uploaded it and answered the requests;
+    /// false when there was none to answer and nothing was sent.
+    #[wasm_bindgen(js_name = supplyFile, unchecked_return_type = "boolean")]
+    pub async fn supply_file(&self, group_id: String, object_id: String, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
+        Ok(JsValue::from_bool(self.inner.supply_file(id(&group_id, "groupId")?, id(&object_id, "objectId")?, bytes).await.map_err(js_error)?))
+    }
+
+    /// Downloads and decrypts a file of an object. Rejects with
+    /// `not_found` when the bucket does not have the file, `unavailable`
+    /// when it could not be reached.
     #[wasm_bindgen(js_name = downloadFile, unchecked_return_type = "Uint8Array")]
     pub async fn download_file(&self, group_id: String, object_id: String, #[wasm_bindgen(unchecked_param_type = "FileRef")] file: JsValue) -> Result<JsValue, JsValue> {
         let file = deserialize(file, "file")?;
@@ -1359,10 +1568,23 @@ impl WasmModelServer {
         Ok(())
     }
 
+    /// The server ends a session: the token signs in as nobody from now on.
+    #[wasm_bindgen(js_name = signOut)]
+    pub fn sign_out(&self, token: String) {
+        self.inner.sign_out(token)
+    }
+
     /// Whether a blob is in the bucket.
     #[wasm_bindgen(js_name = hasBlob)]
     pub fn has_blob(&self, key: String) -> bool {
         self.inner.has_blob(key)
+    }
+
+    /// The bucket's lifecycle rule, run once: every file uploaded 28 days
+    /// ago or longer on the server's clock (`advance`) is gone.
+    #[wasm_bindgen(js_name = expireFiles)]
+    pub fn expire_files(&self) {
+        self.inner.expire_files()
     }
 
     /// Moves the relay's clock forward.
@@ -1375,10 +1597,36 @@ impl WasmModelServer {
         self.inner.sweep()
     }
 
-    /// The network is down (every call fails) or back.
+    /// The relay and the device service are down (their calls answer
+    /// `unavailable`) or back: what stops a sync. The rest keeps
+    /// answering; `setOutageOf` takes one part down, `setOffline` all.
     #[wasm_bindgen(js_name = setOutage)]
     pub fn set_outage(&self, outage: bool) {
         self.inner.set_outage(outage)
+    }
+
+    /// One part of the server is down or back: a service answers
+    /// `unavailable`, the bucket and Kratos HTTP 503.
+    #[wasm_bindgen(js_name = setOutageOf)]
+    pub fn set_outage_of(&self, #[wasm_bindgen(unchecked_param_type = "ServerPart")] part: String, outage: bool) -> Result<(), JsValue> {
+        let part = match part.as_str() {
+            "group" => ServerPart::Group,
+            "relay" => ServerPart::Relay,
+            "device" => ServerPart::Device,
+            "storage" => ServerPart::Storage,
+            "bucket" => ServerPart::Bucket,
+            "kratos" => ServerPart::Kratos,
+            other => return Err(invalid(&format!("no such part of the server: {other:?}"))),
+        };
+        self.inner.set_outage_of(part, outage);
+        Ok(())
+    }
+
+    /// The device has no network: no request gets an answer at all, the
+    /// sign-in, the bucket and every service alike.
+    #[wasm_bindgen(js_name = setOffline)]
+    pub fn set_offline(&self, offline: bool) {
+        self.inner.set_offline(offline)
     }
 
     /// The transport seam: one request, answered by the models.

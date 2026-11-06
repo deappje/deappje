@@ -129,7 +129,7 @@ A spike that answers no changes the decision it tests in this file before code f
 
 | # | What | State |
 |---|---|---|
-| P1 | `basable-maps`: the repository, its Basable project with object storage, the tool and a first planet build published, the fonts, icons and presets, the crate released | not started; its own plan, in its own repository |
+| P1 | `basable-maps`: the repository, its Basable project with object storage, the tool and a first planet build published, the fonts, icons and presets, the crate released | not started; planned in the platform's repository, `docs/todo/basable-maps-plan.md` (2026-11-06) |
 | P2 | A browser of another project may read `basable-maps`' bucket. Today the platform's bucket CORS admits only the bucket's own environment. Either the platform lets a project open its public bucket's reads to any origin (the data is public; a platform change), or `basable-maps` answers tiles from an endpoint of its own with open cross-origin access. The phones need neither. | open: the platform's owner's call. The plan's default is the platform change, which keeps the map free of any server. |
 
 ## Order

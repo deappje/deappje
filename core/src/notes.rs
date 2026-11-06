@@ -111,14 +111,29 @@ impl NoteDoc {
 }
 
 impl Syncer<'_> {
+    /// The live `note_update` children of a note the device holds: what a
+    /// note's body stands on at this moment.
+    pub fn note_updates(&self, group_id: Uuid, note_id: Uuid) -> Vec<Uuid> {
+        let Some(group) = self.store.group(group_id) else { return Vec::new() };
+        group.children_of(note_id).into_iter().filter(|child| group.rows.get(child).and_then(|r| r.object_type) == Some(ObjectType::NoteUpdate)).collect()
+    }
+
     /// Opens a note's body: every live `note_update` child the device can
     /// read, applied in any order. A child that does not parse is skipped:
     /// it is some other device's corrupt write, not this note's end.
     pub fn open_note(&mut self, group_id: Uuid, note_id: Uuid) -> Result<NoteDoc, SyncError> {
+        self.open_note_on(group_id, note_id, None)
+    }
+
+    /// Opens a note's body as it was on a base: only the `note_update`
+    /// children named (those of them the device still holds), or with no
+    /// base all of them. What an editor that stayed open across a sync
+    /// diffs its text against: the body it started from, not the one the
+    /// sync brought.
+    pub fn open_note_on(&mut self, group_id: Uuid, note_id: Uuid, base: Option<&std::collections::BTreeSet<Uuid>>) -> Result<NoteDoc, SyncError> {
         let mut doc = NoteDoc::new(self.rng);
-        let children: Vec<Uuid> = self.store.group(group_id).map(|g| g.children_of(note_id)).unwrap_or_default();
-        for child in children {
-            if self.store.row(group_id, child).and_then(|r| r.object_type) != Some(ObjectType::NoteUpdate) {
+        for child in self.note_updates(group_id, note_id) {
+            if base.is_some_and(|b| !b.contains(&child)) {
                 continue;
             }
             let Some(plain) = self.read(group_id, child)? else { continue };
