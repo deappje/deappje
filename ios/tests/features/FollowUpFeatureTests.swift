@@ -358,6 +358,52 @@ final class FollowUpFeatureTests: XCTestCase {
         XCTAssertNil(money.snapshot[share]?.body.ticketShare?.file)
     }
 
+    func testF36FilesAndWhoSendsThem() async throws {
+        let (a, _, g) = try await pair("Album")
+        let (userV, _, _) = world.users()
+        let v = try await world.phone(userV)
+        try await addMember(a, v, g, role: "viewer")
+        let picture = try Media.prepare(try testImage(), quality: .standard)
+
+        // A viewer is offered no composer, and the core takes neither the
+        // post nor a file from one: nothing waits, nothing reaches the bucket.
+        let modelV = await appModel(v)
+        let viewer = TimelineModel(context: modelV.context(for: g))
+        XCTAssertFalse(viewer.context.canWrite)
+        let refused = await failure { try await viewer.post("Not mine to write", photos: [picture]) }
+        XCTAssertEqual(refused?.kind, "forbidden")
+        let file = await failure { try await v.core.attachFile(groupId: g, objectId: a.core.groupProfileId(groupId: g), slot: "full", bytes: picture.full) }
+        XCTAssertEqual(file?.kind, "forbidden")
+        await viewer.load()
+        XCTAssertEqual(viewer.posts, [])
+        XCTAssertEqual(v.storage.keys(prefix: "f/"), [])
+
+        // A member's photo lands, and the viewer sees it full size. Its
+        // reference says what the file is called and what kind it is.
+        let modelA = await appModel(a)
+        let timeline = TimelineModel(context: modelA.context(for: g))
+        let posted = try await timeline.post("From the top", photos: [picture])
+        await modelV.sync()
+        await viewer.load()
+        let photo = try XCTUnwrap(viewer.photos(of: posted).first)
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(photo.id)/full"))
+        let seen = try await viewer.fullImage(of: photo.id)
+        XCTAssertEqual(seen, picture.full)
+        XCTAssertEqual(photo.body.photo?.full?.name, "photo.jpg")
+        XCTAssertEqual(photo.body.photo?.full?.mediaType, "image/jpeg")
+
+        // Made a member, the same post goes.
+        try await a.core.setMemberRole(groupId: g, userId: v.userId, role: "member")
+        await modelV.sync()
+        let promoted = TimelineModel(context: modelV.context(for: g))
+        XCTAssertTrue(promoted.context.canWrite)
+        let own = try await promoted.post("Now mine to write", photos: [picture])
+        XCTAssertNil(promoted.lastError)
+        let ownPhoto = try XCTUnwrap(promoted.photos(of: own).first)
+        XCTAssertEqual(ownPhoto.pending, false)
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(ownPhoto.id)/full"))
+    }
+
     func testF37AFileTheServerLetGo() async throws {
         let (a, b, g) = try await pair("Concert")
         let modelA = await appModel(a)
