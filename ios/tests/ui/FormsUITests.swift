@@ -95,6 +95,47 @@ final class FormsUITests: XCTestCase {
         shot("approvals-not-a-code")
     }
 
+    func testARefusedWriteIsToldWithItsWords() {
+        launch("-state", "refused")
+        wait(text(containing: "Your new post in Weekend crew was not sent"), "the refused post, told")
+        wait(text(containing: "We leave at nine, bring the big tent"), "the words that did not go")
+        wait(text(containing: "Your change to a list in Weekend crew was not kept"), "the refused change, told")
+        shot("refused-writes")
+        app.buttons["Copy what you wrote"].firstMatch.tap()
+        app.buttons["Dismiss"].firstMatch.tap()
+        sleep(1)
+        shot("refused-writes-one-dismissed")
+    }
+
+    func testTheAppOpensWithoutAServer() {
+        launch("-state", "offline")
+        wait(app.staticTexts["Weekend crew"], "the group as the phone last heard it")
+        wait(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Offline")).firstMatch, "the offline footer")
+        shot("offline-start")
+        app.staticTexts["Weekend crew"].tap()
+        // The group as the phone holds it, and a member may still write.
+        wait(text(containing: "You made the pool Ski trip"), "the group's activity as the phone holds it")
+        wait(field("Write a post"), "the composer")
+        shot("offline-group")
+    }
+
+    func testTheNoteEditor() {
+        launch("-screen", "note")
+        let editor = app.textViews["Note"]
+        guard wait(editor, "the note's text") else { return }
+        shot("note")
+        editor.tap()
+        editor.typeText("Bring sunscreen. ")
+        // The editor saves two seconds after the last key and syncs; what
+        // is typed after that goes on where the person was.
+        sleep(4)
+        editor.typeText("And a hat.")
+        sleep(4)
+        shot("note-typed")
+        let value = editor.value as? String ?? ""
+        XCTAssertTrue(value.contains("Bring sunscreen. And a hat."), "the note reads: \(value)")
+    }
+
     func testThePollForm() {
         launch("-section", "polls")
         wait(app.buttons["New poll"], "the new poll button")

@@ -36,6 +36,78 @@ final class FollowUpFeatureTests: XCTestCase {
 
     private let lastHeard = "Offline. This is what the phone last heard. What you write is kept and sent when the connection is back."
 
+    func testF18PartsOfTheServerDown() async throws {
+        let (a, b, g) = try await pair("Flaky")
+        let modelA = await appModel(a)
+        let timeline = TimelineModel(context: modelA.context(for: g))
+        let picture = try Media.prepare(try testImage(), quality: .standard)
+        let first = try await timeline.post("Before anything broke", photos: [picture])
+        let firstPhoto = try XCTUnwrap(timeline.photos(of: first).first)
+        XCTAssertNil(modelA.lastError)
+
+        // The bucket down: a post with a photo is written all the same and
+        // the sync is no outage, but the file waits, and with it the photo
+        // that names it. The screen says part of the sync is tried again.
+        world.server.setOutageOf(part: .bucket, outage: true)
+        let second = try await timeline.post("While the bucket was down", photos: [picture])
+        let waiting = try XCTUnwrap(timeline.photos(of: second).first)
+        XCTAssertFalse(modelA.offline)
+        XCTAssertEqual(waiting.pending, true)
+        XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
+        let said = try XCTUnwrap(modelA.lastError)
+        XCTAssertTrue(said.hasPrefix("Part of the last sync did not go through. It is tried again at the next one."), said)
+        XCTAssertTrue(said.contains("Flaky"), said)
+        XCTAssertFalse(said.contains(g), "the group by its name, not its id: \(said)")
+        // A file that is there is not told gone while the bucket is down:
+        // the photo says it could not be fetched, and nobody is asked.
+        var fetchFailure: Error?
+        do {
+            _ = try await timeline.fullImage(of: firstPhoto.id)
+        } catch {
+            fetchFailure = error
+        }
+        XCTAssertNotNil(fetchFailure)
+        XCTAssertFalse(fetchFailure is FileGone)
+        XCTAssertTrue(ErrorText.isOutage(try XCTUnwrap(fetchFailure)))
+        // The bucket back: the next sync sends the file and the photo.
+        world.server.setOutageOf(part: .bucket, outage: false)
+        await modelA.sync()
+        XCTAssertNil(modelA.lastError)
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
+        await timeline.load()
+        XCTAssertEqual(timeline.photos(of: second).first?.pending, false)
+
+        // The relay down: the groups are still listed fresh, the write
+        // waits, and it lands when the relay is back.
+        world.server.setOutageOf(part: .relay, outage: true)
+        let third = try await timeline.post("While the relay was down")
+        XCTAssertEqual(timeline.posts.first?.id, third)
+        XCTAssertEqual(timeline.posts.first?.pending, true)
+        XCTAssertTrue(modelA.groupsFresh)
+        XCTAssertTrue(modelA.offline || modelA.lastError != nil, "the screen says something is not through")
+        world.server.setOutageOf(part: .relay, outage: false)
+        await modelA.sync()
+        XCTAssertFalse(modelA.offline)
+        XCTAssertNil(modelA.lastError)
+        await timeline.load()
+        XCTAssertEqual(timeline.posts.first?.pending, false)
+
+        // The group service down: offline, on what the phone last heard.
+        world.server.setOutageOf(part: .group, outage: true)
+        await modelA.sync()
+        XCTAssertTrue(modelA.offline)
+        XCTAssertFalse(modelA.groupsFresh)
+        XCTAssertNil(modelA.lastError)
+        XCTAssertEqual(modelA.groupRows.map(\.name), ["Flaky"])
+        world.server.setOutageOf(part: .group, outage: false)
+        await modelA.sync()
+        XCTAssertFalse(modelA.offline)
+        XCTAssertTrue(modelA.groupsFresh)
+        _ = try await b.core.sync()
+        let arrived = await b.core.readObject(groupId: g, id: third)
+        XCTAssertEqual(arrived?.body, .post(Post(text: "While the relay was down")))
+    }
+
     func testF52OfflineStart() async throws {
         let (a, b, g) = try await pair("Camping")
         _ = try await post(a, g, "Tent is packed")
@@ -395,6 +467,45 @@ final class FollowUpFeatureTests: XCTestCase {
         CGImageDestinationAddImage(destination, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return data as Data
+    }
+
+    func testF53AMemberWhoLeft() async throws {
+        let (a, b, g) = try await pair("Leaving")
+        let (userC, _, _) = world.users()
+        let c = try await world.phone(userC)
+        try await addMember(a, c, g)
+        try await syncAll(a, b, c)
+        let modelA = await appModel(a)
+        let modelB = await appModel(b)
+        XCTAssertEqual(a.storage.keys(prefix: "k/\(g)/"), ["k/\(g)/1"])
+
+        // B leaves from the members screen. No screen rotates anything:
+        // A's app syncs as it does on every foreground, and the group has
+        // its next key.
+        let left = await modelB.leaveGroup(g)
+        XCTAssertTrue(left)
+        XCTAssertEqual(b.storage.keys(prefix: "k/\(g)/"), [])
+        await modelA.sync()
+        XCTAssertNil(modelA.lastError)
+        XCTAssertEqual(modelA.notices, [])
+        XCTAssertEqual(a.storage.keys(prefix: "k/\(g)/"), ["k/\(g)/1", "k/\(g)/2"])
+        let members = MembersModel(context: modelA.context(for: g))
+        await members.load()
+        XCTAssertEqual(members.rows.map(\.userId), [a.userId, c.userId])
+
+        // What A writes from then on, C reads after its own sync, and
+        // B's phone holds nothing to read it with.
+        let timeline = TimelineModel(context: modelA.context(for: g))
+        let after = try await timeline.post("After B left")
+        let modelC = await appModel(c)
+        await modelC.sync()
+        XCTAssertEqual(c.storage.keys(prefix: "k/\(g)/"), ["k/\(g)/1", "k/\(g)/2"])
+        let read = await c.core.readObject(groupId: g, id: after)
+        XCTAssertEqual(read?.body, .post(Post(text: "After B left")))
+        await modelB.sync()
+        XCTAssertEqual(modelB.groupRows, [])
+        let unread = await b.core.readObject(groupId: g, id: after)
+        XCTAssertNil(unread)
     }
 
     func testF39OneSectionsObjects() async throws {

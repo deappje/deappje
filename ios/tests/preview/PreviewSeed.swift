@@ -31,6 +31,26 @@ enum PreviewSeed {
         return out as Data
     }
 
+    /// What `-state refused` shows: the signed-in member wrote a post and
+    /// renamed a list without a network, was made a viewer meanwhile, and
+    /// the sync that follows is refused both.
+    @MainActor
+    static func refuse(_ world: World, _ seeded: Seeded, _ model: AppModel) async throws {
+        let g = seeded.group
+        try await seeded.me.core.setMemberRole(groupId: g, userId: seeded.other.userId, role: "admin")
+        world.server.setOffline(offline: true)
+        let timeline = TimelineModel(context: model.context(for: g))
+        _ = try await timeline.post("We leave at nine, bring the big tent")
+        let lists = ListsModel(context: model.context(for: g))
+        await lists.load()
+        if let list = lists.lists.first {
+            try await lists.rename(list.id, title: "Shopping for Saturday")
+        }
+        world.server.setOffline(offline: false)
+        try await seeded.other.core.setMemberRole(groupId: g, userId: seeded.me.userId, role: "viewer")
+        await model.sync()
+    }
+
     @MainActor
     static func make(_ world: World) async throws -> Seeded {
         let (userA, userB, userC) = world.users()

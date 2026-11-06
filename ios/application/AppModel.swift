@@ -51,7 +51,7 @@ public final class AppModel: WakeUpTarget {
     /// person turned that on.
     public let calendarMirror: CalendarMirror
     public private(set) var state: State = .starting
-    /// The groups, as the last `listGroups` had them.
+    /// The groups, as the last `knownGroups` had them: from the server, or as this phone last heard them.
     public private(set) var groups: [GroupView] = []
     /// Each group's name from its profile, where this device can read it.
     public private(set) var groupNames: [Uuid: String] = [:]
@@ -335,7 +335,7 @@ public final class AppModel: WakeUpTarget {
             let report = try await core.sync()
             offline = false
             await register()
-            lastError = report.failed.isEmpty ? nil : report.failed.joined(separator: "\n")
+            lastError = report.failed.isEmpty ? nil : failureText(report.failed)
             for alert in report.pinAlerts {
                 log.error("device \(alert.deviceId) offers key \(alert.offered), pinned \(alert.pinned)")
             }
@@ -370,6 +370,18 @@ public final class AppModel: WakeUpTarget {
                 report(error)
             }
         }
+    }
+
+    /// What the banner says when a sync went through for some groups and
+    /// not for others: that it is tried again, and under it the core's own
+    /// lines, each group by its name where the phone knows it (the core
+    /// names a group by its id).
+    private func failureText(_ failed: [String]) -> String {
+        var lines = failed
+        for (id, name) in groupNames {
+            lines = lines.map { $0.replacingOccurrences(of: id, with: name) }
+        }
+        return (["Part of the last sync did not go through. It is tried again at the next one."] + lines).joined(separator: "\n")
     }
 
     /// What the footer under the screens says while the server cannot be

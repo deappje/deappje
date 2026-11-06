@@ -72,7 +72,7 @@ public final class GroupContext {
     public let core: Core
     public let groupId: Uuid
     public let userId: Uuid
-    /// The signed-in member's role, as the last `listGroups` had it; empty
+    /// The signed-in member's role, as the last `knownGroups` had it; empty
     /// when the server did not say. The group's screen keeps it current.
     public var role: String
     /// What the person set on this device.
@@ -80,7 +80,7 @@ public final class GroupContext {
     /// The files this device keeps a copy of whatever the bucket does:
     /// the tickets its person holds.
     public let pinned: Storage
-    /// The group this one is a subgroup of, as the last `listGroups` had
+    /// The group this one is a subgroup of, as the last `knownGroups` had
     /// it; nil for a group of its own.
     public var parentGroupId: Uuid?
     private let syncNow: @MainActor () async -> Void
