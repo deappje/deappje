@@ -23,6 +23,11 @@ struct MoneyView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        ForEach(money.myNet(in: pool.id), id: \.currency) { mine in
+                            Text(netText(mine.net, mine.currency, of: "You", verb: ("are owed", "owe")))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -69,6 +74,7 @@ public struct PoolView: View {
 
     public var body: some View {
         List {
+            BalancesSection(money: money, poolId: poolId)
             Section("Expenses") {
                 if money.expenses(in: poolId).isEmpty {
                     Text("No expenses yet")
@@ -121,7 +127,9 @@ public struct PoolView: View {
                             Button("Take back out", systemImage: "tray.and.arrow.up") {
                                 Task { try? await money.setArchived(poolId, false) }
                             }
-                        } else {
+                        } else if money.canArchive(poolId) {
+                            // Offered once the core says the pool is
+                            // settled and may be put away.
                             Button("Put away", systemImage: "archivebox") {
                                 Task { try? await money.setArchived(poolId, true) }
                             }
@@ -163,9 +171,63 @@ extension ExpenseKind: @retroactive Identifiable {
 
 /// A day the core keeps as a UTC midnight, as a date to read.
 func dayText(_ ms: Int64) -> String {
-    var style = Date.FormatStyle.dateTime.day().month().year()
-    style.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-    return Date(timeIntervalSince1970: Double(ms) / 1000).formatted(style)
+    Days.text(ms)
+}
+
+/// What someone is owed or owes, in words: the number is the core's `net`
+/// (positive: is owed).
+func netText(_ net: Int64, _ currency: String, of who: String, verb: (String, String) = ("is owed", "owes")) -> String {
+    if net > 0 { return "\(who) \(verb.0) \(MoneyText.format(net, currency))" }
+    if net < 0 { return "\(who) \(verb.1) \(MoneyText.format(-net, currency))" }
+    return "\(who) \(who == "You" ? "are" : "is") square"
+}
+
+/// A pool's balances as the core counts them: per currency the total,
+/// what each member is owed or owes, and the payments that would settle
+/// it, each to be written down once it was made.
+private struct BalancesSection: View {
+    let money: MoneyModel
+    let poolId: Uuid
+
+    var body: some View {
+        if let pool = money.balances(of: poolId) {
+            ForEach(pool.currencies, id: \.currency) { currency in
+                Section {
+                    LabeledContent("Spent", value: MoneyText.format(currency.total, currency.currency))
+                    ForEach(currency.balances, id: \.userId) { balance in
+                        Text(netText(balance.net, currency.currency, of: money.name(of: balance.userId), verb: balance.userId == money.userId ? ("are owed", "owe") : ("is owed", "owes")))
+                    }
+                    ForEach(currency.settleUp, id: \.self) { transfer in
+                        HStack {
+                            Text("\(money.name(of: transfer.from)) \(transfer.from == money.userId ? "pay" : "pays") \(money.name(of: transfer.to, inSentence: true)) \(MoneyText.format(transfer.amount, currency.currency))")
+                            Spacer()
+                            if money.context.canWrite {
+                                Button("Paid") {
+                                    Task { _ = try? await money.record(transfer, in: poolId, currency: currency.currency) }
+                                }
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("Write down that \(money.name(of: transfer.from, inSentence: true)) paid \(money.name(of: transfer.to, inSentence: true))")
+                            }
+                        }
+                    }
+                } header: {
+                    Text(pool.currencies.count > 1 ? "Balances in \(currency.currency)" : "Balances")
+                } footer: {
+                    if currency.settleUp.isEmpty {
+                        Text("Everyone is square.")
+                    } else {
+                        Text("To settle up: when a payment was made, write it down with Paid.")
+                    }
+                }
+            }
+            if !pool.skipped.isEmpty {
+                Section {
+                    Label(pool.skipped.count == 1 ? "One expense does not hold together and is left out of the balances." : "\(pool.skipped.count) expenses do not hold together and are left out of the balances.", systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                }
+            }
+        }
+    }
 }
 
 /// What a split is called.

@@ -8,6 +8,11 @@ import Observation
 @MainActor
 @Observable
 public final class GroupSettingsModel: SectionModel {
+    /// The group's profile.
+    public override var kinds: [ObjectKind] {
+        [.groupProfile]
+    }
+
     /// The choices for how long messages are kept, in months: nil is the
     /// group's default of twelve, 0 keeps them for good.
     public static let retentionChoices: [UInt32?] = [nil, 1, 3, 6, 24, 0]
@@ -15,7 +20,7 @@ public final class GroupSettingsModel: SectionModel {
     /// What a retention choice is called.
     public static func title(ofRetention months: UInt32?) -> String {
         switch months {
-        case nil: "12 months, as a group starts"
+        case nil: "12 months"
         case 0?: "For good"
         case 1?: "1 month"
         case let months?: "\(months) months"

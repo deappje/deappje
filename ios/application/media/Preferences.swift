@@ -46,7 +46,8 @@ public final class MemoryPreferenceStore: PreferenceStore {
 
 /// What a person set on this device, never synced: the upload quality,
 /// for the device and, where they chose one, for a group
-/// (docs/01-deappje/07-shells.md: "This device", "Group settings").
+/// (docs/01-deappje/07-shells.md: "This device", "Group settings"), and
+/// which groups' calendars are mirrored into the phone's own.
 @MainActor
 @Observable
 public final class Preferences {
@@ -81,6 +82,37 @@ public final class Preferences {
     public func setGroupUploadQuality(_ quality: UploadQuality?, for groupId: Uuid) {
         store.set(quality?.rawValue, forKey: "\(Preferences.qualityKey).\(groupId)")
         changes += 1
+    }
+
+    /// Whether a group's calendar is mirrored into this phone's own.
+    public func mirrorsCalendar(_ groupId: Uuid) -> Bool {
+        _ = changes
+        return store.string(forKey: "calendar-mirror.\(groupId)") == "on"
+    }
+
+    /// Turns a group's calendar mirror on or off.
+    public func setMirrorsCalendar(_ on: Bool, for groupId: Uuid) {
+        store.set(on ? "on" : nil, forKey: "calendar-mirror.\(groupId)")
+        changes += 1
+    }
+
+    /// The groups a sync reported gone on the server which this device
+    /// still holds, and whether each was deleted for everyone (true) or
+    /// this member was removed from it (false): told once by the core,
+    /// kept here until the person forgets the group.
+    public var goneGroups: [(groupId: Uuid, deleted: Bool)] {
+        get {
+            _ = changes
+            return (store.string(forKey: "gone-groups") ?? "").split(separator: ",").compactMap { entry in
+                let parts = entry.split(separator: ":")
+                return parts.count == 2 ? (String(parts[0]), parts[1] == "deleted") : nil
+            }
+        }
+        set {
+            let text = newValue.map { "\($0.groupId):\($0.deleted ? "deleted" : "removed")" }.joined(separator: ",")
+            store.set(text.isEmpty ? nil : text, forKey: "gone-groups")
+            changes += 1
+        }
     }
 
     /// What a photo picked for the group is resized to.

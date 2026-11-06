@@ -50,7 +50,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertNil(pollsB.myAnswer(on: choice, option: pub))
         try await pollsB.answer(choice, option: pub, .yes)
         XCTAssertEqual(pollsB.myAnswer(on: choice, option: pub), .yes)
-        XCTAssertNil(pollsB.myAnswer(on: choice, option: club))
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .no, "one who voted and did not pick an option said no to it, by the core's tally")
         let first = try XCTUnwrap(pollsB.myVote(on: choice))
         XCTAssertEqual(pollsB.votes(on: choice).map(\.id), [first.id])
 
@@ -58,7 +58,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         // takes one, in the same vote.
         try await pollsB.answer(choice, option: club, .yes)
         XCTAssertEqual(pollsB.myAnswer(on: choice, option: club), .yes)
-        XCTAssertNil(pollsB.myAnswer(on: choice, option: pub))
+        XCTAssertEqual(pollsB.myAnswer(on: choice, option: pub), .no)
         XCTAssertEqual(pollsB.votes(on: choice).map(\.id), [first.id])
         XCTAssertEqual(pollsB.myVote(on: choice)?.body.vote?.answers, [Answer(optionId: club, answer: .yes)])
         await pollsA.settle()
@@ -82,7 +82,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(pollsB.myAnswer(on: dates, option: day1), .no)
         XCTAssertEqual(pollsB.myAnswer(on: dates, option: day2), .maybe)
         try await pollsB.answer(dates, option: day2, nil)
-        XCTAssertNil(pollsB.myAnswer(on: dates, option: day2))
+        XCTAssertEqual(pollsB.myAnswer(on: dates, option: day2), .no, "an answer taken off is no answer, which the tally counts as no")
         XCTAssertEqual(pollsB.votes(on: dates).count, 1)
         await pollsA.settle()
         XCTAssertEqual(pollsA.votes(on: dates).first?.body.vote?.answers, [Answer(optionId: day1, answer: .no)])
@@ -193,7 +193,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.split, .equal)
         XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.participants, both)
         let pdf = Data("%PDF-1.7 a ticket".utf8)
-        let mine = try await moneyA.addShare(to: concert, holder: userA, file: pdf)
+        let mine = try await moneyA.addShare(to: concert, holder: userA, file: TicketFile(bytes: pdf, name: "concert.pdf", mediaType: "application/pdf"))
         let theirs = try await moneyA.addShare(to: concert, holder: userB)
         let cousin = try await moneyA.addShare(to: concert, holder: nil, name: "Bob's cousin")
         XCTAssertEqual(moneyA.shares(of: concert).map(\.id), [mine, theirs, cousin])
@@ -205,14 +205,25 @@ final class MoreSectionsFeatureTests: XCTestCase {
         let none = try await moneyB.file(of: theirs)
         XCTAssertNil(none)
         // The file arrives later; the share is handed on, and used at the gate.
-        try await moneyA.attachFile(to: theirs, Data("%PDF-1.7 another".utf8))
+        try await moneyA.attachFile(to: theirs, TicketFile(bytes: Data("%PDF-1.7 another".utf8), name: "/Users/anna/Downloads/bob.pdf", mediaType: "application/pdf"))
         await moneyB.settle()
         let arrived = try await moneyB.file(of: theirs)
         XCTAssertEqual(arrived, Data("%PDF-1.7 another".utf8))
+        // The reference says what the file is called and what kind it is
+        // (its name only, never the folder it came from): the phone that
+        // opens it goes by that, not by guessing from the bytes.
+        let reference = try XCTUnwrap(moneyB.snapshot[theirs]?.body.ticketShare?.file)
+        XCTAssertEqual(reference.name, "bob.pdf")
+        XCTAssertEqual(reference.mediaType, "application/pdf")
+        XCTAssertEqual(TicketFile.openingName(for: reference, fallback: "ticket"), "bob.pdf")
+        var nameless = reference
+        nameless.name = ""
+        XCTAssertEqual(TicketFile.openingName(for: nameless, fallback: "ticket"), "ticket.pdf")
         try await moneyB.transfer(cousin, to: userB)
         try await moneyB.setStatus(of: theirs, .used)
         await moneyA.settle()
         XCTAssertEqual(moneyA.snapshot[cousin]?.body.ticketShare, TicketShare(holderUserId: userB, holderName: "", status: .held, file: nil))
+        XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.participants, both, "a plus-one took no part in the expense: nobody to swap")
         XCTAssertEqual(moneyA.snapshot[theirs]?.body.ticketShare?.status, .used)
         XCTAssertNotNil(moneyA.snapshot[theirs]?.body.ticketShare?.file, "a status change keeps the file")
 
@@ -240,12 +251,46 @@ final class MoreSectionsFeatureTests: XCTestCase {
         await moneyB.pinOwnTickets()
         XCTAssertEqual(moneyB.context.pinned.keys(prefix: "\(g)/"), [])
 
+        // A ticket handed from one who took part in the expense to a member
+        // who did not swaps that participant: the ticket and what is owed
+        // for it go together. Handed back, it swaps back.
+        let (userC, _, _) = world.users()
+        let c = try await world.phone(userC)
+        try await addMember(a, c, g)
+        let show = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Show", amount: 4000, paidBy: userA, participants: both, kind: .ticket, date: day(111)))
+        let seat = try await moneyA.addShare(to: show, holder: userB)
+        try await moneyA.transfer(seat, to: userC)
+        XCTAssertEqual(moneyA.snapshot[seat]?.body.ticketShare?.holderUserId, userC)
+        XCTAssertEqual(moneyA.snapshot[show]?.body.expense?.participants.map(\.userId), [userA, userC])
+        await moneyB.settle()
+        XCTAssertEqual(moneyB.snapshot[show]?.body.expense?.participants.map(\.userId), [userA, userC])
+        // To one who takes part already, only the holder changes.
+        try await moneyA.transfer(seat, to: userA)
+        XCTAssertEqual(moneyA.snapshot[show]?.body.expense?.participants.map(\.userId), [userA, userC])
+        XCTAssertEqual(moneyA.snapshot[seat]?.body.ticketShare?.holderUserId, userA)
+
         // Amounts as a person reads and types them; the core keeps minor units.
         let dutch = Locale(identifier: "nl_NL")
+        let american = Locale(identifier: "en_US")
         XCTAssertEqual(MoneyText.minorUnits("12,50", "EUR", locale: dutch), 1250)
         XCTAssertEqual(MoneyText.minorUnits("12", "EUR", locale: dutch), 1200)
         XCTAssertEqual(MoneyText.minorUnits("1500", "JPY", locale: dutch), 1500)
         XCTAssertNil(MoneyText.minorUnits("twelve", "EUR", locale: dutch))
+        XCTAssertNil(MoneyText.minorUnits("", "EUR", locale: dutch))
+        XCTAssertNil(MoneyText.minorUnits("-5", "EUR", locale: dutch))
+        // A point is a decimal separator on a phone that writes a comma,
+        // and the other way round: twelve and a half, never 1250.
+        XCTAssertEqual(MoneyText.minorUnits("12.50", "EUR", locale: dutch), 1250)
+        XCTAssertEqual(MoneyText.minorUnits("12,50", "EUR", locale: american), 1250)
+        XCTAssertEqual(MoneyText.minorUnits("0.5", "EUR", locale: dutch), 50)
+        XCTAssertEqual(MoneyText.minorUnits("1.234,56", "EUR", locale: dutch), 123_456)
+        XCTAssertEqual(MoneyText.minorUnits("1,234.56", "EUR", locale: american), 123_456)
+        XCTAssertEqual(MoneyText.minorUnits("1 234,56", "EUR", locale: dutch), 123_456)
+        XCTAssertEqual(MoneyText.minorUnits("1.234.567", "EUR", locale: dutch), 123_456_700)
+        // Only what can be read both ways goes by the phone's own rules.
+        XCTAssertEqual(MoneyText.minorUnits("1.234", "EUR", locale: dutch), 123_400)
+        XCTAssertEqual(MoneyText.minorUnits("1,234", "EUR", locale: american), 123_400)
+        XCTAssertEqual(MoneyText.minorUnits("1.234", "EUR", locale: american), 123)
         XCTAssertEqual(MoneyText.plain(1250, "EUR", locale: dutch), "12,50")
         XCTAssertEqual(MoneyText.format(3600, "EUR", locale: Locale(identifier: "en_US")), "€36.00")
 
@@ -312,17 +357,39 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(placesA.myReaction(on: noodles)?.body.reaction?.emoji, "🍜")
         XCTAssertEqual(placesB.myReaction(on: noodles)?.body.reaction?.emoji, "👍")
 
-        // An edit moves a venue to its new category; a position another
-        // shell gave it is kept, though this one shows no map.
-        var onTheMap = try XCTUnwrap(placesA.snapshot[pub]?.body.venue)
-        onTheMap.geo = Geo(lat: 52.37, lng: 4.9)
-        try await a.core.editObject(groupId: g, id: pub, body: .venue(onTheMap))
-        await placesA.settle()
-        try await placesA.update(pub, name: "The Pub", category: .bar, address: "1 High Street", url: "https://pub.example", notes: "Loud on Fridays")
+        // An edit moves a venue to its new category. Its position is typed
+        // as coordinates until there is a map to pick it on: both numbers,
+        // or neither; whether they are on the map is the core's to say.
+        let typed = PlacesModel.position(latitude: "52,37", longitude: " 4.9 ")
+        XCTAssertEqual(try typed.get(), Geo(lat: 52.37, lng: 4.9))
+        XCTAssertEqual(try PlacesModel.position(latitude: "", longitude: " ").get(), nil)
+        XCTAssertThrowsError(try PlacesModel.position(latitude: "52.37", longitude: "").get()) { error in
+            XCTAssertEqual(error as? FormProblem, FormProblem("Give both a latitude and a longitude, as numbers, or neither."))
+        }
+        XCTAssertThrowsError(try PlacesModel.position(latitude: "north", longitude: "4.9").get())
+        XCTAssertThrowsError(try PlacesModel.position(latitude: "1.234,5", longitude: "4.9").get())
+        try await placesA.update(pub, name: "The Pub", category: .bar, address: "1 High Street", url: "https://pub.example", notes: "Loud on Fridays", geo: try typed.get())
         await placesB.settle()
         XCTAssertEqual(names(placesB), [["alto", "The Pub", "Zebra"], ["Noodles"], ["The bakery"]])
         XCTAssertEqual(placesB.snapshot[pub]?.body.venue?.geo, Geo(lat: 52.37, lng: 4.9))
         XCTAssertEqual(placesB.snapshot[pub]?.body.venue?.notes, "Loud on Fridays")
+        let shown = PlacesModel.text(of: Geo(lat: 52.37, lng: 4.9))
+        XCTAssertEqual([shown.latitude, shown.longitude], ["52.37", "4.9"])
+        // Off the map, the core says so and nothing changes; cleared, the
+        // venue has no position again.
+        do {
+            try await placesA.update(pub, name: "The Pub", category: .bar, address: "", url: "", notes: "", geo: Geo(lat: 91, lng: 0))
+            XCTFail("a position off the map was written")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.kind, "invalid")
+        }
+        XCTAssertEqual(placesA.lastError, "The position is off the map.")
+        XCTAssertEqual(placesA.snapshot[pub]?.body.venue?.geo, Geo(lat: 52.37, lng: 4.9))
+        let somewhere = try await placesA.addVenue(name: "Somewhere", category: .other, geo: Geo(lat: -33.9, lng: 18.4))
+        try await placesA.update(somewhere, name: "Somewhere", category: .other, address: "", url: "", notes: "", geo: nil)
+        XCTAssertNil(placesA.snapshot[somewhere]?.body.venue?.geo)
+        try await placesA.delete(somewhere)
+        await placesB.settle()
 
         // A venue's delete takes what was said under it.
         try await placesB.delete(noodles)

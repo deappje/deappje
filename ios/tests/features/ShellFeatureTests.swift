@@ -349,5 +349,32 @@ final class ShellFeatureTests: XCTestCase {
         XCTAssertEqual(model.revision, revision + 1)
         await timeline.load()
         XCTAssertEqual(timeline.posts[0].pending, false)
+
+        // The same when it is the phone that has no network: the request
+        // never leaves, the core answers `api` / `unavailable`, and the
+        // screen says offline, not an error.
+        let (userB, _, _) = world.users()
+        let b = try await world.phone(userB)
+        let h = try await newGroup(b, "No bars")
+        let modelB = await appModel(b)
+        world.server.setOffline(offline: true)
+        let refused = await failure { try await b.core.sync() }
+        XCTAssertEqual(refused?.kind, "api")
+        XCTAssertEqual(refused?.code, "unavailable")
+        await modelB.sync()
+        XCTAssertTrue(modelB.offline)
+        XCTAssertNil(modelB.lastError)
+        XCTAssertEqual(modelB.groupRows.map(\.name), ["No bars"])
+        let offline = TimelineModel(context: modelB.context(for: h))
+        let q = try await offline.post("no network")
+        XCTAssertEqual(offline.posts.map(\.id), [q])
+        XCTAssertEqual(offline.posts[0].pending, true)
+        XCTAssertEqual(modelB.offlineNote, "Offline. This is what the phone last heard. What you write is kept and sent when the connection is back.")
+        world.server.setOffline(offline: false)
+        await modelB.sync()
+        XCTAssertNil(modelB.offlineNote)
+        XCTAssertFalse(modelB.offline)
+        await offline.load()
+        XCTAssertEqual(offline.posts[0].pending, false)
     }
 }

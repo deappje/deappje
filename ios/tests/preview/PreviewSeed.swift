@@ -12,6 +12,8 @@ enum PreviewSeed {
     struct Seeded {
         let me: Phone
         let other: Phone
+        /// A member who reads only.
+        let viewer: Phone
         let group: Uuid
     }
 
@@ -29,13 +31,35 @@ enum PreviewSeed {
         return out as Data
     }
 
+    /// What `-state refused` shows: the signed-in member wrote a post and
+    /// renamed a list without a network, was made a viewer meanwhile, and
+    /// the sync that follows is refused both.
+    @MainActor
+    static func refuse(_ world: World, _ seeded: Seeded, _ model: AppModel) async throws {
+        let g = seeded.group
+        try await seeded.me.core.setMemberRole(groupId: g, userId: seeded.other.userId, role: "admin")
+        world.server.setOffline(offline: true)
+        let timeline = TimelineModel(context: model.context(for: g))
+        _ = try await timeline.post("We leave at nine, bring the big tent")
+        let lists = ListsModel(context: model.context(for: g))
+        await lists.load()
+        if let list = lists.lists.first {
+            try await lists.rename(list.id, title: "Shopping for Saturday")
+        }
+        world.server.setOffline(offline: false)
+        try await seeded.other.core.setMemberRole(groupId: g, userId: seeded.me.userId, role: "viewer")
+        await model.sync()
+    }
+
     @MainActor
     static func make(_ world: World) async throws -> Seeded {
-        let (userA, userB, _) = world.users()
+        let (userA, userB, userC) = world.users()
         let me = try await world.phone(userA)
         let other = try await world.phone(userB)
+        let viewer = try await world.phone(userC)
         let g = try await newGroup(me, "Weekend crew")
         try await addMember(me, other, g)
+        try await addMember(me, viewer, g, role: "viewer")
         _ = try await me.core.createObject(groupId: g, parentId: nil, body: .memberProfile(MemberProfile(displayName: "Anna", avatar: Data(), birthday: Birthday(month: 5, day: 17, year: nil))))
         _ = try await other.core.createObject(groupId: g, parentId: nil, body: .memberProfile(MemberProfile(displayName: "Bob", avatar: Data(), birthday: nil)))
         try await syncAll(me, other, me)
@@ -58,7 +82,11 @@ enum PreviewSeed {
         world.clock.advance(ms: 20 * 60 * 1000)
 
         try await seedSections(world, me: me, other: other, g: g, mine: mine, theirs: theirs, pictures: [sunset, sea])
-        try await syncAll(me, other, me)
-        return Seeded(me: me, other: other, group: g)
+        try await syncAll(me, other, me, viewer)
+        // A second device of mine that asked for the keys and waits: what
+        // the approvals screen is for.
+        let second = try await world.phone(userA)
+        _ = try await second.core.sync()
+        return Seeded(me: me, other: other, viewer: viewer, group: g)
     }
 }

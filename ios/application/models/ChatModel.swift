@@ -8,6 +8,11 @@ import Observation
 @MainActor
 @Observable
 public final class ChatModel: SectionModel {
+    /// Messages and their pictures.
+    public override var kinds: [ObjectKind] {
+        [.message, .photo]
+    }
+
     /// How much of a message a reply quotes.
     public static let excerptLength = 80
 
@@ -36,6 +41,12 @@ public final class ChatModel: SectionModel {
     public func replyExcerpt(of message: ObjectView) -> String? {
         guard let parent = repliedTo(message) else { return nil }
         return ChatModel.excerpt(ChatModel.text(of: parent))
+    }
+
+    /// The replies that hang under a thread's first message: deleting it
+    /// deletes them, and the screen says so first.
+    public func replies(under message: ObjectView) -> [ObjectView] {
+        snapshot.children(of: message.id, .message)
     }
 
     /// The first line of a text, cut at `excerptLength` characters.

@@ -37,7 +37,7 @@ public struct GroupScreen: View {
     public var body: some View {
         VStack(spacing: 0) {
             if holdsKeys {
-                SectionBar(sections: screen.sections, selected: screen.section) { section in
+                SectionBar(sections: screen.sections, selected: screen.section, unread: screen.unreadCount(in:)) { section in
                     Task { await screen.open(section) }
                 }
                 Divider()
@@ -45,6 +45,10 @@ public struct GroupScreen: View {
                     .padding(.top, 6)
                 section
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if group == nil {
+                // The server no longer lists it for this member: deleted,
+                // or removed from. What the phone holds is on the groups list.
+                ContentUnavailableView("No longer yours", systemImage: "person.crop.circle.badge.xmark", description: Text("This group was deleted, or you were removed from it. What this phone still holds of it is on the groups list, to export or to forget."))
             } else {
                 ContentUnavailableView {
                     Label("Waiting for approval", systemImage: "key")
@@ -66,6 +70,11 @@ public struct GroupScreen: View {
                             Button("Invite", systemImage: "person.badge.plus") { destination = .invite }
                         }
                         Button("Group settings", systemImage: "gearshape") { destination = .settings }
+                        if (screen.unread?.total ?? 0) > 0 {
+                            Button("Mark everything as seen", systemImage: "checkmark.circle") {
+                                Task { await screen.markAllSeen() }
+                            }
+                        }
                         if group?.role == "admin", group?.parentGroupId == nil {
                             Button("New subgroup", systemImage: "rectangle.stack.badge.plus") { newSubgroup = true }
                         }
@@ -91,12 +100,20 @@ public struct GroupScreen: View {
             case .invite:
                 InviteView(app: model, groupId: groupId)
             case .settings:
-                GroupSettingsView(app: model, groupId: groupId)
+                GroupSettingsView(app: model, groupId: groupId) {
+                    // Deleted: the group is gone from the list, and so is its screen.
+                    self.destination = nil
+                    dismiss()
+                }
             }
         }
         .task(id: model.revision) {
             screen.context.role = group?.role ?? ""
-            await screen.load()
+            screen.context.parentGroupId = group?.parentGroupId
+            screen.seen = { [model] in await model.refreshUnread() }
+            if holdsKeys {
+                await screen.load()
+            }
         }
         .safeAreaInset(edge: .bottom) {
             StatusFooter(model: model)
@@ -106,7 +123,7 @@ public struct GroupScreen: View {
     @ViewBuilder private var section: some View {
         switch screen.section {
         case .timeline:
-            TimelineView(timeline: screen.timeline)
+            TimelineView(screen: screen)
         case .chat:
             ChatView(chat: screen.chat)
         case .photos:
@@ -131,6 +148,8 @@ public struct GroupScreen: View {
 struct SectionBar: View {
     let sections: [GroupSection]
     let selected: GroupSection
+    /// What is unread in a section, as the core counts it.
+    let unread: (GroupSection) -> UInt32
     let open: (GroupSection) -> Void
 
     var body: some View {
@@ -141,15 +160,27 @@ struct SectionBar: View {
                         Button {
                             open(section)
                         } label: {
-                            Label(section.title, systemImage: section.systemImage)
-                                .font(.subheadline.weight(section == selected ? .semibold : .regular))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(section == selected ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
+                            HStack(spacing: 6) {
+                                Label(section.title, systemImage: section.systemImage)
+                                    .font(.subheadline.weight(section == selected ? .semibold : .regular))
+                                if unread(section) > 0 {
+                                    Text("\(unread(section))")
+                                        .font(.caption2.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor, in: Capsule())
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(section == selected ? Color.accentColor.opacity(0.15) : Color.clear, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(section == selected ? Color.accentColor : Color.primary)
                         .accessibilityLabel(section.title)
+                        .accessibilityValue(unread(section) > 0 ? "\(unread(section)) new" : "")
                         .accessibilityAddTraits(section == selected ? [.isSelected, .isButton] : .isButton)
                         .id(section)
                     }
@@ -164,5 +195,26 @@ struct SectionBar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sections")
+    }
+}
+
+/// The screen a group opens on: a subgroup that says it is a side chat
+/// opens as one, anything else as a group with its sections. Every link
+/// to a group leads here, so it does not matter which screen the link is on.
+public struct GroupDestination: View {
+    let model: AppModel
+    let groupId: Uuid
+
+    public init(model: AppModel, groupId: Uuid) {
+        self.model = model
+        self.groupId = groupId
+    }
+
+    public var body: some View {
+        if model.groupKinds[groupId] == .chat, model.groups.first(where: { $0.id == groupId })?.parentGroupId != nil {
+            SideChatScreen(app: model, groupId: groupId)
+        } else {
+            GroupScreen(model: model, groupId: groupId)
+        }
     }
 }

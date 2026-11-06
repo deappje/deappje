@@ -16,9 +16,14 @@ public struct GroupSettingsView: View {
     @State private var loaded = false
     @State private var saved = false
 
-    public init(app: AppModel, groupId: Uuid) {
+    /// Called once the group was deleted: its screens are gone with it.
+    let deleted: () -> Void
+    @State private var deleting = false
+
+    public init(app: AppModel, groupId: Uuid, deleted: @escaping () -> Void = {}) {
         self.app = app
         self.groupId = groupId
+        self.deleted = deleted
         _settings = State(initialValue: GroupSettingsModel(context: app.context(for: groupId)))
     }
 
@@ -71,6 +76,7 @@ public struct GroupSettingsView: View {
             } header: {
                 Text("The group")
             }
+            .disabled(!settings.context.canWrite)
             Section {
                 Picker("Keep messages", selection: $retention) {
                     ForEach(retentionChoices, id: \.self) { months in
@@ -101,6 +107,18 @@ public struct GroupSettingsView: View {
                     .disabled(!changed)
                 }
             }
+            if settings.context.isAdmin {
+                Section {
+                    Button("Delete this group", systemImage: "trash", role: .destructive) { deleting = true }
+                } footer: {
+                    Text("For everyone. The other members' phones keep what they hold until they forget the group; export it first if you want to keep it.")
+                }
+            }
+            Section {
+                ExportButton(title: "Export this group") { try await app.core.exportGroup(groupId: groupId) }
+            } footer: {
+                Text("Everything this phone holds of the group as one file, to read without the app. The full-size photos and files are not in it.")
+            }
             Section {
                 Picker("Upload quality", selection: Binding(get: { settings.uploadQuality }, set: { settings.uploadQuality = $0 })) {
                     Text("This phone's (\(app.preferences.uploadQuality.title))").tag(UploadQuality?.none)
@@ -112,6 +130,17 @@ public struct GroupSettingsView: View {
                 Text("This phone")
             } footer: {
                 Text("How large the photos you add to this group leave this phone. It sets what every member gets.")
+            }
+        }
+        .confirmationDialog("Delete \(name.isEmpty ? "this group" : name) for everyone? Its posts, photos, chat, lists, notes, events, polls and money are removed from the server and from this phone, with its subgroups. This cannot be undone.", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete the group for everyone", role: .destructive) {
+                Task {
+                    if await app.deleteGroup(groupId) {
+                        deleted()
+                    } else {
+                        settings.lastError = app.lastError
+                    }
+                }
             }
         }
         .navigationTitle("Group settings")

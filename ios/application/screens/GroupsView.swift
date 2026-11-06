@@ -11,7 +11,39 @@ struct GroupsView: View {
 
     var body: some View {
         List {
-            if model.groups.isEmpty {
+            if !model.notices.isEmpty {
+                Section {
+                    ForEach(model.notices) { notice in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(notice.text)
+                                    .font(.callout)
+                                if let words = notice.words {
+                                    // The person's own words, to keep: they
+                                    // can be selected, or copied whole.
+                                    Text(words)
+                                        .font(.callout)
+                                        .textSelection(.enabled)
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                                        .accessibilityLabel("What you wrote: \(words)")
+                                    Button("Copy what you wrote", systemImage: "doc.on.doc") {
+                                        UIPasteboard.general.string = words
+                                    }
+                                    .font(.footnote)
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            Spacer()
+                            Button("Dismiss", systemImage: "xmark") { model.dismiss(notice) }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+            if model.groups.isEmpty, model.gone.isEmpty {
                 ContentUnavailableView("No groups yet", systemImage: "person.3", description: Text("Make one, or join through a link someone sent you."))
             }
             ForEach(model.groupRows) { group in
@@ -26,11 +58,24 @@ struct GroupsView: View {
                     }
                     .padding(.leading, group.isSubgroup ? 20 : 0)
                 }
+                // What changed since this device last looked: the core's count.
+                .badge(Int(group.unread))
+            }
+            if !model.gone.isEmpty {
+                Section {
+                    ForEach(model.gone) { group in
+                        GoneGroupRow(model: model, group: group)
+                    }
+                } header: {
+                    Text("No longer yours")
+                } footer: {
+                    Text("This phone still holds what was in these groups. Forgetting one removes that for good.")
+                }
             }
         }
         .navigationTitle("Groups")
         .navigationDestination(for: Uuid.self) { groupId in
-            GroupScreen(model: model, groupId: groupId)
+            GroupDestination(model: model, groupId: groupId)
         }
         .navigationDestination(isPresented: $showingDevice) {
             ThisDeviceView(model: model)
@@ -111,6 +156,34 @@ struct TextSheet: View {
                     }
                     .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+        }
+    }
+}
+
+/// A group the server no longer has for this member: what happened to it,
+/// and the way to forget what this phone still holds of it.
+private struct GoneGroupRow: View {
+    let model: AppModel
+    let group: AppModel.GoneGroup
+    @State private var forgetting = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(group.name ?? "A group")
+            Text(group.deleted ? "This group was deleted for everyone." : "You were removed from this group.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                ExportButton(title: "Export", make: { try await model.core.exportGroup(groupId: group.id) })
+                Button("Forget", systemImage: "trash", role: .destructive) { forgetting = true }
+            }
+            .buttonStyle(.borderless)
+            .font(.callout)
+        }
+        .confirmationDialog("Forget \(group.name ?? "this group")? Everything this phone still holds of it is removed, and nothing can bring it back.", isPresented: $forgetting, titleVisibility: .visible) {
+            Button("Forget it", role: .destructive) {
+                Task { _ = await model.forget(group.id) }
             }
         }
     }
