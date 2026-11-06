@@ -10,6 +10,7 @@ import com.deappje.android.model.Amounts
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.ExpenseForm
 import com.deappje.android.model.PollForm
+import com.deappje.android.model.Picked
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
 import com.deappje.android.model.addSettlement
@@ -21,7 +22,7 @@ import com.deappje.android.model.createPoll
 import com.deappje.android.model.createPool
 import com.deappje.android.model.deletePoll
 import com.deappje.android.model.deleteSettlement
-import com.deappje.android.model.moneyDay
+import com.deappje.android.model.dayOf
 import com.deappje.android.model.openPool
 import com.deappje.android.model.openTicketFile
 import com.deappje.android.model.saveExpense
@@ -98,9 +99,9 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         fun mine(app: AppModel, poll: String) = app.state.value.group!!.polls.first { it.id == poll }.options.map { it.mine }
         fun votes(by: Phone, poll: String) = runBlocking { ofType<ObjectBody.Vote>(by, s.g).filter { it.parentId == poll } }
 
-        // Voting shows one's own answer, and only one's own: the other phone's row shows nothing of it.
+        // Voting shows one's own answer (an option left unanswered is one's no, as the core counts it); who has not voted has none.
         s.appB.vote(where.id, where.options[0].id)
-        assertEquals(listOf(AnswerKind.YES, null), mine(s.appB, where.id))
+        assertEquals(listOf(AnswerKind.YES, AnswerKind.NO), mine(s.appB, where.id))
         assertTrue(s.groupB().polls.first { it.id == where.id }.voted)
         s.appA.refresh()
         assertEquals(listOf(null, null), mine(s.appA, where.id))
@@ -108,14 +109,14 @@ class PollsMoneyFeatureTest : HostCoreTest() {
 
         // Voting again changes it and adds none: still one vote of B's, now the other choice.
         s.appB.vote(where.id, where.options[1].id)
-        assertEquals(listOf(null, AnswerKind.YES), mine(s.appB, where.id))
+        assertEquals(listOf(AnswerKind.NO, AnswerKind.YES), mine(s.appB, where.id))
         assertEquals(1, votes(s.b, where.id).size)
         // A's own vote is a second object, beside B's.
         s.appA.vote(where.id, where.options[0].id)
-        assertEquals(listOf(AnswerKind.YES, null), mine(s.appA, where.id))
+        assertEquals(listOf(AnswerKind.YES, AnswerKind.NO), mine(s.appA, where.id))
         assertEquals(2, votes(s.a, where.id).size)
         s.appB.refresh()
-        assertEquals(listOf(null, AnswerKind.YES), mine(s.appB, where.id))
+        assertEquals(listOf(AnswerKind.NO, AnswerKind.YES), mine(s.appB, where.id))
 
         // A dates poll: each slot has its own answer; changing one leaves the other.
         s.appB.vote(whenPoll.id, whenPoll.options[0].id, AnswerKind.YES)
@@ -130,9 +131,9 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         val bring = s.groupA().polls.first()
         s.appA.vote(bring.id, bring.options[0].id)
         s.appA.vote(bring.id, bring.options[2].id)
-        assertEquals(listOf(AnswerKind.YES, null, AnswerKind.YES), mine(s.appA, bring.id))
+        assertEquals(listOf(AnswerKind.YES, AnswerKind.NO, AnswerKind.YES), mine(s.appA, bring.id))
         s.appA.vote(bring.id, bring.options[0].id)
-        assertEquals(listOf(null, null, AnswerKind.YES), mine(s.appA, bring.id))
+        assertEquals(listOf(AnswerKind.NO, AnswerKind.NO, AnswerKind.YES), mine(s.appA, bring.id))
         assertEquals(1, votes(s.a, bring.id).size)
 
         // A poll past its closing time says so.
@@ -152,10 +153,10 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         val s = scene("Money", Section.Money)
         val (userA, userB) = s.a.userId to s.b.userId
         val date = LocalDate.of(2026, 12, 10)
-        // The pools: the general pool first, there before anyone needed it; then the others by title.
+        // The pools: the general pool first, there before anyone needed it; then the others as the core orders them, oldest first.
         s.appA.createPool("Ski trip")
         s.appA.createPool("Dinners")
-        assertEquals(listOf("General", "Dinners", "Ski trip"), s.groupA().pools.map { it.title })
+        assertEquals(listOf("General", "Ski trip", "Dinners"), s.groupA().pools.map { it.title })
         val general = s.groupA().pools[0]
         assertTrue(general.general)
         assertFalse(general.created)
@@ -177,7 +178,7 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         assertEquals(3000L to "EUR", dinner.amount to dinner.currency)
         assertEquals(userA, dinner.paidBy)
         assertEquals(listOf(userA to 0L, userB to 0L), dinner.participants.map { it.userId to it.share })
-        assertEquals(date, moneyDay(dinner.dateMs))
+        assertEquals(date, dayOf(dinner.dateMs))
         assertEquals(listOf(userA to 1000L, userB to 1550L), expenses(s.appA)[0].participants.map { it.userId to it.share })
         assertEquals(listOf(1L, 2L), expenses(s.appA)[1].participants.map { it.share })
         // Exact amounts that do not add up are refused by the core, with its reason, and nothing is written.
@@ -216,7 +217,7 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         s.appA.saveExpense(general.id, null, ExpenseForm("concert", 9000, "EUR", userA, listOf(userA to 0L), kind = ExpenseKind.TICKET, date = date.plusDays(5)))
         val concert = expenses(s.appA).first()
         assertEquals(ExpenseKind.TICKET, concert.kind)
-        s.appA.addTicketShare(concert.id, userA, file = pdf)
+        s.appA.addTicketShare(concert.id, userA, file = Picked(pdf, "ticket-row-12.pdf", "application/pdf"))
         s.appA.addTicketShare(concert.id, null, "Bob's cousin")
         fun shares(app: AppModel) = app.state.value.group!!.pool!!.expenses.first { it.id == concert.id }.shares
         assertEquals(listOf(true to ShareStatus.HELD, false to ShareStatus.HELD), shares(s.appA).map { it.mine to it.status })
@@ -230,15 +231,25 @@ class PollsMoneyFeatureTest : HostCoreTest() {
         // B opens the file the core decrypts, and marks the ticket used at the gate.
         s.appB.openTicketFile(shares(s.appB)[0].id)
         assertArrayEquals(pdf, s.groupB().openFile!!.bytes)
+        // The file is handed to a viewer under the name and the kind its reference carries.
+        assertEquals("ticket-row-12.pdf" to "application/pdf", s.groupB().openFile!!.let { it.name to it.mediaType })
+        assertEquals("ticket-row-12.pdf", shares(s.appB)[0].file!!.name)
         s.appB.closeFile()
         assertNull(s.groupB().openFile)
+        // Once opened it is on B's phone: at a gate with no network the ticket still opens.
+        world.server.setOffline(true)
+        s.appB.openTicketFile(shares(s.appB)[0].id)
+        assertArrayEquals(pdf, s.groupB().openFile!!.bytes)
+        s.appB.closeFile()
+        world.server.setOffline(false)
+        s.appB.refresh()
         s.appB.setShareStatus(shares(s.appB)[0].id, ShareStatus.USED)
         s.appA.refresh()
         assertEquals(ShareStatus.USED, shares(s.appA)[0].status)
 
         // Archived pools go last; back leaves the pool, then the group.
         s.appA.archivePool(s.groupA().pools[1].id, true)
-        assertEquals(listOf("General", "Ski trip", "Dinners"), s.groupA().pools.map { it.title })
+        assertEquals(listOf("General", "Dinners", "Ski trip"), s.groupA().pools.map { it.title })
         assertEquals(listOf(false, false, true), s.groupA().pools.map { it.archived })
         s.appA.back()
         assertNull(s.groupA().openPool)

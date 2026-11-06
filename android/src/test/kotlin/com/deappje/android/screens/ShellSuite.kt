@@ -19,5 +19,7 @@ import org.junit.runners.Suite
     PollsMoneyFeatureTest::class,
     PlacesFeatureTest::class,
     MembersFeatureTest::class,
+    DerivedFeatureTest::class,
+    FollowupsFeatureTest::class,
 )
 class ShellFeatureSuite

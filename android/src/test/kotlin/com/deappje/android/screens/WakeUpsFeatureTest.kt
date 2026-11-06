@@ -115,13 +115,13 @@ class WakeUpsFeatureTest : HostCoreTest() {
         val app = app(b)
         app.open(Screen.Group(g))
         val wakeUps = WakeUps(app)
-        assertTrue(app.state.value.group!!.timeline.isEmpty())
+        assertTrue(app.state.value.group!!.posts.isEmpty())
 
         // `head`: A posted; B's open timeline has it after the wake-up.
         post(a, g, "wake up")
         a.core.sync()
         assertTrue(wakeUps.dispatch(mapOf("reason" to "head", "group_id" to g, "head_seq" to "3")))
-        assertEquals(listOf("wake up"), app.state.value.group!!.timeline.map { it.text })
+        assertEquals(listOf("wake up"), app.state.value.group!!.posts.map { it.text })
 
         // `key_request`: a second phone of B's user asks; the approval shows.
         val b2 = world.phone(userB)
@@ -141,7 +141,7 @@ class WakeUpsFeatureTest : HostCoreTest() {
         cold.start()
         assertTrue(woken.await())
         cold.open(Screen.Group(g))
-        assertEquals(listOf("while the app was closed", "wake up"), cold.state.value.group!!.timeline.map { it.text })
+        assertEquals(listOf("while the app was closed", "wake up"), cold.state.value.group!!.posts.map { it.text })
 
         // Signed out, a wake-up does nothing at all.
         app.logout()

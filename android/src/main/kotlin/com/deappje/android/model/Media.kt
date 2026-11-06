@@ -3,17 +3,17 @@ package com.deappje.android.model
 import kotlinx.coroutines.flow.update
 
 /**
- * What a photo is resized to before the core encrypts it
- * (docs/01-deappje/00-scope.md, "Upload quality per device (and per
- * group)"): it sets what everyone gets, since the uploaded bytes are the
- * file. `Original` hands the file over as it was picked, metadata and all;
- * every other level re-encodes, which also drops the camera's metadata.
+ * What a photo is resized to before the core encrypts it: it sets what
+ * everyone gets, since the uploaded bytes are the file. The three are the
+ * same on every shell (docs/01-deappje/07-shells.md, "What every shell
+ * writes the same"): standard and high are re-encoded as JPEG, which drops
+ * what the camera wrote into the file (where and when it was taken);
+ * original hands the file over whole, and the setting says so.
  */
 enum class UploadQuality(val title: String, val maxEdge: Int?, val jpegQuality: Int) {
-    Small("Small (1024 px)", 1024, 75),
     Standard("Standard (1600 px)", 1600, 82),
     High("High (2560 px)", 2560, 88),
-    Original("Original", null, 100),
+    Original("Original (the file as it is, with where and when it was taken)", null, 100),
     ;
 
     companion object {
@@ -38,10 +38,13 @@ interface ImageCodec {
 
     /** The image upright, scaled to exactly [size], as a JPEG at [quality] (1 to 100). */
     fun jpeg(image: ByteArray, size: PixelSize, quality: Int): ByteArray
+
+    /** When the picture was taken, as the camera wrote it into the file; null when the file does not say. */
+    fun takenAt(image: ByteArray): Long? = null
 }
 
 /** A photo ready for the core: the file for the `full` slot, and the thumbnail that travels in the object. */
-class PreparedImage(val full: ByteArray, val size: PixelSize, val thumbnail: ByteArray)
+class PreparedImage(val full: ByteArray, val size: PixelSize, val thumbnail: ByteArray, val takenAtMs: Long? = null)
 
 /**
  * Media (docs/01-deappje/07-shells.md, "Media"): wherever a photo is
@@ -103,7 +106,8 @@ object Media {
             val target = fit(size, edge)
             codec.jpeg(image, target, quality.jpegQuality) to target
         }
-        return PreparedImage(full, fullSize, thumbnail(codec, image, size))
+        // When it was taken goes into the photo's value, read here: a re-encoded file no longer says.
+        return PreparedImage(full, fullSize, thumbnail(codec, image, size), codec.takenAt(image))
     }
 }
 
@@ -117,6 +121,9 @@ interface Preferences {
 
     /** Keeps [value] under [key]; null forgets it. */
     fun set(key: String, value: String?)
+
+    /** The keys kept that start with [prefix], in order. */
+    fun keys(prefix: String): List<String>
 }
 
 class MemoryPreferences : Preferences {
@@ -127,6 +134,8 @@ class MemoryPreferences : Preferences {
     @Synchronized override fun set(key: String, value: String?) {
         if (value == null) values.remove(key) else values[key] = value
     }
+
+    @Synchronized override fun keys(prefix: String): List<String> = values.keys.filter { it.startsWith(prefix) }.sorted()
 }
 
 internal const val PREF_UPLOAD_QUALITY = "upload_quality"

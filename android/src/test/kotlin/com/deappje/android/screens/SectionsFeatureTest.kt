@@ -8,8 +8,10 @@ import com.deappje.android.newGroup
 import com.deappje.android.syncAll
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
+import com.deappje.android.model.showMonth
 import com.deappje.android.model.showSection
 import java.time.LocalDate
+import java.time.YearMonth
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,7 +49,7 @@ class SectionsFeatureTest : HostCoreTest() {
         appA.open(Screen.Group(g))
         fun group() = appA.state.value.group!!
         // The sections, in the order of the screen map; the group opens on its timeline.
-        assertEquals(listOf("Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"), Section.entries.map { it.title })
+        assertEquals(listOf("Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Map"), Section.entries.map { it.title })
         assertEquals("Us", group().name)
         assertEquals("admin", group().role)
         assertEquals(Section.Timeline, group().section)
@@ -79,7 +81,7 @@ class SectionsFeatureTest : HostCoreTest() {
         appA.refresh()
 
         appA.showSection(Section.Timeline)
-        assertEquals(listOf("a post"), group().timeline.map { it.text })
+        assertEquals(listOf("a post"), group().posts.map { it.text })
         appA.showSection(Section.Chat)
         assertEquals(listOf("a message"), group().chat.map { it.text })
         appA.showSection(Section.Photos)
@@ -90,22 +92,23 @@ class SectionsFeatureTest : HostCoreTest() {
         appA.showSection(Section.Notes)
         assertEquals(listOf("Plan"), group().notes.map { it.title })
         appA.showSection(Section.Calendar)
+        appA.showMonth(YearMonth.of(1970, 1))
         assertEquals(listOf(LocalDate.ofEpochDay(10)), group().days.map { it.date })
-        assertEquals(listOf("Dinner"), group().days[0].events.map { it.title })
+        assertEquals(listOf("Dinner"), group().days[0].entries.map { it.title })
         appA.showSection(Section.Polls)
         assertEquals(listOf("Where?"), group().polls.map { it.question })
         appA.showSection(Section.Money)
         assertEquals(listOf("General", "Ski trip"), group().pools.map { it.title })
-        appA.showSection(Section.Places)
+        appA.showSection(Section.Map)
         assertEquals(listOf(VenueCategory.PUB), group().places.map { it.category })
         assertEquals(listOf("The Pub"), group().places[0].venues.map { it.name })
-        assertEquals(Section.Places, group().section)
+        assertEquals(Section.Map, group().section)
 
         // Leaving the group's screen and coming back opens on the timeline again.
         appA.open(Screen.Groups)
         assertEquals(null, appA.state.value.group)
         appA.open(Screen.Group(g))
         assertEquals(Section.Timeline, group().section)
-        assertEquals(listOf("a post"), group().timeline.map { it.text })
+        assertEquals(listOf("a post"), group().posts.map { it.text })
     }
 }

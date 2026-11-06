@@ -28,6 +28,7 @@ import com.deappje.android.model.GroupState
 import com.deappje.android.model.RETENTION_CHOICES
 import com.deappje.android.model.UiState
 import com.deappje.android.model.UploadQuality
+import com.deappje.android.model.exportGroup
 import com.deappje.android.model.saveGroupSettings
 import com.deappje.android.model.setGroupPicture
 import com.deappje.android.model.setGroupUploadQuality
@@ -52,7 +53,7 @@ fun SettingsPage(state: UiState, group: GroupState, run: Run) {
     var months by remember(settings?.retentionMonths) { mutableStateOf(settings?.retentionMonths ?: DEFAULT_RETENTION_MONTHS) }
     var kind by remember(settings?.kind) { mutableStateOf(settings?.kind ?: GroupKind.GROUP) }
     var subgroup by remember { mutableStateOf(false) }
-    val sources = rememberPhotoSources { photos -> photos.firstOrNull()?.let { run { setGroupPicture(it) } } }
+    val sources = rememberPhotoSources { photos -> photos.firstOrNull()?.let { run { setGroupPicture(it.bytes) } } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Text("Group settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -80,6 +81,9 @@ fun SettingsPage(state: UiState, group: GroupState, run: Run) {
             group.uploadQuality,
         ) { quality -> run { setGroupUploadQuality(quality) } }
         Text("What you upload is what everyone gets: a photo is resized here, before it is encrypted.", style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        TextButton(onClick = { run { exportGroup() } }, enabled = !state.busy) { Text("Export this group") }
+        Text("Everything this phone holds of the group as one file you can read without the app: a page per section, the data, the small pictures. The full-size photos are not in it.", style = MaterialTheme.typography.bodySmall)
         if (group.canWrite) {
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             TextButton(onClick = { subgroup = true }) { Text("New subgroup") }

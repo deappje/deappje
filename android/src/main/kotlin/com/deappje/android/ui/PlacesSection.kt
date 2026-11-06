@@ -37,19 +37,20 @@ import com.deappje.android.model.title
 import uniffi.deappje_core.Uuid
 
 /**
- * Places: the venues the members recommend, by category, each with what
- * the others say about it. A list and no map: no shell embeds a third
- * party's map, whose tiles would tell their server where a phone looks
- * (docs/01-deappje/07-shells.md); the map comes with tiles of the
- * project's own.
+ * The Map section, as far as it goes today: the group's recommendations,
+ * the venues its members recommend, by category, each with what the others
+ * say about it. The map itself and who shares their position come with
+ * tiles of the project's own (docs/01-deappje/08-map.md); no shell embeds
+ * a third party's map (docs/01-deappje/07-shells.md).
  */
 @Composable
 fun PlacesSection(state: UiState, group: GroupState, run: Run) {
     // The venue in the form: its id (null for a new one) and what the form starts with.
     var editing by remember { mutableStateOf<Pair<Uuid?, VenueForm>?>(null) }
     Column(Modifier.fillMaxSize()) {
-        if (group.canWrite) TextButton(onClick = { editing = null to VenueForm("") }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Add a place") }
-        if (group.places.isEmpty()) Empty("No places yet.")
+        Text("Recommendations", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        if (group.canWrite) TextButton(onClick = { editing = null to VenueForm("") }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Recommend a place") }
+        if (group.places.isEmpty()) Empty("No recommendations yet.")
         LazyColumn {
             group.places.forEach { place ->
                 item(key = place.category.name) {
@@ -75,6 +76,7 @@ private fun VenueCard(group: GroupState, venue: VenueRow, run: Run, onEdit: () -
             Text(venue.name, style = MaterialTheme.typography.titleMedium)
             if (venue.address.isNotBlank()) Text(venue.address, style = MaterialTheme.typography.bodyMedium)
             if (venue.notes.isNotBlank()) Text(venue.notes, style = MaterialTheme.typography.bodyMedium)
+            venue.geo?.let { Text("At %.5f, %.5f".format(it.lat, it.lng), style = MaterialTheme.typography.bodySmall) }
             Text(listOfNotNull("recommended by ${venue.authorName}", if (venue.pending) "sending" else null).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             Row {
                 if (venue.url.isNotBlank()) {
@@ -108,6 +110,12 @@ private fun VenueDialog(id: Uuid?, initial: VenueForm, busy: Boolean, onDismiss:
                 OutlinedTextField(value = form.address, onValueChange = { form = form.copy(address = it) }, label = { Text("Address") })
                 OutlinedTextField(value = form.url, onValueChange = { form = form.copy(url = it) }, label = { Text("Website") }, singleLine = true)
                 OutlinedTextField(value = form.notes, onValueChange = { form = form.copy(notes = it) }, label = { Text("Why go there") })
+                Row {
+                    OutlinedTextField(value = form.latitude, onValueChange = { form = form.copy(latitude = it) }, label = { Text("Latitude") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = form.longitude, onValueChange = { form = form.copy(longitude = it) }, label = { Text("Longitude") }, singleLine = true, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                }
+                Text("Where it is, if you know the numbers; picking it on a map comes with the map.", style = MaterialTheme.typography.bodySmall)
+                form.problem?.takeIf { form.name.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { TextButton(onClick = { onSave(form) }, enabled = form.problem == null && !busy) { Text("Save") } },

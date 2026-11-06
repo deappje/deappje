@@ -1,6 +1,5 @@
 package com.deappje.android.screens
 
-import com.deappje.android.FlakyNetwork
 import com.deappje.android.HostCoreTest
 import com.deappje.android.ORIGIN
 import com.deappje.android.World
@@ -172,16 +171,16 @@ class ScreensFeatureTest : HostCoreTest() {
         val appA = app(a)
         appA.open(Screen.Group(g))
         fun group() = appA.state.value.group!!
-        fun texts() = group().timeline.map { it.text }
+        fun texts() = group().posts.map { it.text }
         assertEquals("Us", group().name)
         assertEquals(listOf("second, by B", "first, by A"), texts())
         // Edit and delete are offered on one's own only.
-        assertEquals(listOf(false, true), group().timeline.map { it.own })
+        assertEquals(listOf(false, true), group().posts.map { it.own })
 
         // Compose: the post is at the top, and sent.
         appA.post("  third, by A ")
         assertEquals(listOf("third, by A", "second, by B", "first, by A"), texts())
-        assertTrue(group().timeline.none { it.pending })
+        assertTrue(group().posts.none { it.pending })
         assertEquals(3, ofType<ObjectBody.Post>(a, g).size)
         b.core.sync()
         assertEquals(listOf("first, by A", "second, by B", "third, by A"), ofType<ObjectBody.Post>(b, g).map { (it.body as ObjectBody.Post).v1.text }.sorted())
@@ -189,19 +188,19 @@ class ScreensFeatureTest : HostCoreTest() {
         // Edit one's own.
         appA.editPost(first, "first, by A, edited")
         assertEquals(listOf("third, by A", "second, by B", "first, by A, edited"), texts())
-        assertTrue(group().timeline.last().edited)
-        assertFalse(group().timeline.first().edited)
+        assertTrue(group().posts.last().edited)
+        assertFalse(group().posts.first().edited)
         b.core.sync()
         assertEquals("first, by A, edited", body<ObjectBody.Post>(b.core.readObject(g, first)).v1.text)
 
         // Another member's post is not the reader's to edit: the core says so.
-        val theirs = group().timeline.first { !it.own }
+        val theirs = group().posts.first { !it.own }
         appA.editPost(theirs.id, "A's words")
         assertTrue(appA.state.value.notice, appA.state.value.notice!!.contains("only its author"))
-        assertEquals("second, by B", group().timeline.first { it.id == theirs.id }.text)
+        assertEquals("second, by B", group().posts.first { it.id == theirs.id }.text)
 
         // Delete one's own.
-        appA.deletePost(group().timeline.first().id)
+        appA.deletePost(group().posts.first().id)
         assertEquals(listOf("second, by B", "first, by A, edited"), texts())
         assertEquals(2, ofType<ObjectBody.Post>(a, g).size)
         b.core.sync()
@@ -211,8 +210,7 @@ class ScreensFeatureTest : HostCoreTest() {
     @Test
     fun `F64 sync indicator - an outage shows the offline state and clears when the server is back`() = runBlocking {
         val (userA) = world.users()
-        val network = FlakyNetwork(world.server)
-        val a = world.phone(userA, transport = network)
+        val a = world.phone(userA)
         val g = newGroup(a, "Flaky")
         val appA = app(a)
         assertEquals(listOf("Flaky"), appA.state.value.groups.map { it.name })
@@ -229,40 +227,44 @@ class ScreensFeatureTest : HostCoreTest() {
         // A post written meanwhile shows as sending.
         appA.open(Screen.Group(g))
         appA.post("written offline")
-        assertEquals(listOf(true), appA.state.value.group!!.timeline.map { it.pending })
+        assertEquals(listOf(true), appA.state.value.group!!.posts.map { it.pending })
         assertTrue(appA.state.value.offline)
 
         world.server.setOutage(false)
         appA.refresh()
         assertFalse(appA.state.value.offline)
         assertNull(appA.state.value.syncError)
-        assertEquals(listOf(false), appA.state.value.group!!.timeline.map { it.pending })
+        assertEquals(listOf(false), appA.state.value.group!!.posts.map { it.pending })
 
-        // The phone's own network gone (the transport fails, no server answers) is the same state.
-        network.down = true
+        // The phone's own network gone (no request answered at all) is the same state.
+        world.server.setOffline(true)
         appA.post("in airplane mode")
         assertTrue(appA.state.value.offline)
         assertNull(appA.state.value.notice)
-        assertEquals(listOf(true, false), appA.state.value.group!!.timeline.map { it.pending })
-        network.down = false
-        appA.refresh()
-        assertFalse(appA.state.value.offline)
-        assertEquals(listOf(false, false), appA.state.value.group!!.timeline.map { it.pending })
+        assertEquals(listOf(true, false), appA.state.value.group!!.posts.map { it.pending })
 
-        // An app started without network cannot know who is signed in (the core asks the server):
-        // that is not being signed out. It waits, says it is offline, and goes on by itself.
-        network.down = true
-        val cold = AppModel(a.core, ORIGIN, "test", "software X25519")
+        // F52: an app started without a network opens on what the phone holds, as who last signed in,
+        // and says that what it shows is not fresh. Nothing waits for the server.
+        val cold = AppModel(world.reopened(a).core, ORIGIN, "test", "software X25519")
         cold.start()
-        assertEquals(Stage.Restoring, cold.state.value.stage)
+        assertEquals(Stage.SignedIn, cold.state.value.stage)
+        assertEquals(userA, cold.state.value.userId)
         assertTrue(cold.state.value.offline)
         assertNull(cold.state.value.notice)
+        // F19: the groups as last heard, with the caller's role, and the group's rows from the store.
+        assertEquals(listOf(Triple(g, "Flaky", "admin")), cold.state.value.groups.map { Triple(it.view.id, it.name, it.view.role) })
+        cold.open(Screen.Group(g))
+        assertEquals(listOf("in airplane mode", "written offline"), cold.state.value.group!!.posts.map { it.text })
+        assertTrue(cold.state.value.group!!.canWrite)
+        // A write made offline goes into the outbox and shows as sending.
+        cold.post("from the cold start")
+        assertEquals(listOf(true, true, false), cold.state.value.group!!.posts.map { it.pending })
+        // Back online the same app is fresh again and everything lands.
+        world.server.setOffline(false)
         cold.refresh()
-        assertEquals(Stage.Restoring, cold.state.value.stage)
-        network.down = false
-        cold.refresh()
-        assertEquals(Stage.SignedIn, cold.state.value.stage)
         assertFalse(cold.state.value.offline)
-        assertEquals(listOf("Flaky"), cold.state.value.groups.map { it.name })
+        assertNull(cold.state.value.syncError)
+        assertTrue(cold.state.value.group!!.posts.none { it.pending })
+        assertEquals(3, cold.state.value.group!!.posts.size)
     }
 }

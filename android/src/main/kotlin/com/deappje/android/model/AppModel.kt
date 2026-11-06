@@ -32,13 +32,27 @@ sealed interface Screen {
  * A group as the list shows it: the core's view, its profile's name when
  * this device can read it, and how deep under its parents it sits.
  */
-data class GroupRow(val view: GroupView, val name: String?, val depth: Int, val kind: GroupKind = GroupKind.GROUP) {
+data class GroupRow(
+    val view: GroupView,
+    val name: String?,
+    val depth: Int,
+    val kind: GroupKind = GroupKind.GROUP,
+    /** How much is new in the group since this phone last showed it, as the core counts it. */
+    val unread: Int = 0,
+) {
     /** Joined, and no member has approved this device yet: nothing to read. */
     val waiting: Boolean get() = !view.holdsKeys
 }
 
 /** A key request this device may approve, with the name of its group. */
-data class PendingRow(val request: PendingRequestView, val groupName: String?)
+data class PendingRow(
+    val request: PendingRequestView,
+    val groupName: String?,
+    /** Whether the device asking is one of the person's own. */
+    val own: Boolean = false,
+    /** Who the device is of, by the name they go by in that group; none for someone who has no profile there yet. */
+    val name: String? = null,
+)
 
 /** Something the shell itself will not do, said to the person as it is: a form that does not add up, a file that is no image. */
 internal class Refusal(val reason: String) : Exception(reason)
@@ -56,12 +70,23 @@ data class UiState(
     val userId: Uuid? = null,
     val deviceId: Uuid = "",
     val fingerprint: String = "",
+    /** What this device's pairing QR says, as the core gives it; a holder scans it to approve this device. */
+    val pairingCode: String = "",
+    val pairingQr: QrCode? = null,
     val screen: Screen = Screen.Groups,
     val groups: List<GroupRow> = emptyList(),
     val pending: List<PendingRow> = emptyList(),
+    /** The groups that are gone on the server and still held here, until the person forgets them. */
+    val gone: List<GoneRow> = emptyList(),
+    /** Writes of this phone the server refused for good, until the person has seen them. */
+    val refused: List<RefusedRow> = emptyList(),
     val group: GroupState? = null,
     /** What a photo is resized to before it is uploaded from this phone, unless a group says otherwise. */
     val uploadQuality: UploadQuality = UploadQuality.DEFAULT,
+    /** An export on its way to the share sheet. */
+    val outgoing: Outgoing? = null,
+    /** Whether this phone has a calendar of its own the app may mirror a group's into. */
+    val canMirror: Boolean = false,
     val busy: Boolean = false,
     /** The last sync could not reach the server: what the phone holds stays on the screen. */
     val offline: Boolean = false,
@@ -107,6 +132,10 @@ class AppModel(
     internal val preferences: Preferences = MemoryPreferences(),
     /** The time, for what a form starts from and when an invite ends. */
     internal val now: () -> Long = System::currentTimeMillis,
+    /** The files this phone keeps as they are: its own attachments, and what it fetched to show. */
+    internal val files: KeptFiles = MemoryFiles(),
+    /** The phone's own calendar, for the mirror; without one no mirror is offered. */
+    internal val phoneCalendar: PhoneCalendar? = null,
     /** A fresh id for what gets one inside an object (a poll's option). */
     internal val newId: () -> Uuid = { java.util.UUID.randomUUID().toString() },
     internal val log: (String) -> Unit = {},
@@ -116,6 +145,7 @@ class AppModel(
             environment = environment,
             deviceKeyBackend = deviceKeyBackend,
             uploadQuality = UploadQuality.named(preferences.get(PREF_UPLOAD_QUALITY)) ?: UploadQuality.DEFAULT,
+            canMirror = phoneCalendar != null,
         ),
     )
     val state: StateFlow<UiState> get() = mutable
@@ -131,17 +161,32 @@ class AppModel(
     /** The push token the platform handed over before the device was registered. */
     private var pushToken: Pair<String, String>? = null
 
+    /** Whether this run of the app has told the server of the device (and its push token): done before the first sync that reaches it. */
+    private var registered = false
+
     /** The kept session could not be checked yet (no network at the start): asked again at every refresh. */
     @Volatile private var awaitingSession = false
+
+    /** Whether the app is on the screen: only then is what a section shows seen. A push that syncs behind the screen marks nothing. */
+    @Volatile internal var visible = true
 
     /** An invite link the phone was opened with before anyone was signed in: joined once someone is. */
     private var openedLink: String? = null
 
-    /** The open note's text as the store has it, as far as the editor knows (Notes.kt). */
-    @Volatile internal var noteKnown: String? = null
+    /** Guards what the note editor and the model share (Notes.kt): the editor types on the main thread while a save runs on another. */
+    internal val noteLock = Any()
 
-    /** What the editor holds of the open note that the store does not have yet; the editor writes it as it is typed. */
-    @Volatile internal var noteDraft: String? = null
+    /** The core's session the open note's editor saves from. */
+    internal var noteSession: Uuid? = null
+
+    /** What the editor holds of the open note, as far as the model knows: told as it is typed, and set when it takes a merged text. */
+    internal var noteHeld: String? = null
+
+    /** A merged text the editor was offered and has not answered yet. */
+    internal var noteOffer: NoteOffer? = null
+
+    /** Sessions the editor has moved on from, to be closed. */
+    internal var staleSessions: List<Uuid> = emptyList()
 
     // ---- Signing in ----
 
@@ -150,7 +195,8 @@ class AppModel(
         quiet {
             val fingerprint = core.fingerprint()
             val deviceId = core.deviceId()
-            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId) }
+            val pairingCode = core.pairingCode()
+            mutable.update { it.copy(fingerprint = fingerprint, deviceId = deviceId, pairingCode = pairingCode, pairingQr = qrCode(pairingCode), gone = goneGroups(), refused = refusedWrites()) }
             restore()
         }
     } finally {
@@ -158,23 +204,25 @@ class AppModel(
     }
 
     /**
-     * Asks who the kept session signs in as. The core asks the server, so
-     * a phone that starts without network cannot know: that is not being
-     * signed out. The app keeps waiting, says it is offline, and asks again
-     * at the next refresh.
+     * Who the kept session signs in as, as far as the phone knows
+     * (`Core.knownSession`): the server's word when it answers, and
+     * otherwise who it last said, so that without a network the app opens
+     * on what the phone holds and writes go into the outbox. Nobody when
+     * there is no session, or when the server says it is over. Only a
+     * session the server never answered for cannot be known offline: the
+     * app says so and asks again at the next refresh.
      */
     private suspend fun restore() {
-        val identity = try {
-            core.restoreSession()
-        } catch (e: CoreException.Login) {
+        val known = try {
+            core.knownSession()
+        } catch (e: CoreException) {
             awaitingSession = true
-            mutable.update { it.copy(offline = true, syncError = describe(e)) }
+            mutable.update { it.copy(restoring = false, offline = true, syncError = describe(e)) }
             return
         }
         awaitingSession = false
-        mutable.update { it.copy(offline = false, syncError = null) }
         try {
-            if (identity != null) signedIn(identity.email)
+            if (known != null) signedIn(known.identity.email, known.fresh) else mutable.update { it.copy(offline = false, syncError = null) }
         } finally {
             mutable.update { it.copy(restoring = false) }
         }
@@ -200,7 +248,7 @@ class AppModel(
         }
         val identity = core.finishLogin(start, code)
         loginStart = null
-        signedIn(identity.email)
+        signedIn(identity.email, fresh = true)
     }
 
     /** Ends the session; the device, its key and its store stay. */
@@ -209,10 +257,32 @@ class AppModel(
         signedOut()
     }
 
+    /**
+     * Deletes the person's account: the server takes them out of every
+     * group (a group they were alone in goes with them, one they were the
+     * only admin of gets another), forgets their devices, and this phone
+     * holds nothing afterwards. The way back is a new account.
+     */
+    suspend fun deleteAccount() = act {
+        val mirrored = preferences.keys(MIRROR_PREFIX).map { it.removePrefix(MIRROR_PREFIX) }
+        core.deleteAccount()
+        mirrored.forEach(::unmirror)
+        for (key in preferences.keys("gone/")) preferences.set(key, null)
+        files.forgetAll()
+        dismissRefused()
+        signedOut()
+        mutable.update { it.copy(gone = emptyList()) }
+        notice("Your account is deleted. This phone holds nothing of it any more.")
+    }
+
     /** Back to the sign-in: nothing of the session stays on the screen. */
     private fun signedOut() {
-        noteDraft = null
-        noteKnown = null
+        synchronized(noteLock) {
+            noteSession = null
+            noteHeld = null
+            noteOffer = null
+            staleSessions = emptyList()
+        }
         mutable.update {
             UiState(
                 environment = it.environment,
@@ -220,7 +290,11 @@ class AppModel(
                 restoring = false,
                 deviceId = it.deviceId,
                 fingerprint = it.fingerprint,
+                pairingCode = it.pairingCode,
+                pairingQr = it.pairingQr,
                 uploadQuality = it.uploadQuality,
+                canMirror = it.canMirror,
+                gone = it.gone,
             )
         }
     }
@@ -242,12 +316,10 @@ class AppModel(
         return true
     }
 
-    private suspend fun signedIn(email: String?) {
+    private suspend fun signedIn(email: String?, fresh: Boolean) {
         val userId = core.userId()
-        mutable.update { it.copy(signedIn = true, email = email, userId = userId, restoring = false) }
-        if (reaching { core.registerDevice(PLATFORM) }) {
-            pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
-        }
+        mutable.update { it.copy(signedIn = true, email = email, userId = userId, restoring = false, offline = !fresh) }
+        registered = false
         refreshNow()
         openedLink?.let { link ->
             openedLink = null
@@ -259,6 +331,11 @@ class AppModel(
     suspend fun pushToken(provider: String, token: String) = quiet {
         pushToken = provider to token
         if (mutable.value.signedIn) reaching { core.setPushToken(provider, token) }
+    }
+
+    /** The app came into view, or left it. */
+    fun shown(visible: Boolean) {
+        this.visible = visible
     }
 
     // ---- Keeping up ----
@@ -284,23 +361,39 @@ class AppModel(
     }
 
     internal suspend fun refreshNow() {
-        // What is being written in the note editor goes into the store first: it is
-        // saved against the text it was written on, before a sync changes that text.
+        // What is being written in the note editor is saved first, so it goes out with this sync.
         flushNote()
         var report: SyncReport? = null
         val reached = try {
-            reaching { report = core.sync() }
+            reaching {
+                // The server takes a sync from a device it knows: registering comes first, once per run of the app.
+                // Until it can be heard the phone goes on as the device it already is, offline.
+                if (!registered) {
+                    core.registerDevice(PLATFORM)
+                    pushToken?.let { (provider, token) -> core.setPushToken(provider, token) }
+                    registered = true
+                }
+                report = core.sync()
+            }
         } catch (e: CoreException.Api) {
             if (e.code == PERMISSION_DENIED && sessionEnded()) return
             throw e
         }
         if (reached) {
+            // Before the lists are read again: the names of what is gone are still in them.
+            report?.let(::noteGone)
+            report?.let { noteRefused(it) }
             val failed = report?.failed.orEmpty()
             mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
-            reloadLists()
-            reloadMembers()
         }
+        // The groups and the members come from the server when it answers and from what it last said when it does not.
+        reloadLists()
+        reaching { reloadMembers() }
+        // And once more after it: what the sync brought of the open note is merged into what the editor shows.
+        if (reached) flushNote()
         reloadGroup()
+        mirrorCalendars()
+        report?.let { answerFiles(it) }
         report?.let(::tell)
     }
 
@@ -316,17 +409,39 @@ class AppModel(
         }
     }
 
-    /** The groups and the key requests, as the server has them now. */
+    /**
+     * The groups as far as the phone knows (`Core.knownGroups`): the
+     * server's list when it answers, the last one it gave when it does
+     * not, each with the caller's role, so a viewer is a viewer offline
+     * too. The key requests are the server's alone: kept as they were
+     * while it is out of reach.
+     */
     private suspend fun reloadLists() {
-        val views = core.listGroups()
+        val known = core.knownGroups()
+        val views = known.groups
+        if (!known.fresh) mutable.update { it.copy(offline = true) }
         val named = views.map { g ->
             val profile = if (g.holdsKeys) core.readObject(g.id, core.groupProfileId(g.id))?.body as? ObjectBody.GroupProfile else null
             Triple(g, profile?.v1?.name?.takeIf { it.isNotBlank() }, profile?.v1?.kind ?: GroupKind.GROUP)
         }
         val groups = nested(named)
-        val pending = core.pendingKeyRequests().map { r -> PendingRow(r, groups.firstOrNull { it.view.id == r.groupId }?.name) }
+        var pending = mutable.value.pending
+        if (known.fresh) {
+            reaching {
+                val me = mutable.value.userId
+                pending = core.pendingKeyRequests().map { r ->
+                    val group = groups.firstOrNull { it.view.id == r.groupId }
+                    // Who asks, by the name they go by in that group, or in its parent when they have none there yet.
+                    val name = listOfNotNull(r.groupId, group?.view?.parentGroupId).firstNotNullOfOrNull { g ->
+                        (core.readObject(g, core.memberProfileId(g, r.userId))?.body as? ObjectBody.MemberProfile)?.v1?.displayName?.takeIf { it.isNotBlank() }
+                    }
+                    PendingRow(r, group?.name, r.userId == me, name)
+                }
+            }
+        }
         val open = mutable.value.screen as? Screen.Group
-        if (open != null && groups.none { it.view.id == open.id }) {
+        // A list the server just gave decides; one from memory only says what the phone last heard.
+        if (open != null && known.fresh && groups.none { it.view.id == open.id }) {
             // Removed from it, or it was deleted: there is nothing left to show.
             mutable.update { it.copy(screen = Screen.Groups, group = null) }
         }
@@ -387,9 +502,10 @@ class AppModel(
     /** Goes to [screen]; a group opens on its timeline, read from what the phone holds. */
     suspend fun open(screen: Screen) = quiet {
         flushNote()
-        noteDraft = null
-        noteKnown = null
-        val group = (screen as? Screen.Group)?.let { GroupState(id = it.id, uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id)))) }
+        endNoteSessions()
+        val group = (screen as? Screen.Group)?.let {
+            GroupState(id = it.id, month = thisMonth(), uploadQuality = UploadQuality.named(preferences.get(groupQualityKey(it.id))))
+        }
         mutable.update { it.copy(screen = screen, group = group) }
         reloadGroup()
         if (group != null) reaching { reloadMembers() }
@@ -406,7 +522,7 @@ class AppModel(
     override suspend fun pendingKeyRequests() {
         started.await()
         if (!mutable.value.signedIn) return
-        quiet { if (reaching { reloadLists() }) mutable.update { it.copy(offline = false) } }
+        quiet { reloadLists() }
     }
 
     override suspend fun historyReady(requestId: Uuid, throughSeq: Long, complete: Boolean) {
