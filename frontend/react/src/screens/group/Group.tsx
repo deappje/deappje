@@ -1,7 +1,9 @@
 import { type ComponentType, useEffect, useRef } from "react";
-import type { Client } from "../../core";
+import type { Client, GroupSection } from "../../core";
 import { useLinkClick } from "../../router";
 import type { SyncState } from "../../sync";
+import { Unread } from "../Unread";
+import { useDerived } from "../use";
 import { Calendar } from "./Calendar";
 import { Chat } from "./Chat";
 import { type SectionProps, useGroup } from "./data";
@@ -21,6 +23,8 @@ interface Page {
   path: string;
   title: string;
   screen: ComponentType<SectionProps>;
+  /** The section as the core counts what is unread in it; a page that is no section has none. */
+  section?: GroupSection;
 }
 
 /**
@@ -29,16 +33,16 @@ interface Page {
  * browser, a scrolling bar under the title at a phone's width.
  */
 export const SECTIONS: Page[] = [
-  { path: "", title: "Timeline", screen: Timeline },
-  { path: "chat", title: "Chat", screen: Chat },
-  { path: "photos", title: "Photos", screen: Photos },
-  { path: "lists", title: "Lists", screen: Lists },
-  { path: "notes", title: "Notes", screen: Notes },
-  { path: "calendar", title: "Calendar", screen: Calendar },
-  { path: "polls", title: "Polls", screen: Polls },
-  { path: "money", title: "Money", screen: Money },
+  { path: "", title: "Timeline", screen: Timeline, section: "timeline" },
+  { path: "chat", title: "Chat", screen: Chat, section: "chat" },
+  { path: "photos", title: "Photos", screen: Photos, section: "photos" },
+  { path: "lists", title: "Lists", screen: Lists, section: "lists" },
+  { path: "notes", title: "Notes", screen: Notes, section: "notes" },
+  { path: "calendar", title: "Calendar", screen: Calendar, section: "calendar" },
+  { path: "polls", title: "Polls", screen: Polls, section: "polls" },
+  { path: "money", title: "Money", screen: Money, section: "money" },
   // The ninth section is the Map (round 26); until it has its tiles it is the list of recommendations.
-  { path: "places", title: "Map", screen: Places },
+  { path: "places", title: "Map", screen: Places, section: "places" },
 ];
 
 /** What a group has beside its sections: who is in it, how someone joins, how it is set up. */
@@ -66,6 +70,15 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
   useEffect(() => {
     sections.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [open, shown]);
+  // What is unread, per section, as the core counts it. The section that is shown is seen: it is marked
+  // so when it opens and whenever the group was read again while it is open, before the counts are asked.
+  const section = [...SECTIONS, ...PAGES].find((s) => s.path === open)?.section;
+  const held = data !== undefined && data.group?.holds_keys !== false;
+  const unread = useDerived(async () => {
+    if (!held) return undefined;
+    if (section) await client.core.markSeen(groupId, section);
+    return new Map((await client.core.unread(groupId)).sections.map((s) => [s.section, s.count]));
+  }, [client, groupId, data, section, held]);
 
   if (!data) {
     return (
@@ -119,6 +132,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
         {SECTIONS.map((s) => (
           <a key={s.path} href={href(s)} onClick={onLink} aria-current={s === page ? "page" : undefined}>
             {s.title}
+            {s !== page && s.section && <Unread count={unread.value?.get(s.section)} />}
           </a>
         ))}
       </nav>

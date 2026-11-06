@@ -2,11 +2,14 @@ import { type FormEvent, useState } from "react";
 import type { Client, GroupView } from "../core";
 import { useLinkClick } from "../router";
 import type { SyncState } from "../sync";
+import { Unread } from "./Unread";
 import { useRead, useWrite } from "./use";
 
 interface GroupRow extends GroupView {
   /** The profile's name, when the device can read it. */
   name: string | undefined;
+  /** What changed in it since this device last looked, as the core counts it. */
+  unread: number;
 }
 
 /** The group's profile, the first object in every group. */
@@ -30,7 +33,8 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
     sync,
     async (): Promise<GroupRow[]> => {
       const views = await client.core.listGroups();
-      return Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g) })));
+      const unread = new Map((await client.core.unreadCounts()).map((u) => [u.group_id, u.total]));
+      return Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g), unread: unread.get(g.id) ?? 0 })));
     },
     [client],
   );
@@ -75,6 +79,7 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
               <a href={`/g/${g.id}`} onClick={onLink}>
                 {g.name ?? <span className="notice">{g.holds_keys ? "Unnamed group" : "Waiting for a member to approve this browser"}</span>}
               </a>
+              <Unread count={g.unread} />
               <span className="meta">{[depth > 0 ? "subgroup" : "", g.phase === "holder" ? "" : g.phase === "catching_up" ? "catching up" : g.holds_keys ? "new" : "no key yet"].filter(Boolean).join(" · ")}</span>
             </li>
           ))}

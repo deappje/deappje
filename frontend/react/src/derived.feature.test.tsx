@@ -538,4 +538,97 @@ describe("derivations on the screens", () => {
     expect((poll("Where?").getAllByRole("radio")[0].closest("fieldset") as HTMLFieldSetElement).disabled).toBe(false);
     done();
   });
+
+  it("F74 unread: the groups list and a group's sections show what the core counts; a section that is shown is seen", async () => {
+    const { a, b, g, done } = await pair("Unread");
+    const list = await b.core.createObject(g, undefined, body("TodoList", { title: "Shopping" }));
+    const item = await b.core.createObject(g, list, body("TodoItem", { text: "milk", done: false, pos: 1 }));
+    await syncAll(b, a);
+    // Anna has looked at all of it: the whole group is seen on her device.
+    await a.core.markSeen(g, undefined);
+
+    /** What stands beside the group in the list, and beside each of its sections: the number drawn, none for nothing. */
+    const beside = (row: Element | null) => Number(row?.querySelector(".badge")?.firstChild?.textContent ?? 0);
+    const inList = () => beside(screen.getByRole("link", { name: "Unread" }).closest("li"));
+    const inSections = () => Object.fromEntries([...screen.getByRole("navigation", { name: "Sections" }).querySelectorAll("a")].map((l) => [l.firstChild!.textContent, beside(l)]).filter(([, n]) => n !== 0));
+    /** The same of what the core answers. */
+    const counted = async (by: Browser) => Object.fromEntries((await by.core.unread(g)).sections.filter((x) => x.count > 0).map((x) => [({ timeline: "Timeline", chat: "Chat", photos: "Photos", lists: "Lists", notes: "Notes", calendar: "Calendar", polls: "Polls", money: "Money", places: "Map" })[x.section], x.count]));
+    const total = async (by: Browser) => (await by.core.unreadCounts()).find((u) => u.group_id === g)?.total ?? 0;
+
+    // After joining: nothing, history is not news.
+    open(b, "/");
+    await screen.findByRole("link", { name: "Unread" });
+    expect([await total(b), inList()]).toEqual([0, 0]);
+
+    // Anna posts and sends two messages: nothing on her own device, three beside the group on Bob's.
+    const beach = await post(a, g, "the beach");
+    await a.core.createObject(g, undefined, body("Message", { text: "one" }));
+    await a.core.createObject(g, undefined, body("Message", { text: "two" }));
+    await a.core.sync();
+    expect(await total(a)).toBe(0);
+    focus();
+    await waitFor(() => expect(inList()).toBe(3));
+    expect(await total(b)).toBe(3);
+    expect(screen.getByRole("link", { name: "Unread" }).closest("li")!.querySelector(".badge")!.textContent).toBe("3 unread");
+    expect(await counted(b)).toEqual({ Timeline: 1, Chat: 2 });
+
+    // The group opens on its timeline, which is thereby seen; the chat's two stand beside it.
+    fireEvent.click(screen.getByRole("link", { name: "Unread" }));
+    await screen.findByText("the beach");
+    await waitFor(() => expect(inSections()).toEqual({ Chat: 2 }));
+    expect(await counted(b)).toEqual({ Chat: 2 });
+    // The chat shown is the chat seen.
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Sections" })).getByRole("link", { name: /^Chat/ }));
+    await screen.findByText("two");
+    await waitFor(() => expect(inSections()).toEqual({}));
+    expect(await total(b)).toBe(0);
+
+    // What arrives in the section that is open is seen as it is shown; what arrives elsewhere is counted.
+    // A comment under the post counts in the timeline, a reaction does not.
+    await a.core.createObject(g, undefined, body("Message", { text: "three" }));
+    await a.core.createObject(g, beach, body("Comment", { text: "it was cold" }));
+    await a.core.createObject(g, beach, body("Reaction", { emoji: "🥶" }));
+    await a.core.sync();
+    focus();
+    await screen.findByText("three");
+    await waitFor(() => expect(inSections()).toEqual({ Timeline: 1 }));
+    expect(await counted(b)).toEqual({ Timeline: 1 });
+    // Bob's item ticked by Anna is news to Bob, in the lists, and not to Anna.
+    const milk = fields<Fields["TodoItem"]>(await a.core.readObject(g, item));
+    await a.core.editObject(g, item, body("TodoItem", { ...milk, done: true }));
+    await a.core.sync();
+    focus();
+    await waitFor(() => expect(inSections()).toEqual({ Timeline: 1, Lists: 1 }));
+    expect(await counted(b)).toEqual({ Timeline: 1, Lists: 1 });
+    expect(await total(a)).toBe(0);
+
+    // Back in the list the group carries what is left; seen, it carries nothing.
+    fireEvent.click(screen.getByRole("link", { name: "Groups" }));
+    go("/");
+    await waitFor(() => expect(inList()).toBe(2));
+    expect(await total(b)).toBe(2);
+    go(`/g/${g}/lists`);
+    await screen.findByRole("link", { name: "Shopping" });
+    await waitFor(() => expect(inSections()).toEqual({ Timeline: 1 }));
+    go(`/g/${g}`);
+    await screen.findByText("it was cold");
+    await waitFor(() => expect(inSections()).toEqual({}));
+    expect(await total(b)).toBe(0);
+
+    // The markers are the device's and hold after a restart: the same browser opened again has nothing unread,
+    // and counts what comes after.
+    cleanup();
+    const again = await world.browser(b.userId, b);
+    await again.core.sync();
+    open(again, "/");
+    await screen.findByRole("link", { name: "Unread" });
+    expect([await total(again), inList()]).toEqual([0, 0]);
+    await a.core.createObject(g, undefined, body("Message", { text: "four" }));
+    await a.core.sync();
+    focus();
+    await waitFor(() => expect(inList()).toBe(1));
+    expect((await again.core.unread(g)).sections.find((x) => x.section === "chat")?.count).toBe(1);
+    again.dispose();
+    done();
+  });
 });

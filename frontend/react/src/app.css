@@ -140,6 +140,9 @@ ul.options { list-style: none; }
 .month { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
 .month a { margin: 0; }
 .month h3 { margin: 0; }
+/* How many are unread: beside a group in the list, beside a section of a group. */
+.badge { display: inline-block; margin-left: 0.4rem; padding: 0 0.45rem; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 0.8rem; font-weight: 600; line-height: 1.5; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A group: the sections beside the one that is open; under the title at a phone's width. */
 .panel:has(.group) { max-width: 64rem; }
 .group { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 0 2rem; }
