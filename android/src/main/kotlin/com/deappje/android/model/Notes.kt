@@ -93,9 +93,9 @@ internal suspend fun AppModel.flushNote() {
 }
 
 /** The open note as the store has it now; null when it is gone. */
-internal suspend fun AppModel.reloadNote(groupId: Uuid, held: Held): NoteDetail? {
+internal suspend fun AppModel.reloadNote(groupId: Uuid): NoteDetail? {
     val open = mutable.value.group?.takeIf { it.id == groupId }?.note ?: return null
-    val title = (held[open.id]?.body as? ObjectBody.Note)?.v1?.title
+    val title = (core.readObject(groupId, open.id)?.body as? ObjectBody.Note)?.v1?.title
     if (title == null) {
         noteDraft = null
         noteKnown = null

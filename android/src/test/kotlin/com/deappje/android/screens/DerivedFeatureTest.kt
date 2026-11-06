@@ -111,8 +111,10 @@ class DerivedFeatureTest : HostCoreTest() {
         val s = scene("Us")
         s.appB.saveProfile("Bob", null)
         // B makes an album; A posts; B puts a photo, a comment and a reaction under the post.
+        s.appB.showSection(Section.Photos)
         s.appB.createAlbum("Summer")
         val album = s.groupB().albums.single().id
+        s.appB.showSection(Section.Timeline)
         s.appA.refresh()
         s.appA.post("the trip")
         val post = s.groupA().posts.single().id
@@ -408,9 +410,11 @@ class DerivedFeatureTest : HostCoreTest() {
         assertEquals(mapOf(Section.Chat to 1), appB.state.value.group!!.unread)
 
         // B's todo item ticked by A is unread in the lists on B, and not on A.
+        appB.showSection(Section.Lists)
         appB.createList("Shopping")
         val list = appB.state.value.group!!.lists.single().id
         appB.addItem(list, "milk")
+        appB.showSection(Section.Timeline)
         appA.refresh()
         appA.showSection(Section.Lists)
         appA.toggleItem(appA.state.value.group!!.lists.single().items.single().id)

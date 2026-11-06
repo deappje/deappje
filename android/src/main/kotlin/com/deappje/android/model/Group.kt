@@ -145,19 +145,25 @@ data class SideChat(val id: Uuid, val name: String?, val waiting: Boolean)
 /** A decrypted file on its way to a viewer: whose it is and its bytes. */
 class OpenFile(val objectId: Uuid, val bytes: ByteArray)
 
-/**
- * The objects of a group as the sections read them: by id, by parent, the
- * reader, and the names the members gave themselves.
- */
-internal class Held(val objects: List<ObjectView>, val me: Uuid?, val canWrite: Boolean = true) {
-    private val byParent: Map<Uuid?, List<ObjectView>> = objects.groupBy { it.parentId }
-    private val byId: Map<Uuid, ObjectView> = objects.associateBy { it.id }
-
-    /** Each member's profile in this group: the one object only that member writes. */
-    val profiles: Map<Uuid, MemberProfile> = objects.mapNotNull { o -> (o.body as? ObjectBody.MemberProfile)?.v1?.let { o.author to it } }.toMap()
+/** Who is who in a group: each member's profile, the one object only that member writes. */
+internal class People(profiles: List<ObjectView>) {
+    val profiles: Map<Uuid, MemberProfile> = profiles.mapNotNull { o -> (o.body as? ObjectBody.MemberProfile)?.v1?.let { o.author to it } }.toMap()
 
     /** Each member's display name, as they gave it. */
-    val names: Map<Uuid, String> = profiles.mapValues { it.value.displayName }.filterValues { it.isNotBlank() }
+    val names: Map<Uuid, String> = this.profiles.mapValues { it.value.displayName }.filterValues { it.isNotBlank() }
+
+    /** A member as the screens name them: the name they chose, or the start of their id until they choose one. */
+    fun name(user: Uuid): String = names[user] ?: user.take(8)
+}
+
+/**
+ * The objects a section reads, by id and by parent, with the reader and
+ * who is who. Only the types the section shows are in it: they are asked
+ * for by type (`Core.listObjectsOf`), so no other row is opened.
+ */
+internal class Held(val objects: List<ObjectView>, val me: Uuid?, val canWrite: Boolean = true, val people: People = People(emptyList())) {
+    private val byParent: Map<Uuid?, List<ObjectView>> = objects.groupBy { it.parentId }
+    private val byId: Map<Uuid, ObjectView> = objects.associateBy { it.id }
 
     fun under(parent: Uuid): List<ObjectView> = byParent[parent].orEmpty()
 
@@ -168,62 +174,88 @@ internal class Held(val objects: List<ObjectView>, val me: Uuid?, val canWrite: 
     /** Edit and delete are offered on one's own only, and to a viewer never. */
     fun editable(o: ObjectView): Boolean = canWrite && own(o)
 
-    /** A member as the screens name them: the name they chose, or the start of their id until they choose one. */
-    fun name(user: Uuid): String = names[user] ?: user.take(8)
+    fun name(user: Uuid): String = people.name(user)
 }
 
-/** Re-reads the open group from the store; no server is asked. */
+/** The types each section reads, as `Core.listObjectsOf` names them. */
+internal val Section.types: List<String>
+    get() = when (this) {
+        Section.Timeline -> listOf("Post", "Photo", "Comment", "Reaction")
+        Section.Chat -> listOf("Message", "Photo")
+        Section.Photos -> listOf("Album", "Photo", "Comment", "Reaction")
+        Section.Lists -> listOf("TodoList", "TodoItem")
+        Section.Notes -> listOf("Note")
+        Section.Calendar -> listOf("Event")
+        Section.Polls -> listOf("Poll")
+        Section.Money -> listOf("ExpensePool", "Expense", "Settlement", "TicketShare")
+        Section.Map -> listOf("Venue", "Comment", "Reaction")
+    }
+
+/**
+ * Re-reads the open group from the store; no server is asked. Only what
+ * is on the screen is read: who is who and the group's profile, and the
+ * section that is shown, each by its types. A section not shown keeps the
+ * rows it had until it is shown again.
+ */
 internal suspend fun AppModel.reloadGroup() {
-    val id = mutable.value.group?.id ?: return reloadUnread()
-    val role = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.role ?: mutable.value.group?.role.orEmpty()
-    val held = Held(core.listObjects(id), mutable.value.userId, canWrite = role != "viewer")
-    val profile = held[core.groupProfileId(id)]?.body as? ObjectBody.GroupProfile
-    val pools = pools(id, held)
-    val polls = polls(id, held)
-    val note = reloadNote(id, held)
-    val timeline = timeline(id, held, mutable.value.group?.timelineLimit ?: TIMELINE_PAGE)
-    val days = calendarDays(id, mutable.value.group?.month ?: thisMonth(), held)
+    val open = mutable.value.group ?: return reloadUnread()
+    val id = open.id
+    val role = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.role ?: open.role
+    val about = core.listObjectsOf(id, listOf("GroupProfile", "MemberProfile"), null)
+    val people = People(about)
+    val profile = about.firstNotNullOfOrNull { it.body as? ObjectBody.GroupProfile }
+    val held = if (open.page == GroupPage.Sections) Held(core.listObjectsOf(id, open.section.types, null), mutable.value.userId, role != "viewer", people) else null
+    val shown: (GroupState) -> GroupState = when {
+        held == null -> { g -> g }
+        else -> when (open.section) {
+            Section.Timeline -> timeline(id, held, open.timelineLimit).let { rows -> { g -> g.copy(timeline = rows) } }
+            Section.Chat -> chat(held).let { rows -> { g -> g.copy(chat = rows) } }
+            Section.Photos -> albums(held).let { rows -> { g -> g.copy(albums = rows) } }
+            Section.Lists -> todoLists(held).let { rows -> { g -> g.copy(lists = rows) } }
+            Section.Notes -> notes(held).let { rows -> { g -> g.copy(notes = rows) } }
+            Section.Calendar -> calendarDays(id, open.month, held).let { rows -> { g -> g.copy(days = rows) } }
+            Section.Polls -> polls(id, held).let { rows -> { g -> g.copy(polls = rows) } }
+            Section.Money -> pools(id, held).let { rows -> { g -> g.copy(pools = rows) } }
+            Section.Map -> places(held).let { rows -> { g -> g.copy(places = rows) } }
+        }
+    }
+    val note = reloadNote(id)
     mutable.update { s ->
         val group = s.group?.takeIf { it.id == id } ?: return@update s
         val row = s.groups.firstOrNull { it.view.id == id }
         val sideChats = s.groups
             .filter { it.view.parentGroupId == id && it.kind == GroupKind.CHAT }
             .map { SideChat(it.view.id, it.name, it.waiting) }
-        val next = group.copy(
-            sideChats = sideChats,
-            name = profile?.v1?.name?.takeIf { it.isNotBlank() } ?: row?.name,
-            role = row?.view?.role ?: group.role,
-            parentGroupId = row?.view?.parentGroupId ?: group.parentGroupId,
-            settings = profile?.v1?.let { GroupSettings(it.name, it.description, it.avatar, it.messageRetentionMonths?.toInt() ?: DEFAULT_RETENTION_MONTHS, it.kind) },
-            members = group.members.map { it.with(held) },
-            devices = group.devices.map { it.copy(userName = held.name(it.userId)) },
-            timeline = timeline,
-            chat = chat(held),
-            albums = albums(held),
-            lists = todoLists(held),
-            notes = notes(held),
-            days = days,
-            mirror = mirrored(id),
-            polls = polls,
-            pools = pools,
-            places = places(held),
-            note = note,
+        val next = shown(
+            group.copy(
+                sideChats = sideChats,
+                name = profile?.v1?.name?.takeIf { it.isNotBlank() } ?: row?.name,
+                role = row?.view?.role ?: group.role,
+                parentGroupId = row?.view?.parentGroupId ?: group.parentGroupId,
+                settings = profile?.v1?.let { GroupSettings(it.name, it.description, it.avatar, it.messageRetentionMonths?.toInt() ?: DEFAULT_RETENTION_MONTHS, it.kind) },
+                members = group.members.map { it.with(people) },
+                devices = group.devices.map { it.copy(userName = people.name(it.userId)) },
+                mirror = mirrored(id),
+                note = note,
+            ),
         )
-        // What was open and is gone (deleted here or elsewhere) closes.
+        // What was open and is gone (deleted here or elsewhere) closes; a side chat has its chat and nothing else.
         // (The unread counts follow below, once the section on the screen is marked seen.)
-        val photoGone = next.openPhoto != null && next.photo == null
+        val photoGone = held != null && next.openPhoto != null && next.photo == null
         s.copy(
             group = next.copy(
-                // A side chat has its chat and nothing else.
                 section = next.section.takeIf { it in next.sections } ?: next.sections.first(),
-                openAlbum = next.openAlbum?.takeIf { next.album != null },
-                openList = next.openList?.takeIf { next.list != null },
-                openPool = next.openPool?.takeIf { next.pool != null },
+                openAlbum = next.openAlbum?.takeIf { next.section != Section.Photos || held == null || next.album != null },
+                openList = next.openList?.takeIf { next.section != Section.Lists || held == null || next.list != null },
+                openPool = next.openPool?.takeIf { next.section != Section.Money || held == null || next.pool != null },
                 openPhoto = next.openPhoto?.takeIf { !photoGone },
                 photoFull = next.photoFull?.takeIf { !photoGone },
             ),
         )
     }
+    // A side chat opened on another section's name shows its chat: read it.
+    val now = mutable.value.group
+    if (now != null && now.id == id && now.section != open.section) return reloadGroup()
     reloadUnread()
 }
 
@@ -236,7 +268,7 @@ internal suspend fun AppModel.reloadMembers() {
     // A subgroup's members come from its parent: who of the parent is not in it yet, by the names they go by there.
     val parent = mutable.value.groups.firstOrNull { it.view.id == id }?.view?.parentGroupId
     val addable = if (parent == null) emptyList() else {
-        val names = Held(core.listObjects(parent), me)
+        val names = People(core.listObjectsOf(parent, listOf("MemberProfile"), null))
         core.listMembers(parent).filter { m -> members.none { it.userId == m.userId } }.map { MemberRow(it.userId, it.role, it.joinedAtMs, names.name(it.userId), false) }
     }
     inGroup { g ->
@@ -273,10 +305,10 @@ internal suspend fun AppModel.write(block: suspend (groupId: Uuid) -> Unit) = ac
 /** Changes what of the open group is on the screen. */
 internal fun AppModel.inGroup(change: (GroupState) -> GroupState) = mutable.update { s -> s.copy(group = s.group?.let(change)) }
 
-/** Shows one section's list, which marks what is in it as seen. */
+/** Shows one section's list, read from the store now, which marks what is in it as seen. */
 suspend fun AppModel.showSection(section: Section) = quiet {
     inGroup { if (section in it.sections) it.copy(page = GroupPage.Sections, section = section, openPhoto = null, photoFull = null) else it }
-    reloadUnread()
+    reloadGroup()
 }
 
 /**
@@ -305,5 +337,5 @@ internal suspend fun AppModel.reloadUnread() {
 /** Shows the sections, or one of the pages beside them: the members, the invite, the settings. */
 suspend fun AppModel.showPage(page: GroupPage) = quiet {
     inGroup { it.copy(page = page) }
-    reloadUnread()
+    reloadGroup()
 }

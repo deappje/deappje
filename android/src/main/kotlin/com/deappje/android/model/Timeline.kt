@@ -91,8 +91,9 @@ internal suspend fun AppModel.timeline(groupId: Uuid, held: Held, limit: Int): L
     val rows = ArrayList<TimelineRow>(entries.size)
     for (entry in entries) {
         val from = groups.getOrPut(entry.groupId) {
+            // A subgroup's entry: its own rows, read by the same types; its members are the parent's, so are their names.
             val role = mutable.value.groups.firstOrNull { it.view.id == entry.groupId }?.view?.role.orEmpty()
-            Held(core.listObjects(entry.groupId), held.me, canWrite = role != "viewer")
+            Held(core.listObjectsOf(entry.groupId, Section.Timeline.types, null), held.me, role != "viewer", held.people)
         }
         val groupName = if (entry.groupId == groupId) null else names[entry.groupId] ?: "a subgroup"
         (if (entry.kind == TimelineKind.POST) postRow(entry, from, groupName) else activityRow(entry, from, groupName))?.let(rows::add)
@@ -112,10 +113,11 @@ private fun postRow(entry: TimelineEntry, held: Held, groupName: String?): PostR
     )
 }
 
-private fun activityRow(entry: TimelineEntry, held: Held, groupName: String?): ActivityRow {
+private suspend fun AppModel.activityRow(entry: TimelineEntry, held: Held, groupName: String?): ActivityRow {
     val who = entry.actor?.let(held::name)
     val count = entry.count.toInt()
-    val newest = entry.objectIds.firstOrNull()?.let { held[it] }
+    // The newest object of the entry, for what it calls itself: one row read, whatever section it belongs to.
+    val newest = entry.objectIds.firstOrNull()?.let { core.readObject(entry.groupId, it) }
     // What the newest object calls itself, for the kinds whose entry has no subject.
     val own = when (val body = newest?.body) {
         is ObjectBody.Album -> body.v1.title

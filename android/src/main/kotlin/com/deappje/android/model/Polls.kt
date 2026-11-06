@@ -115,9 +115,8 @@ suspend fun AppModel.deletePoll(id: Uuid) = write { g -> core.deleteObject(g, id
  */
 suspend fun AppModel.vote(poll: Uuid, option: Uuid, answer: AnswerKind = AnswerKind.YES) = write { g ->
     val me = mutable.value.userId
-    val objects = core.listObjects(g)
-    val asked = objects.firstOrNull { it.id == poll }?.body as? ObjectBody.Poll ?: return@write
-    val mine = objects.firstOrNull { it.parentId == poll && it.author == me && it.body is ObjectBody.Vote }?.body as? ObjectBody.Vote
+    val asked = core.readObject(g, poll)?.body as? ObjectBody.Poll ?: return@write
+    val mine = core.listObjectsOf(g, listOf("Vote"), poll).firstOrNull { it.author == me }?.body as? ObjectBody.Vote
     val current = mine?.v1?.answers.orEmpty().associate { it.optionId to it.answer }
     val next = when {
         asked.v1.kind == PollKind.CHOICE && !asked.v1.multi -> mapOf(option to AnswerKind.YES)

@@ -182,6 +182,7 @@ object PreviewWorld {
         me.react(me.state.value.group!!.posts.first().id, "😂")
 
         // Chat: a few messages, a reply, a photo.
+        for (app in listOf(me, theirs, viewer)) app.showSection(Section.Chat)
         me.sendMessage("Dinner at ours on Friday?")
         theirs.refresh()
         val dinner = theirs.state.value.group!!.chat.last().id
@@ -193,6 +194,7 @@ object PreviewWorld {
         clock.advance(2 * HOUR)
 
         // Photos: an album with photos and a cover, and one without either.
+        for (app in listOf(me, theirs, viewer)) app.showSection(Section.Photos)
         me.createAlbum("Summer at the lake")
         val album = me.state.value.group!!.albums.single().id
         me.addPhotos(album, listOf(picture(1600, 1200, 0xFF1565C0.toInt(), "boat"), picture(1600, 1200, 0xFFF9A825.toInt(), "sunset"), picture(1200, 1600, 0xFF6D4C41.toInt(), "cabin")))
@@ -205,6 +207,7 @@ object PreviewWorld {
         clock.advance(4 * HOUR)
 
         // Lists: items in order, one ticked, one for someone and by a day.
+        for (app in listOf(me, theirs, viewer)) app.showSection(Section.Lists)
         me.createList("Friday's dinner")
         val list = me.state.value.group!!.lists.single().id
         for (item in listOf("Potatoes", "Cream", "A lot of garlic", "Candles")) me.addItem(list, item)
@@ -214,6 +217,7 @@ object PreviewWorld {
         theirs.editItem(items[3].id, "Candles", bob, LocalDate.now().plusDays(2).toEpochDay() * 86_400_000L)
 
         // Notes.
+        for (app in listOf(me, theirs, viewer)) app.showSection(Section.Notes)
         me.createNote("House rules")
         me.draftNote("1. Shoes off.\n2. Whoever cooks does not wash up.\n3. The good chair is first come, first served.\n")
         me.closeNote()
@@ -230,6 +234,7 @@ object PreviewWorld {
         me.saveEvent(null, EventForm("Grandma's birthday", today.plusDays(5).withYear(1950).atStartOfDay(), today.plusDays(5).withYear(1950).atStartOfDay(), allDay = true, yearly = true))
 
         // Polls: a choice and dates, with answers.
+        for (app in listOf(me, theirs, viewer)) app.showSection(Section.Polls)
         me.createPoll(PollForm("Where do we eat on Saturday?", choices = listOf("The Italian place", "Home, with takeaway", "The new ramen bar")))
         me.createPoll(PollForm("When can everyone do the cabin?", PollKind.DATES, slotsMs = listOf(8, 15, 22).map { today.plusDays(it.toLong()).atTime(10, 0).atZone(zone).toInstant().toEpochMilli() }, multi = true))
         theirs.refresh()
@@ -247,6 +252,7 @@ object PreviewWorld {
         clock.advance(6 * HOUR)
 
         // Money: the general pool with the three splits and a payment, and a pool of its own with tickets.
+        for (app in listOf(me, theirs, viewer)) app.showSection(Section.Money)
         val general = me.state.value.group!!.pools.first().id
         val all = listOf(anna, bob, carol)
         me.saveExpense(general, null, ExpenseForm("Groceries for the lake", 8_455, "EUR", anna, all.map { it to 0L }, Split.EQUAL, date = today.minusDays(2)))
@@ -264,6 +270,7 @@ object PreviewWorld {
         me.openPool(null)
 
         // Map: recommendations in a few categories.
+        for (app in listOf(me, theirs, viewer)) app.showSection(Section.Map)
         me.saveVenue(null, VenueForm("The Anchor", VenueCategory.PUB, "12 Harbour Street", "https://example.com/anchor", "Quiet on Mondays, quiz on Thursdays."))
         theirs.saveVenue(null, VenueForm("Ramen Ya", VenueCategory.RESTAURANT, "3 Market Square", "", "Get the spicy one."))
         viewer.saveVenue(null, VenueForm("Bar Luna", VenueCategory.BAR, "", "", ""))

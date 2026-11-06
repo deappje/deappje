@@ -101,13 +101,13 @@ class PreviewActivity : ComponentActivity() {
                         open(Screen.Group(world.group))
                         extras.getString("section")?.let { name -> Section.entries.firstOrNull { it.name == name }?.let { showSection(it) } }
                         extras.getString("page")?.let { name -> GroupPage.entries.firstOrNull { it.name == name }?.let { showPage(it) } }
-                        val group = state.value.group
+                        // A section's rows are read when it is shown: show it, then open what is in it.
                         when (extras.getString("open")) {
-                            "album" -> group?.albums?.firstOrNull { it.photos.isNotEmpty() }?.let { showSection(Section.Photos); openAlbum(it.id) }
-                            "photo" -> group?.albums?.flatMap { it.photos }?.firstOrNull()?.let { showSection(Section.Photos); openPhoto(it.id) }
-                            "list" -> group?.lists?.firstOrNull()?.let { showSection(Section.Lists); openList(it.id) }
-                            "note" -> group?.notes?.firstOrNull()?.let { showSection(Section.Notes); openNote(it.id) }
-                            "pool" -> group?.pools?.firstOrNull()?.let { showSection(Section.Money); openPool(it.id) }
+                            "album" -> { showSection(Section.Photos); state.value.group?.albums?.firstOrNull { it.photos.isNotEmpty() }?.let { openAlbum(it.id) } }
+                            "photo" -> { showSection(Section.Photos); state.value.group?.albums?.flatMap { it.photos }?.firstOrNull()?.let { openPhoto(it.id) } }
+                            "list" -> { showSection(Section.Lists); state.value.group?.lists?.firstOrNull()?.let { openList(it.id) } }
+                            "note" -> { showSection(Section.Notes); state.value.group?.notes?.firstOrNull()?.let { openNote(it.id) } }
+                            "pool" -> { showSection(Section.Money); state.value.group?.pools?.firstOrNull()?.let { openPool(it.id) } }
                         }
                     }
                 }

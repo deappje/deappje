@@ -125,6 +125,7 @@ class CalendarFeatureTest : HostCoreTest() {
         // The other phone sees the same days.
         val appB = app(b)
         appB.open(Screen.Group(g))
+        appB.showSection(Section.Calendar)
         appB.showMonth(december)
         assertEquals(days(), appB.state.value.group!!.days)
 
@@ -178,6 +179,7 @@ class CalendarFeatureTest : HostCoreTest() {
         val november = YearMonth.of(2026, 11)
         for (app in listOf(appA, appB)) {
             app.open(Screen.Group(g))
+            app.showSection(Section.Calendar)
             app.showMonth(november)
         }
         fun rows(app: AppModel) = app.state.value.group!!.days.flatMap { it.entries }
@@ -249,7 +251,10 @@ class CalendarFeatureTest : HostCoreTest() {
         val calendar = MemoryCalendar()
         val appA = AppModel(a.core, ORIGIN, "test", "software X25519", zone = ZoneOffset.UTC, phoneCalendar = calendar, now = { utc(today) + 12 * 3_600_000 }).also { it.start() }
         val appB = app(b)
-        for (app in listOf(appA, appB)) app.open(Screen.Group(g))
+        for (app in listOf(appA, appB)) {
+            app.open(Screen.Group(g))
+            app.showSection(Section.Calendar)
+        }
         fun nov(day: Int, hour: Int = 0) = LocalDateTime.of(2026, 11, day, hour, 0)
         appA.saveEvent(null, EventForm("Dinner", nov(12, 18), nov(12, 21), location = "The Pub"))
         appA.saveEvent(null, EventForm("Cabin", nov(20), nov(22), allDay = true))

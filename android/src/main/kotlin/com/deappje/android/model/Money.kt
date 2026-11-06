@@ -224,11 +224,9 @@ suspend fun AppModel.archivePool(id: Uuid, archived: Boolean) = write { g ->
 /** Opens a pool's expenses and settlements; null goes back to the pools. */
 fun AppModel.openPool(id: Uuid?) = inGroup { it.copy(openPool = id) }
 
-/** The general pool is created by the first phone that needs it, so every expense has a pool (06-object-types.md). */
+/** The general pool is written by the first phone that needs it, so every expense has a pool: the core does it, once, under the one title (`Core.ensureGeneralPool`). */
 private suspend fun AppModel.ensurePool(groupId: Uuid, pool: Uuid) {
-    if (pool == core.generalPoolId(groupId) && core.readObject(groupId, pool) == null) {
-        core.createObjectWithId(groupId, pool, null, ObjectBody.ExpensePool(ExpensePool(GENERAL_POOL_TITLE, false)))
-    }
+    if (pool == core.generalPoolId(groupId)) core.ensureGeneralPool(groupId)
 }
 
 /** Saves the form as a new expense in [pool], or over [id]. */

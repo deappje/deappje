@@ -7,6 +7,7 @@ import com.deappje.android.addMember
 import com.deappje.android.app
 import com.deappje.android.model.GroupPage
 import com.deappje.android.model.Screen
+import com.deappje.android.model.Section
 import com.deappje.android.model.Stage
 import com.deappje.android.model.back
 import com.deappje.android.model.comment
@@ -19,6 +20,7 @@ import com.deappje.android.model.saveProfile
 import com.deappje.android.model.sendMessage
 import com.deappje.android.model.setRole
 import com.deappje.android.model.showPage
+import com.deappje.android.model.showSection
 import com.deappje.android.newGroup
 import com.deappje.android.post
 import com.google.zxing.qrcode.decoder.Decoder
@@ -144,12 +146,13 @@ class MembersFeatureTest : HostCoreTest() {
         appA.refresh()
         appC.refresh()
 
-        // Edit and delete are offered on one's own posts, comments and messages only.
-        fun offered(of: com.deappje.android.model.AppModel) = Triple(
-            group(of).posts.map { it.text to it.editable },
-            group(of).posts.flatMap { it.comments }.map { it.text to it.editable },
-            group(of).chat.map { it.text to it.editable },
-        )
+        // Edit and delete are offered on one's own posts, comments and messages only. (A section's rows are read when it is shown.)
+        fun offered(of: com.deappje.android.model.AppModel) = runBlocking {
+            of.showSection(Section.Chat)
+            val chat = group(of).chat.map { it.text to it.editable }
+            of.showSection(Section.Timeline)
+            Triple(group(of).posts.map { it.text to it.editable }, group(of).posts.flatMap { it.comments }.map { it.text to it.editable }, chat)
+        }
         assertEquals(Triple(listOf("B's post" to false, "A's post" to true), listOf("B's comment" to false), listOf("B's message" to false)), offered(appA))
         assertEquals(Triple(listOf("B's post" to true, "A's post" to false), listOf("B's comment" to true), listOf("B's message" to true)), offered(appB))
 

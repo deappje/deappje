@@ -22,9 +22,9 @@ class MemberRow(
     val hasProfile: Boolean = false,
 ) {
     /** The row with what the member's profile says. */
-    internal fun with(held: Held): MemberRow {
-        val profile = held.profiles[userId]
-        return MemberRow(userId, role, joinedAtMs, held.name(userId), me, profile?.birthday, profile?.avatar?.takeIf { it.isNotEmpty() }, profile != null)
+    internal fun with(people: People): MemberRow {
+        val profile = people.profiles[userId]
+        return MemberRow(userId, role, joinedAtMs, people.name(userId), me, profile?.birthday, profile?.avatar?.takeIf { it.isNotEmpty() }, profile != null)
     }
 }
 

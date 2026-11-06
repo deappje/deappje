@@ -96,7 +96,7 @@ suspend fun AppModel.react(parent: Uuid, emoji: String) = write { g -> core.crea
 /** Takes the reader's reaction off [parent]. */
 suspend fun AppModel.unreact(parent: Uuid) = write { g ->
     val me = mutable.value.userId
-    core.listObjects(g).firstOrNull { it.parentId == parent && it.body is ObjectBody.Reaction && it.author == me }?.let { core.deleteObject(g, it.id) }
+    core.listObjectsOf(g, listOf("Reaction"), parent).firstOrNull { it.author == me }?.let { core.deleteObject(g, it.id) }
 }
 
 /** The reactions a tap offers. */
