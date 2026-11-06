@@ -146,7 +146,7 @@ ul.options { list-style: none; }
 .notices ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 .notices li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.6rem 0.9rem; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 /* How many are unread: beside a group in the list, beside a section of a group. */
-.badge { display: inline-block; margin-left: 0.4rem; padding: 0 0.45rem; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 0.8rem; font-weight: 600; line-height: 1.5; }
+.badge { position: relative; display: inline-block; margin-left: 0.4rem; padding: 0 0.45rem; border-radius: 999px; background: var(--accent); color: var(--bg); font-size: 0.8rem; font-weight: 600; line-height: 1.5; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A group: the sections beside the one that is open; under the title at a phone's width. */
 .panel:has(.group) { max-width: 64rem; }

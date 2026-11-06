@@ -142,7 +142,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
       <nav className="sections" aria-label="Sections" ref={sections}>
         {shownSections.map((s) => (
           <a key={s.path} href={href(s)} onClick={onLink} aria-current={s === page ? "page" : undefined}>
-            {s.title}
+            {s.title}{" "}
             {s !== page && s.section && <Unread count={unread.value?.get(s.section)} />}
           </a>
         ))}
