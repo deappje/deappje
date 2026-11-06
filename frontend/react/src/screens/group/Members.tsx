@@ -180,9 +180,9 @@ function FromParent({ ctx, parent }: { ctx: SectionProps; parent: string }) {
   const [who, setWho] = useState("");
   const [role, setRole] = useState("member");
   const above = useDerived(async () => {
-    const [members, profiles] = await Promise.all([client.core.listMembers(parent), client.core.listObjectsOf(parent, ["MemberProfile"])]);
+    const [known, profiles] = await Promise.all([client.core.knownMembers(parent), client.core.listObjectsOf(parent, ["MemberProfile"])]);
     const names = new Map(profiles.map((p) => [p.author, isType(p, "MemberProfile") ? p.body.fields.display_name : ""]));
-    return members.map((m) => ({ id: m.user_id, name: names.get(m.user_id) || m.user_id.slice(0, 8) }));
+    return known.members.map((m) => ({ id: m.user_id, name: names.get(m.user_id) || m.user_id.slice(0, 8) }));
   }, [client, parent, data]);
   const here = new Set((data.members ?? []).map((m) => m.user_id));
   const addable = (above.value ?? []).filter((m) => !here.has(m.id));

@@ -31,10 +31,11 @@ export function nested<T extends GroupView>(groups: T[]): { group: T; depth: num
 export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
   const read = useRead(
     sync,
-    async (): Promise<GroupRow[]> => {
-      const views = await client.core.listGroups();
+    async (): Promise<{ rows: GroupRow[]; fresh: boolean }> => {
+      // The server's list, or what the browser last heard of it when the server cannot be reached.
+      const known = await client.core.knownGroups();
       const unread = new Map((await client.core.unreadCounts()).map((u) => [u.group_id, u.total]));
-      return Promise.all(views.map(async (g) => ({ ...g, name: await groupName(client, g), unread: unread.get(g.id) ?? 0 })));
+      return { rows: await Promise.all(known.groups.map(async (g) => ({ ...g, name: await groupName(client, g), unread: unread.get(g.id) ?? 0 }))), fresh: known.fresh };
     },
     [client],
   );
@@ -42,7 +43,7 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
   const [name, setName] = useState("");
   const [link, setLink] = useState("");
   const onLink = useLinkClick();
-  const groups = read.data;
+  const groups = read.data?.rows;
   const error = write.error ?? read.error;
   const busy = write.busy;
 
@@ -68,6 +69,7 @@ export function Groups({ client, sync }: { client: Client; sync: SyncState }) {
     <>
       <h1>Groups</h1>
       {error && <p className="notice-error">{error}</p>}
+      {read.data?.fresh === false && <p className="notice">As this browser last heard it: the server could not be reached.</p>}
       {groups === undefined ? (
         <p className="notice">Loading…</p>
       ) : groups.length === 0 ? (

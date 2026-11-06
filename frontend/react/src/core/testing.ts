@@ -119,6 +119,18 @@ export class World {
     return { client, core, userId, storage, secrets, deviceSecret, clock, dispose: () => client.dispose() };
   }
 
+  /**
+   * A browser opened again over what it kept, without a word to the
+   * server: the tab closed and opened, as the app finds it before it knows
+   * whether there is a network.
+   */
+  reopened(b: Browser): Browser {
+    const clock = this.clock;
+    const client = clientOver(this.module, { transport: this.server, storage: b.storage, secrets: b.secrets, deviceKey: softwareDeviceKey(this.module, b.deviceSecret), random: webRandom, clock, origin: ORIGIN });
+    this.clients.push(client);
+    return { client, core: client.core, userId: b.userId, storage: b.storage, secrets: b.secrets, deviceSecret: b.deviceSecret, clock, dispose: () => client.dispose() };
+  }
+
   /** A browser signed in as nobody: no token. */
   anonymous(): Browser {
     const n = ++this.n;

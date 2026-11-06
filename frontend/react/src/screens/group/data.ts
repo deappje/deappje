@@ -18,8 +18,10 @@ export class GroupData {
     readonly group: GroupView | undefined,
     /** The group's members as the server last listed them; absent when it could not be asked. */
     readonly members: Membership[] | undefined,
-    /** Why the server could not be asked, if it could not. */
+    /** Why nothing is known of the group's entry and members, if nothing is: the server could not be asked and the device never heard. */
     readonly unreachable: string | undefined,
+    /** Whether the group's entry and members are the server's answer of now, or what the device last heard. */
+    readonly fresh: boolean,
     /** Every live object the device holds, oldest first. */
     readonly objects: ObjectView[],
     /** The ids of the group's two singletons, as the core derives them: its profile and its general expense pool. */
@@ -122,10 +124,21 @@ export function useGroup(client: Client, groupId: string, sync: SyncState, needs
       let members: Membership[] | undefined;
       let unreachable: string | undefined;
       let subgroups: Subgroup[] = [];
+      let fresh = true;
       try {
-        const groups = await client.core.listGroups();
+        // The server's answer, or what the device last heard when it gives none: the role is known without a network.
+        const known = await client.core.knownGroups();
+        const groups = known.groups;
+        fresh = known.fresh;
         group = groups.find((g) => g.id === groupId);
-        if (group) members = await client.core.listMembers(groupId);
+        if (group) {
+          const listed = await client.core.knownMembers(groupId).catch((e: unknown) => {
+            if (isClientClosed(e)) throw e;
+            return undefined;
+          });
+          members = listed?.members;
+          fresh = fresh && listed?.fresh !== false;
+        }
         subgroups = await Promise.all(
           groups
             .filter((g) => g.parent_group_id === groupId)
@@ -139,7 +152,7 @@ export function useGroup(client: Client, groupId: string, sync: SyncState, needs
         if (isClientClosed(e)) throw e;
         unreachable = describeError(e);
       }
-      return new GroupData(group, members, unreachable, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId), subgroups, types);
+      return new GroupData(group, members, unreachable, fresh && unreachable === undefined, objects, client.core.groupProfileId(groupId), client.core.generalPoolId(groupId), subgroups, types);
     },
     [client, groupId, types.join()],
   );

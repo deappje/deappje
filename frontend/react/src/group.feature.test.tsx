@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { App } from "./App";
+import { App, sessionOf } from "./App";
 import { SIGN_OUT_URL } from "./core";
 import { body, type Fields } from "./core/objects";
 import { addMember, addOwnDevice, failure, fields, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
@@ -465,6 +465,67 @@ describe("a group's members, invites and settings", () => {
     expect(left).toEqual([SIGN_OUT_URL]);
     expect(await c.core.listObjects(alone)).toEqual([]);
     expect(await failure(c.core.listGroups())).toBeDefined();
+    for (const x of [a, b]) x.dispose();
+  });
+
+  it("F52 offline start: the app opens on what the browser holds and says it is not fresh; a viewer is a viewer without a network (F19)", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const mine = await newGroup(a, "Writes here");
+    const theirs = await newGroup(a, "Reads here");
+    await addMember(a, b, mine);
+    await addMember(a, b, theirs, "viewer");
+    await a.core.createObject(mine, undefined, body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    await post(a, mine, "held before the network went");
+    await post(a, theirs, "read only, also offline");
+    await syncAll(a, b);
+    // The app has listed the groups and their members while it could, as it does on every screen.
+    expect((await b.core.knownGroups()).fresh).toBe(true);
+    for (const g of [mine, theirs]) expect((await b.core.knownMembers(g)).fresh).toBe(true);
+
+    // The tab is opened again with no network at all: no word to the server gets through.
+    world.server.setOffline(true);
+    const again = world.reopened(b);
+    const opened = async () => sessionOf(again.client);
+    window.history.replaceState(null, "", "/");
+    render(<App module={world.module} open={opened} leave={() => {}} />);
+    // It opens on the groups it last heard of, by the names it holds, and says so.
+    await screen.findByRole("link", { name: "Writes here" });
+    expect(screen.getByRole("link", { name: "Reads here" })).toBeDefined();
+    expect(screen.getByText(/^The server could not be reached\. This is what the browser held when it last could/)).toBeDefined();
+    expect(screen.getByText("As this browser last heard it: the server could not be reached.")).toBeDefined();
+    await waitFor(() => expect(indicator().textContent).toBe("offline"));
+    expect((await again.core.knownSession())?.fresh).toBe(false);
+
+    // A group opens on what the browser holds; its members and the person's role are as last heard.
+    fireEvent.click(screen.getByRole("link", { name: "Writes here" }));
+    await screen.findByText("held before the network went");
+    expect(screen.getByText(/^The server could not be reached: this is what the browser holds/)).toBeDefined();
+    // What is written goes into the outbox and shows as waiting.
+    fireEvent.change(screen.getByRole("textbox", { name: "Write a post" }), { target: { value: "written without a network" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    const written = (await screen.findByText("written without a network", { selector: "p.text" })).closest("li") as HTMLElement;
+    expect(within(written).getByText(/ · sending/)).toBeDefined();
+    go(`/g/${mine}/members`);
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Members" })).getAllByRole("listitem").map((li) => li.querySelector("strong")!.textContent)).toEqual(["Anna", B.slice(0, 8)]));
+    // A viewer is a viewer without a network: the role is known, and no write is offered.
+    go(`/g/${theirs}`);
+    await screen.findByText("read only, also offline");
+    expect(screen.getByText("You read this group only.")).toBeDefined();
+    expect(screen.queryByRole("textbox", { name: "Write a post" })).toBeNull();
+    expect(await failure(post(again, theirs, "refused offline too"))).toMatchObject({ kind: "forbidden" });
+
+    // The network is back: the next sync gets through, the server answers who is signed in, and nothing says stale any more.
+    world.server.setOffline(false);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await waitFor(() => expect(screen.queryByText(/^The server could not be reached/)).toBeNull());
+    expect((await again.core.knownSession())?.fresh).toBe(true);
+    await a.core.sync();
+    expect((await ofType(a, mine, "Post")).map((o) => fields<Fields["Post"]>(o).text).sort()).toEqual(["held before the network went", "written without a network"]);
     for (const x of [a, b]) x.dispose();
   });
 });

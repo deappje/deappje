@@ -15,6 +15,21 @@ import { type SyncState, useSync } from "./sync";
 export interface Session {
   client: Client;
   identity: Identity | undefined;
+  /** False when the server could not be reached and this is who the device remembers; the app then shows what it holds. */
+  fresh?: boolean;
+}
+
+/**
+ * Who a client is signed in as, as far as the device knows
+ * (`knownSession`): the server's answer when it gives one, and without a
+ * network who last signed in here, so the app opens on what the browser
+ * holds. A browser the server knows registers itself as a `web` device (a
+ * repeat refreshes); without the server it is the device it was.
+ */
+export async function sessionOf(client: Client): Promise<Session> {
+  const known = await client.core.knownSession();
+  if (known?.fresh) await client.core.registerDevice("web");
+  return { client, identity: known?.identity, fresh: known?.fresh ?? true };
 }
 
 const PENDING_JOIN = "deappje.pending-join";
@@ -22,15 +37,12 @@ const PENDING_JOIN = "deappje.pending-join";
 /**
  * Opens the core as this browser and asks who the cookie signs in as. The
  * browser's session is a cookie the core cannot read, so the core gets the
- * marker and its transport sends the cookie (core/session.ts); a browser
- * that is signed in registers itself as a `web` device, a repeat refreshes.
+ * marker and its transport sends the cookie (core/session.ts).
  */
 async function openBrowser(module: CoreModule, remember: boolean): Promise<Session> {
   const client = await openClient(module, { remember, origin: window.location.origin });
   await client.core.setSessionToken(COOKIE_SESSION);
-  const identity = await client.core.restoreSession();
-  if (identity) await client.core.registerDevice("web");
-  return { client, identity };
+  return sessionOf(client);
 }
 
 /**
@@ -79,6 +91,21 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
   useEffect(() => {
     if (session && !session.identity && joining) sessionStorage.setItem(PENDING_JOIN, location.pathname + location.hash);
   }, [session, joining, location]);
+
+  // Opened without the server: once a sync gets through, the server is asked who is signed in, and the browser registers.
+  const stale = session?.identity !== undefined && session.fresh === false;
+  const reachable = sync.tick > 0 && !sync.offline;
+  useEffect(() => {
+    if (!session || !stale || !reachable) return;
+    let gone = false;
+    sessionOf(session.client).then(
+      (now) => !gone && setSession(now),
+      () => {},
+    );
+    return () => {
+      gone = true;
+    };
+  }, [session, stale, reachable]);
 
   const chooseRemember = (value: boolean) => {
     setRemembered(value);
@@ -148,6 +175,7 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
 
   return (
     <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline} notices={<Notices client={session.client} sync={sync} />}>
+      {stale && <p className="notice">The server could not be reached. This is what the browser held when it last could; what you write is sent when it can be.</p>}
       <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} onSignedOut={signedOut} />
     </Shell>
   );
