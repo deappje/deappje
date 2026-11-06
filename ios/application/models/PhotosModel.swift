@@ -6,6 +6,11 @@ import Observation
 @MainActor
 @Observable
 public final class PhotosModel: SectionModel {
+    /// Albums, photos, and what is said under a photo.
+    public override var kinds: [ObjectKind] {
+        [.album, .photo, .comment, .reaction]
+    }
+
     /// The albums, newest first.
     public var albums: [ObjectView] {
         snapshot.all(.album).sorted(by: GroupSnapshot.newestFirst)

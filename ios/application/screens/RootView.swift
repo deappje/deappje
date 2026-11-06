@@ -47,8 +47,8 @@ struct StatusFooter: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            if model.offline {
-                Label("Offline. What you write is kept and sent when the connection is back.", systemImage: "wifi.slash")
+            if let note = model.offlineNote {
+                Label(note, systemImage: "wifi.slash")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(10)
@@ -56,7 +56,7 @@ struct StatusFooter: View {
                     .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8))
                     .padding(.horizontal)
                     .accessibilityLabel("Offline")
-                    .accessibilityHint("What you write is kept and sent when the connection is back.")
+                    .accessibilityHint(note.replacingOccurrences(of: "Offline. ", with: ""))
             }
             ErrorBanner(message: model.lastError)
         }

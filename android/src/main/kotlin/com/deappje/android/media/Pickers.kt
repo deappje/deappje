@@ -2,6 +2,7 @@ package com.deappje.android.media
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import com.deappje.android.model.Picked
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,15 +31,27 @@ import kotlinx.coroutines.withContext
  */
 class PhotoSources(val pick: () -> Unit, val shoot: () -> Unit)
 
+/** What the phone says of a picked file: its bytes, the name it goes by and its kind. */
+internal fun picked(context: Context, uri: Uri): Picked? {
+    val resolver = context.contentResolver
+    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    val name = try {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    } catch (_: Exception) {
+        null
+    }
+    return Picked(bytes, name.orEmpty(), resolver.getType(uri).orEmpty())
+}
+
 /** The picker and the camera for one place that attaches photos; [onPhotos] gets what was chosen. */
 @Composable
-fun rememberPhotoSources(onPhotos: (List<ByteArray>) -> Unit): PhotoSources {
+fun rememberPhotoSources(onPhotos: (List<Picked>) -> Unit): PhotoSources {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun read(uris: List<Uri>) {
         if (uris.isEmpty()) return
         scope.launch {
-            val photos = withContext(Dispatchers.IO) { uris.mapNotNull { uri -> context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } }
+            val photos = withContext(Dispatchers.IO) { uris.mapNotNull { uri -> picked(context, uri) } }
             if (photos.isNotEmpty()) onPhotos(photos)
         }
     }
@@ -55,7 +69,7 @@ fun rememberPhotoSources(onPhotos: (List<ByteArray>) -> Unit): PhotoSources {
                     file.delete()
                     read
                 }
-                if (bytes != null) onPhotos(listOf(bytes))
+                if (bytes != null) onPhotos(listOf(Picked(bytes, "photo.jpg", "image/jpeg")))
             }
         }
     }

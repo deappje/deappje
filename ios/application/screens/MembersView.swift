@@ -40,6 +40,7 @@ public struct MembersView: View {
     @State private var members: MembersModel
     @State private var editingProfile = false
     @State private var removing: MembersModel.Row?
+    @State private var removingDevice: DeviceView?
     @State private var leaving = false
 
     public init(app: AppModel, groupId: Uuid, left: @escaping () -> Void = {}) {
@@ -85,9 +86,61 @@ public struct MembersView: View {
                     .accessibilityElement(children: .combine)
                 }
             } footer: {
-                if members.context.isAdmin {
-                    Text("Removing a member makes a new key for the group: what is written from then on, their devices cannot read.")
+                VStack(alignment: .leading, spacing: 4) {
+                    if let note = members.staleNote {
+                        Text(note)
+                    }
+                    if members.context.isAdmin {
+                        Text("Removing a member makes a new key for the group: what is written from then on, their devices cannot read.")
+                    }
                 }
+            }
+            if members.canAdd {
+                Section {
+                    if members.candidates.isEmpty {
+                        Text("Everyone in the group above is in this one.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(members.candidates, id: \.userId) { candidate in
+                        HStack {
+                            Text(candidate.name ?? String(candidate.userId.prefix(8)))
+                            Spacer()
+                            Button("Add") {
+                                Task { try? await members.add(candidate.userId) }
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Add \(candidate.name ?? "this member")")
+                        }
+                    }
+                } header: {
+                    Text("Add from the group above")
+                } footer: {
+                    Text("Someone you add reads this subgroup from their phone's next sync on. Nobody has to approve it: they are in the group above.")
+                }
+            }
+            if !members.devices.isEmpty {
+            Section {
+                ForEach(members.devices, id: \.deviceId) { device in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(members.name(of: device.userId)), \(device.platform)\(device.thisDevice ? " (this device)" : "")")
+                            Text(device.fingerprint)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if members.canRemove(device) {
+                            Button("Remove", role: .destructive) { removingDevice = device }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Remove your \(device.platform) device \(device.fingerprint)")
+                        }
+                    }
+                }
+            } header: {
+                Text("Devices that can read this group")
+            } footer: {
+                Text("You can remove a device of your own, a phone you lost for one. Every group it could read then gets a new key.")
+            }
             }
             Section("You") {
                 if members.canEditProfile(of: members.userId) {
@@ -110,6 +163,14 @@ public struct MembersView: View {
                     Task { try? await members.remove(row.userId) }
                 }
                 removing = nil
+            }
+        }
+        .confirmationDialog("Remove this device? It can no longer read any of your groups, and what it still holds stays on it until it is wiped.", isPresented: Binding(get: { removingDevice != nil }, set: { if !$0 { removingDevice = nil } }), titleVisibility: .visible) {
+            Button("Remove the device", role: .destructive) {
+                if let device = removingDevice {
+                    Task { try? await members.removeDevice(device.deviceId) }
+                }
+                removingDevice = nil
             }
         }
         .confirmationDialog("Leave this group? This phone forgets what it holds of it.", isPresented: $leaving, titleVisibility: .visible) {

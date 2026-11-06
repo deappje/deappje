@@ -7,9 +7,25 @@ import SwiftUI
 /// code with what the other screen shows.
 struct ApprovalsView: View {
     @Bindable var model: AppModel
+    @State private var scanning = false
+    @State private var pasting = false
 
     var body: some View {
         List {
+            Section {
+                if QRScanner.isAvailable {
+                    Button("Scan a device's QR", systemImage: "qrcode.viewfinder") { scanning = true }
+                }
+                Button("Paste a device's code", systemImage: "doc.on.clipboard") { pasting = true }
+                if let result = model.pairingResult {
+                    Text(result)
+                        .font(.callout)
+                }
+            } header: {
+                Text("Pair a device")
+            } footer: {
+                Text("A device shows its QR under This device. Scanning it approves that device for every group it asked for, without comparing codes by eye.")
+            }
             Section {
                 LabeledContent("This device's code") {
                     Text(model.fingerprint)
@@ -56,6 +72,29 @@ struct ApprovalsView: View {
             }
         }
         .navigationTitle("Approvals")
+        .fullScreenCover(isPresented: $scanning) {
+            NavigationStack {
+                QRScanner { text in
+                    scanning = false
+                    if let text {
+                        Task { await model.pair(scanned: text) }
+                    }
+                }
+                .ignoresSafeArea()
+                .navigationTitle("Scan a device's QR")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { scanning = false }
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $pasting) {
+            TextSheet(title: "A device's code", prompt: "deappje://pair/...", action: "Approve") { text in
+                await model.pair(scanned: text)
+            }
+        }
         .refreshable { await model.refreshPending() }
         .task { await model.refreshPending() }
         .safeAreaInset(edge: .bottom) {

@@ -13,12 +13,18 @@ public struct PreparedImage: Equatable, Sendable {
     public let thumbnail: Data
     /// When the picture was taken, if the image says.
     public let takenAtMs: Int64?
+    /// What the file is called and what kind it is: written into the
+    /// file's reference, so another device knows what it downloads.
+    public let name: String
+    public let mediaType: String
 
-    public init(full: Data, width: UInt32, height: UInt32, thumbnail: Data, takenAtMs: Int64?) {
+    public init(full: Data, width: UInt32, height: UInt32, thumbnail: Data, takenAtMs: Int64?, name: String = "photo.jpg", mediaType: String = "image/jpeg") {
         self.full = full
         self.width = width
         self.height = height
         self.thumbnail = thumbnail
         self.takenAtMs = takenAtMs
+        self.name = name
+        self.mediaType = mediaType
     }
 }

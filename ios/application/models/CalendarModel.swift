@@ -43,70 +43,135 @@ public struct EventDraft: Equatable, Sendable {
     }
 }
 
-/// One group's events, by date. Member birthdays, and a yearly event on
-/// each of its years, are the core's calendar derivation and are not shown
-/// until it exists: a yearly event stands on the day it was made for.
+/// One group's calendar for the month shown, as the core derives it
+/// (`calendar()`): its events, a yearly one on each of its years, and its
+/// members' birthdays. Which entries there are, their titles, the days of
+/// an all-day one and the years a birthday brings are the core's; the
+/// person's day a timed entry falls on is the phone's to say, since only
+/// the platform knows the zone.
 @MainActor
 @Observable
 public final class CalendarModel: SectionModel {
+    /// Events, for the form; the month is the core's calendar.
+    public override var kinds: [ObjectKind] {
+        [.event]
+    }
+
     /// The calendar the days are the person's days in.
     public var calendar = Calendar.current
+    /// A moment in the month shown.
+    public private(set) var month = Date()
+    /// The month's entries, by start: as the core answered them.
+    public private(set) var entries: [CalendarEntry] = []
 
-    /// An all-day event is kept as whole days of UTC (its end the midnight
-    /// after its last day), so it is the same day for every member.
-    private static let utc: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        return calendar
-    }()
-
-    /// The events, by their start.
+    /// The events this device holds, by their start, whatever month is
+    /// shown.
     public var events: [ObjectView] {
         snapshot.all(.event).sorted { a, b in
             ((a.body.event?.starts ?? 0), a.id) < ((b.body.event?.starts ?? 0), b.id)
         }
     }
 
-    /// One day of the calendar and the events that start on it.
-    public struct Day: Identifiable, Equatable, Sendable {
-        /// The day as year, month and day.
-        public let year: Int
-        public let month: Int
-        public let day: Int
-        public let events: [ObjectView]
-
-        public var id: String { "\(year)-\(month)-\(day)" }
+    /// The range the core is asked for: the days named, and the instants
+    /// those days begin and end at where the person is.
+    public struct Range: Equatable, Sendable {
+        public let firstDay: String
+        public let lastDay: String
+        public let fromMs: Int64
+        public let toMs: Int64
     }
 
-    /// The events by the day they start on, the days in order; within a
-    /// day the all-day events first, then by start.
+    /// The range of whole days from the day `first` falls on up to and
+    /// including the day `last` falls on.
+    public func range(from first: Date, through last: Date) -> Range {
+        let from = calendar.startOfDay(for: first)
+        let to = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: last)) ?? last
+        return Range(
+            firstDay: Days.name(of: first, in: calendar), lastDay: Days.name(of: last, in: calendar),
+            fromMs: Int64(from.timeIntervalSince1970 * 1000), toMs: Int64(to.timeIntervalSince1970 * 1000)
+        )
+    }
+
+    /// The month shown, as a range.
+    public var shownRange: Range {
+        let first = calendar.dateInterval(of: .month, for: month)?.start ?? month
+        let last = calendar.date(byAdding: DateComponents(month: 1, day: -1), to: first) ?? first
+        return range(from: first, through: last)
+    }
+
+    /// Reads the group, then the month's calendar out of the core.
+    public override func load() async {
+        await super.load()
+        let range = shownRange
+        entries = (try? await core.calendar(groupId: groupId, firstDay: range.firstDay, lastDay: range.lastDay, fromMs: range.fromMs, toMs: range.toMs)) ?? []
+    }
+
+    /// Shows the month a moment is in.
+    public func show(month: Date) async {
+        self.month = month
+        await load()
+    }
+
+    /// Shows the month `months` after the one shown (before, when negative).
+    public func step(months: Int) async {
+        await show(month: calendar.date(byAdding: .month, value: months, to: calendar.dateInterval(of: .month, for: month)?.start ?? month) ?? month)
+    }
+
+    /// One day of the month and the entries listed under it.
+    public struct Day: Identifiable, Equatable, Sendable {
+        /// The day, as the core names days: `YYYY-MM-DD`.
+        public let name: String
+        public let entries: [CalendarEntry]
+
+        public var id: String { name }
+    }
+
+    /// The day an entry is listed under: an all-day entry's first day as
+    /// the core names it, a timed entry's start as the person's day; one
+    /// that began before the month, the month's first day.
+    public func day(of entry: CalendarEntry) -> String {
+        let own = entry.allDay ? entry.firstDay : Days.name(of: Date(timeIntervalSince1970: Double(entry.startsMs) / 1000), in: calendar)
+        return max(own, shownRange.firstDay)
+    }
+
+    /// The month's entries under their days, the days in order; within a
+    /// day the all-day entries first, then in the core's order.
     public var days: [Day] {
-        var days: [Day] = []
-        var place: [String: Int] = [:]
-        for event in events {
-            guard let body = event.body.event else { continue }
-            let (year, month, day) = self.day(of: body)
-            let fresh = Day(year: year, month: month, day: day, events: [event])
-            if let index = place[fresh.id] {
-                days[index] = Day(year: year, month: month, day: day, events: days[index].events + [event])
-            } else {
-                place[fresh.id] = days.count
-                days.append(fresh)
-            }
+        var byDay: [String: [CalendarEntry]] = [:]
+        for entry in entries {
+            byDay[day(of: entry), default: []].append(entry)
         }
-        return days
-            .map { day in
-                let allDay = day.events.filter { $0.body.event?.allDay == true }
-                let timed = day.events.filter { $0.body.event?.allDay != true }
-                return Day(year: day.year, month: day.month, day: day.day, events: allDay + timed)
-            }
-            .sorted { ($0.year, $0.month, $0.day) < ($1.year, $1.month, $1.day) }
+        return byDay.keys.sorted().map { name in
+            let listed = byDay[name] ?? []
+            return Day(name: name, entries: listed.filter(\.allDay) + listed.filter { !$0.allDay })
+        }
+    }
+
+    /// The event an entry is an occurrence of, to edit; none for a
+    /// birthday, which is its member's profile.
+    public func event(of entry: CalendarEntry) -> ObjectView? {
+        entry.kind == .event ? snapshot[entry.objectId] : nil
+    }
+
+    /// What an entry says besides its title: a birthday, and the age it
+    /// brings where the profile gives the year; how many years a yearly
+    /// event has come round. The number is the core's.
+    public func note(for entry: CalendarEntry) -> String? {
+        switch entry.kind {
+        case .birthday:
+            if let years = entry.years, years > 0 { return "Birthday, turns \(years)" }
+            return "Birthday"
+        case .event:
+            guard entry.yearly else { return nil }
+            if let years = entry.years, years > 0 { return "Every year, for \(years) \(years == 1 ? "year" : "years") now" }
+            return "Every year"
+        }
     }
 
     /// The day an event starts on.
     public func day(of event: Event) -> (year: Int, month: Int, day: Int) {
         let date = Date(timeIntervalSince1970: Double(event.starts) / 1000)
-        let parts = (event.allDay ? CalendarModel.utc : calendar).dateComponents([.year, .month, .day], from: date)
+        let parts = (event.allDay ? Days.utc : calendar).dateComponents([.year, .month, .day], from: date)
         return (parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
@@ -123,18 +188,12 @@ public final class CalendarModel: SectionModel {
         )
     }
 
-    /// The person's day with the same date as a UTC moment's day.
     private func localDay(ofUtc ms: Int64) -> Date {
-        let parts = CalendarModel.utc.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: Double(ms) / 1000))
-        return calendar.date(from: parts) ?? Date(timeIntervalSince1970: Double(ms) / 1000)
+        Days.localDate(ofUtcDay: ms, in: calendar)
     }
 
-    /// The UTC midnight of the person's day, `daysLater` days on.
     private func utcMidnight(of date: Date, daysLater: Int = 0) -> Int64 {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        let midnight = CalendarModel.utc.date(from: parts) ?? date
-        let moved = CalendarModel.utc.date(byAdding: .day, value: daysLater, to: midnight) ?? midnight
-        return Int64(moved.timeIntervalSince1970 * 1000)
+        Days.utcMidnight(of: date, in: calendar, daysLater: daysLater)
     }
 
     private func event(from draft: EventDraft, geo: Geo?) throws -> Event {

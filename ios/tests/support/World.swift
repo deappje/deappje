@@ -52,6 +52,9 @@ public struct Phone: @unchecked Sendable {
     public let secrets: MemorySecrets
     public let deviceKey: SoftwareDeviceKey
     public let clock: TickingClock
+    /// The session token the model server knows this phone's person by;
+    /// empty for a phone signed in as nobody.
+    public var token = ""
 }
 
 /// One model server and the phones over it, sharing one clock: every write
@@ -77,29 +80,39 @@ public final class World: @unchecked Sendable {
         }
     }
 
-    private func core(storage: MemoryStorage, secrets: MemorySecrets, deviceKey: SoftwareDeviceKey, seed: UInt64) -> Core {
-        Core(transport: server, storage: storage, secrets: secrets, deviceKey: deviceKey, random: SeededRandom(seed: seed), clock: clock, baseUrl: World.origin)
+    private func core(storage: MemoryStorage, secrets: MemorySecrets, deviceKey: SoftwareDeviceKey, seed: UInt64, via transport: Transport? = nil) -> Core {
+        Core(transport: transport ?? server, storage: storage, secrets: secrets, deviceKey: deviceKey, random: SeededRandom(seed: seed), clock: clock, baseUrl: World.origin)
     }
 
     /// A phone signed in as `userId`: the server knows a token, the core is
     /// given it (`setSessionToken`), `restoreSession` yields the identity and
     /// the device registers as `ios`. Over `kept` it is a phone reopened: the
     /// same storage, secrets and key, the session read back from the secrets.
-    public func phone(_ userId: Uuid, kept: Phone? = nil) async throws -> Phone {
+    public func phone(_ userId: Uuid, kept: Phone? = nil, via transport: Transport? = nil) async throws -> Phone {
         let n = nextPhone()
         let storage = kept?.storage ?? MemoryStorage()
         let secrets = kept?.secrets ?? MemorySecrets()
         let deviceKey = kept?.deviceKey ?? SoftwareDeviceKey()
-        let core = core(storage: storage, secrets: secrets, deviceKey: deviceKey, seed: 1000 + n)
+        let core = core(storage: storage, secrets: secrets, deviceKey: deviceKey, seed: 1000 + n, via: transport)
+        var token = kept?.token ?? ""
         if kept == nil {
-            let token = "tok-\(n)"
+            token = "tok-\(n)"
             server.signIn(token: token, userId: userId)
             await core.setSessionToken(token: token)
         }
         let identity = try await core.restoreSession()
         guard identity?.id == userId else { throw Unexpected("the kept token signs in as \(String(describing: identity)), not \(userId)") }
         try await core.registerDevice(platform: "ios")
-        return Phone(core: core, userId: userId, storage: storage, secrets: secrets, deviceKey: deviceKey, clock: clock)
+        return Phone(core: core, userId: userId, storage: storage, secrets: secrets, deviceKey: deviceKey, clock: clock, token: token)
+    }
+
+    /// A phone started again over what it kept, as it is before anything
+    /// reaches the server: the same storage, secrets and key, nobody
+    /// restored yet. What the core answers from its own store, it answers
+    /// here.
+    public func restarted(_ kept: Phone, via transport: Transport? = nil) -> Phone {
+        let n = nextPhone()
+        return Phone(core: core(storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, seed: 1000 + n, via: transport), userId: kept.userId, storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, clock: clock, token: kept.token)
     }
 
     /// A phone signed in as nobody: no token.

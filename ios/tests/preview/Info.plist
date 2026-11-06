@@ -12,6 +12,10 @@
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<!-- `-screen mirror` writes the seeded group's calendar into the
+	     simulator's own through EventKit and takes it away again. -->
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>The preview copies the seeded group's calendar into this simulator's calendar to try the mirror, and removes it again.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>

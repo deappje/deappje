@@ -124,7 +124,7 @@ fun PhotoViewer(group: GroupState, photo: PhotoRow, run: Run) {
             if (group.canWrite) {
                 TextButton(onClick = { captioning = true }) { Text("Caption") }
                 if (inAlbum != null && inAlbum.coverPhotoId != photo.id) TextButton(onClick = { run { setCover(inAlbum.id, photo.id) } }) { Text("Make cover") }
-                if (photo.own) TextButton(onClick = { run { deletePhoto(photo.id) } }) { Text("Delete") }
+                if (photo.editable) TextButton(onClick = { run { deletePhoto(photo.id) } }) { Text("Delete") }
             }
         }
         if (bitmap != null) {
@@ -138,6 +138,7 @@ fun PhotoViewer(group: GroupState, photo: PhotoRow, run: Run) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             if (photo.caption.isNotBlank()) Text(photo.caption, style = MaterialTheme.typography.bodyLarge)
             Text(byline(if (photo.own) "you" else photo.authorName, photo.authoredAtMs, false, photo.pending), style = MaterialTheme.typography.bodySmall)
+            photo.takenAtMs?.let { Text("Taken ${time(it)}", style = MaterialTheme.typography.bodySmall) }
             if (inAlbum != null && inAlbum.coverPhotoId == photo.id) Text("The cover of ${inAlbum.title}", style = MaterialTheme.typography.bodySmall)
             if (group.photoFull == null && photo.full != null) Text("Fetching the full photo", style = MaterialTheme.typography.bodySmall)
             Reactions(photo.id, photo.reactions, group.canWrite, run)

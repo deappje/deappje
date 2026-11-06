@@ -59,11 +59,9 @@ struct ExpenseForm: View {
         return ids
     }
 
-    private func draft() -> ExpenseDraft? {
-        guard let minor = MoneyText.minorUnits(amount, currency) else {
-            problem = "That is not an amount."
-            return nil
-        }
+    /// The form as a draft, or what it lacks to be one.
+    private func read() -> Result<ExpenseDraft, FormProblem> {
+        guard let minor = MoneyText.minorUnits(amount, currency) else { return .failure(FormProblem("That is not an amount.")) }
         var participants: [Participant] = []
         for id in people where included.contains(id) {
             switch kind == .ticket ? Split.equal : split {
@@ -72,69 +70,112 @@ struct ExpenseForm: View {
             case .weights:
                 participants.append(Participant(userId: id, share: Int64(shares[id] ?? "") ?? 1))
             case .exact:
-                guard let share = MoneyText.minorUnits(shares[id] ?? "", currency) else {
-                    problem = "Give \(money.name(of: id)) an amount."
-                    return nil
-                }
+                guard let share = MoneyText.minorUnits(shares[id] ?? "", currency) else { return .failure(FormProblem("Give \(money.name(of: id, inSentence: true)) an amount.")) }
                 participants.append(Participant(userId: id, share: share))
             }
         }
-        return ExpenseDraft(description: description, amount: minor, currency: currency, paidBy: paidBy, participants: participants, split: split, kind: kind, date: date)
+        return .success(ExpenseDraft(description: description, amount: minor, currency: currency, paidBy: paidBy, participants: participants, split: split, kind: kind, date: date))
+    }
+
+    private func draft() -> ExpenseDraft? {
+        switch read() {
+        case let .success(draft):
+            return draft
+        case let .failure(why):
+            problem = why.message
+            return nil
+        }
+    }
+
+    /// The shares of the form as it stands.
+    private func preview() -> [ExpenseShare] {
+        guard case let .success(draft) = read() else { return [] }
+        return money.shares(of: draft)
+    }
+
+    /// What it was, how much, who paid, when.
+    private var whatSection: some View {
+        Section {
+            TextField(kind == .ticket ? "What the tickets are for" : "What it was for", text: $description)
+            TextField("Amount", text: $amount)
+                .keyboardType(.decimalPad)
+            TextField("Currency", text: $currency)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+            Picker("Paid by", selection: $paidBy) {
+                ForEach(people, id: \.self) { id in
+                    Text(money.name(of: id)).tag(id)
+                }
+            }
+            DatePicker("On", selection: $date, displayedComponents: .date)
+        }
+    }
+
+    /// One participant: in or out, and with a weight or an amount where
+    /// the split asks for one.
+    private func participantRow(_ id: Uuid) -> some View {
+        HStack {
+            Toggle(money.name(of: id), isOn: Binding(
+                get: { included.contains(id) },
+                set: { on in
+                    if on { included.insert(id) } else { included.remove(id) }
+                }
+            ))
+            if included.contains(id), kind != .ticket, split != .equal {
+                TextField(split == .weights ? "1" : "Amount", text: Binding(get: { shares[id] ?? "" }, set: { shares[id] = $0 }))
+                    .keyboardType(split == .weights ? .numberPad : .decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 90)
+                    .accessibilityLabel(split == .weights ? "Weight of \(money.name(of: id))" : "Amount of \(money.name(of: id))")
+            }
+        }
+    }
+
+    /// Who shares it, and how.
+    private var sharedBySection: some View {
+        Section {
+            if kind == .ticket {
+                Text("Tickets are split equally, one share each.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Picker("Split", selection: $split) {
+                    Text("Equally").tag(Split.equal)
+                    Text("By weights").tag(Split.weights)
+                    Text("By exact amounts").tag(Split.exact)
+                }
+            }
+            ForEach(people, id: \.self) { id in
+                participantRow(id)
+            }
+        } header: {
+            Text("Shared by")
+        } footer: {
+            if let problem {
+                Text(problem)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    /// What each would bear, as the core splits the form as it stands;
+    /// nothing while it does not hold together.
+    @ViewBuilder private var previewSection: some View {
+        let split = preview()
+        if !split.isEmpty {
+            Section("Each bears") {
+                ForEach(split, id: \.userId) { share in
+                    LabeledContent(money.name(of: share.userId), value: MoneyText.format(share.amount, currency))
+                }
+            }
+        }
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField(kind == .ticket ? "What the tickets are for" : "What it was for", text: $description)
-                    TextField("Amount", text: $amount)
-                        .keyboardType(.decimalPad)
-                    TextField("Currency", text: $currency)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                    Picker("Paid by", selection: $paidBy) {
-                        ForEach(people, id: \.self) { id in
-                            Text(money.name(of: id)).tag(id)
-                        }
-                    }
-                    DatePicker("On", selection: $date, displayedComponents: .date)
-                }
-                Section {
-                    if kind == .ticket {
-                        Text("Tickets are split equally, one share each.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Picker("Split", selection: $split) {
-                            Text("Equally").tag(Split.equal)
-                            Text("By weights").tag(Split.weights)
-                            Text("By exact amounts").tag(Split.exact)
-                        }
-                    }
-                    ForEach(people, id: \.self) { id in
-                        HStack {
-                            Toggle(money.name(of: id), isOn: Binding(
-                                get: { included.contains(id) },
-                                set: { on in
-                                    if on { included.insert(id) } else { included.remove(id) }
-                                }
-                            ))
-                            if included.contains(id), kind != .ticket, split != .equal {
-                                TextField(split == .weights ? "1" : "Amount", text: Binding(get: { shares[id] ?? "" }, set: { shares[id] = $0 }))
-                                    .keyboardType(split == .weights ? .numberPad : .decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 90)
-                                    .accessibilityLabel(split == .weights ? "Weight of \(money.name(of: id))" : "Amount of \(money.name(of: id))")
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Shared by")
-                } footer: {
-                    if let problem {
-                        Text(problem)
-                            .foregroundStyle(.red)
-                    }
-                }
+                whatSection
+                sharedBySection
+                previewSection
             }
             .navigationTitle(existing == nil ? (kind == .ticket ? "Tickets" : "Expense") : "Edit")
             .navigationBarTitleDisplayMode(.inline)
@@ -192,14 +233,17 @@ public struct ExpenseDetailView: View {
                     LabeledContent("Added by", value: money.authorName(expense))
                 }
                 Section(splitTitle(body.split)) {
+                    // What each bears is the core's split of the expense;
+                    // a weight is shown beside it as it was entered.
+                    let shares = money.expenseShares[expenseId] ?? []
                     ForEach(body.participants, id: \.userId) { participant in
-                        switch body.split {
-                        case .equal:
-                            Text(money.name(of: participant.userId))
-                        case .weights:
-                            LabeledContent(money.name(of: participant.userId), value: "Weight \(participant.share)")
-                        case .exact:
-                            LabeledContent(money.name(of: participant.userId), value: MoneyText.format(participant.share, body.currency))
+                        LabeledContent {
+                            if let share = shares.first(where: { $0.userId == participant.userId }) {
+                                Text(MoneyText.format(share.amount, body.currency))
+                                    .monospacedDigit()
+                            }
+                        } label: {
+                            Text(body.split == .weights ? "\(money.name(of: participant.userId)), weight \(participant.share)" : money.name(of: participant.userId))
                         }
                     }
                 }
@@ -222,8 +266,9 @@ public struct ExpenseDetailView: View {
         }
         .navigationTitle(expense?.body.expense?.description ?? "Expense")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
+        .task(id: expense?.seq) {
             await money.loadMembers()
+            await money.loadShares(of: expenseId)
             await money.pinOwnTickets()
         }
         .toolbar {
@@ -338,7 +383,10 @@ private struct TicketShareRow: View {
                     url.stopAccessingSecurityScopedResource()
                 }
                 if let bytes {
-                    try? await money.attachFile(to: share.id, bytes)
+                    // The file's own name and kind go with it, so the phone
+                    // that opens it knows what it is.
+                    let kind = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    try? await money.attachFile(to: share.id, TicketFile(bytes: bytes, name: url.lastPathComponent, mediaType: kind))
                 }
                 busy = false
             }
@@ -352,38 +400,38 @@ private struct TicketShareRow: View {
         .onChange(of: opened) { before, now in
             // The decrypted copy lives only while it is looked at.
             if let before, now == nil {
-                try? FileManager.default.removeItem(at: before)
+                try? FileManager.default.removeItem(at: before.deletingLastPathComponent())
             }
         }
     }
 
-    /// Fetches the file through the core and shows it. The value names no
-    /// type, so the first bytes say what it is.
+    /// Fetches the file through the core and shows it.
     private func open() async {
         busy = true
         defer { busy = false }
-        guard let bytes = try? await money.file(of: share.id) else {
+        let bytes: Data
+        do {
+            guard let fetched = try await money.file(of: share.id) else { return }
+            bytes = fetched
+        } catch let gone as FileGone {
+            money.lastError = gone.text
+            return
+        } catch {
             money.lastError = "The ticket's file could not be fetched."
             return
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ticket-\(share.id).\(TicketFile.fileExtension(bytes))")
+        guard let reference = share.body.ticketShare?.file else { return }
+        // Under the name and kind its reference carries, in a folder of
+        // its own so two tickets of one name do not collide.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ticket-\(share.id)", isDirectory: true)
+        let url = folder.appendingPathComponent(TicketFile.openingName(for: reference, fallback: "ticket"))
         do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try bytes.write(to: url, options: [.atomic, .completeFileProtection])
             opened = url
         } catch {
             money.lastError = "The ticket's file could not be opened."
         }
-    }
-}
-
-/// What a ticket's bytes are, by how they begin.
-enum TicketFile {
-    static func fileExtension(_ bytes: Data) -> String {
-        if bytes.starts(with: Data("%PDF".utf8)) { return "pdf" }
-        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" }
-        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
-        if bytes.starts(with: [0x50, 0x4B, 0x03, 0x04]) { return "pkpass" }
-        return "dat"
     }
 }
 

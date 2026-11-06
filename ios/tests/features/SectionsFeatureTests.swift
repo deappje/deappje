@@ -43,7 +43,7 @@ final class SectionsFeatureTests: XCTestCase {
         let model = await appModel(a)
         let screen = GroupScreenModel(context: model.context(for: g))
         // The sections, in the one order of the screen map; the timeline first.
-        XCTAssertEqual(screen.sections.map(\.title), ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Places"])
+        XCTAssertEqual(screen.sections.map(\.title), ["Timeline", "Chat", "Photos", "Lists", "Notes", "Calendar", "Polls", "Money", "Map"])
         XCTAssertEqual(screen.sections, GroupSection.allCases)
         XCTAssertEqual(screen.section, .timeline)
         XCTAssertTrue(screen.context.isAdmin)
@@ -69,6 +69,33 @@ final class SectionsFeatureTests: XCTestCase {
         await screen.open(.places)
         XCTAssertEqual(screen.section, .places)
         XCTAssertEqual(screen.places.venues.map { $0.body.venue?.name }, ["A place"])
+        // A viewer opens the same sections and is offered no write in any
+        // of them: no form, no edit, no delete, their own things included.
+        let (_, userV, _) = world.users()
+        let v = try await world.phone(userV)
+        try await addMember(a, v, g, role: "viewer")
+        let modelV = await appModel(v)
+        let viewer = GroupScreenModel(context: modelV.context(for: g))
+        XCTAssertEqual(viewer.context.role, "viewer")
+        XCTAssertFalse(viewer.context.canWrite)
+        XCTAssertEqual(viewer.sections, GroupSection.allCases)
+        for section in viewer.sections {
+            await viewer.open(section)
+            XCTAssertFalse(viewer.model(for: section).context.canWrite, section.title)
+        }
+        XCTAssertEqual(viewer.timeline.posts.map(viewer.timeline.canChange), [false])
+        XCTAssertEqual(viewer.chat.messages.map(viewer.chat.canChange), [false])
+        XCTAssertEqual(viewer.money.pools.map(viewer.money.canEdit), [false])
+        XCTAssertFalse(MembersModel(context: modelV.context(for: g)).canEditProfile(of: userV))
+        XCTAssertFalse(InviteModel(context: modelV.context(for: g), origin: World.origin).canInvite)
+        // The core's refusal is the backstop, not the screen.
+        do {
+            _ = try await viewer.timeline.post("a viewer's post")
+            XCTFail("a viewer wrote")
+        } catch {
+            XCTAssertEqual((error as? CoreError)?.kind, "forbidden")
+        }
+
         // A section not opened yet has read nothing; the open one is the
         // one a sync's reload reads again.
         let fresh = GroupScreenModel(context: model.context(for: g))
@@ -145,19 +172,33 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(timelineA.snapshot.all(.photo), [])
         XCTAssertEqual(timelineA.snapshot.all(.comment), [])
 
-        // A photo that cannot be uploaded takes its post back: nothing half
-        // made stays in the outbox. (B was removed and has not synced yet;
-        // the storage service refuses the upload.)
-        try await a.core.removeMember(groupId: g, userId: b.userId)
-        do {
-            _ = try await timelineB.post("never sent", photos: [image(9)])
-            XCTFail("a removed member's upload went through")
-        } catch {
-            XCTAssertEqual((error as? CoreError)?.code, "permission_denied")
-        }
-        XCTAssertNotNil(timelineB.lastError)
-        XCTAssertEqual(timelineB.posts.map(\.id), [own])
-        XCTAssertEqual(timelineB.snapshot.all(.photo), [])
+        // Without a network the post and its photo are written all the
+        // same (F55): both wait in the outbox, the phone shows the photo
+        // from its own copy, and the next sync uploads the file before the
+        // photo that names it.
+        world.server.setOffline(offline: true)
+        let onTheTrain = image(9)
+        let later = try await timelineB.post("On the train", photos: [onTheTrain])
+        XCTAssertNil(timelineB.lastError)
+        XCTAssertEqual(timelineB.posts.first?.id, later)
+        XCTAssertEqual(timelineB.posts.first?.pending, true)
+        let waiting = try XCTUnwrap(timelineB.photos(of: later).first)
+        XCTAssertEqual(waiting.pending, true)
+        XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
+        let ownCopy = try await timelineB.fullImage(of: waiting.id)
+        XCTAssertEqual(ownCopy, onTheTrain.full)
+        world.server.setOffline(offline: false)
+        await timelineB.settle()
+        XCTAssertEqual(timelineB.posts.first?.pending, false)
+        XCTAssertEqual(timelineB.photos(of: later).first?.pending, false)
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
+        await timelineA.settle()
+        let arrived = try XCTUnwrap(timelineA.photos(of: later).first)
+        let downloaded = try await timelineA.fullImage(of: arrived.id)
+        XCTAssertEqual(downloaded, onTheTrain.full)
+        // The file's reference says what it is called and what kind it is.
+        XCTAssertEqual(arrived.body.photo?.full?.name, "photo.jpg")
+        XCTAssertEqual(arrived.body.photo?.full?.mediaType, "image/jpeg")
     }
 
     func testF67Chat() async throws {
@@ -196,6 +237,11 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(last.id, nested)
         XCTAssertEqual(last.parentId, m1)
         XCTAssertEqual(chatA.replyExcerpt(of: last), "count me in")
+
+        // The replies hang under the thread's first message: deleting it
+        // deletes them, which the screen says before it does.
+        XCTAssertEqual(chatA.replies(under: chatA.messages[0]).map(\.id), [reply, nested])
+        XCTAssertEqual(chatA.replies(under: chatA.messages[1]), [])
 
         // Edit and delete on own messages only.
         XCTAssertEqual(chatA.messages.map(chatA.canChange), [true, false, true, false, true])
@@ -318,6 +364,15 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(forB.assignee, b.userId)
         XCTAssertEqual(forB.due, 20 * dayMs)
 
+        // A due date is a day: its midnight in UTC, wherever the person is.
+        var tokyo = Calendar(identifier: .gregorian)
+        tokyo.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        listsA.calendar = tokyo
+        let lateOnTheFourth = try XCTUnwrap(tokyo.date(from: DateComponents(year: 2027, month: 3, day: 4, hour: 23, minute: 30)))
+        XCTAssertEqual(listsA.dueDay(lateOnTheFourth), Int64(try XCTUnwrap(Days.utc.date(from: DateComponents(year: 2027, month: 3, day: 4))).timeIntervalSince1970 * 1000))
+        XCTAssertEqual(listsA.dueDay(lateOnTheFourth) % dayMs, 0)
+        XCTAssertEqual(Days.localDate(ofUtcDay: listsA.dueDay(lateOnTheFourth), in: tokyo), tokyo.startOfDay(for: lateOnTheFourth))
+
         // A tick toggles, and the other phone sees it; again unticks.
         try await listsB.toggle(eggs)
         XCTAssertEqual(done(listsB, shopping), [false, true, false])
@@ -409,27 +464,90 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(stored, "bread\nmilk\neggs\n")
 
         // Nothing changed, nothing written.
-        let updates = notesA.snapshot.children(of: plan, .noteUpdate).count
+        let updates = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
         let wrote = try await editorA.commit()
         XCTAssertFalse(wrote)
-        await notesA.load()
-        XCTAssertEqual(notesA.snapshot.children(of: plan, .noteUpdate).count, updates)
+        let updatesAfter = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
+        XCTAssertEqual(updatesAfter, updates)
 
-        // The app saves the open editor before every sync, so what a person
-        // typed is in the outbox before another device's words are pulled.
+        // Typed during a sync (F38): the app syncs under an open editor,
+        // with no save before it, and pulls a line another phone wrote.
+        // The editor's save goes through its session, so both are kept
+        // and the screen shows the merged note: nothing is replaced.
         let model = await appModel(a)
-        let hooked = NotesModel(context: model.context(for: g)).editor(for: plan)
-        await hooked.open()
-        model.beforeSync = { _ = try? await hooked.commit() }
-        hooked.text = "bread\nmilk\neggs\nbutter\n"
+        let open = NotesModel(context: model.context(for: g)).editor(for: plan)
+        await open.open()
+        XCTAssertTrue(open.isOpen)
+        open.text = "bread\nmilk\neggs\nbutter\n"
         editorB.text = "tea\nbread\nmilk\neggs\n"
         try await editorB.save()
         await model.sync()
-        await hooked.refresh()
-        XCTAssertEqual(hooked.text, "tea\nbread\nmilk\neggs\nbutter\n")
+        let held = try await a.core.readNote(groupId: g, noteId: plan)
+        XCTAssertEqual(held, "tea\nbread\nmilk\neggs\n", "the sync pulled B's line under the open editor, and saved nothing of A's")
+        XCTAssertEqual(open.text, "bread\nmilk\neggs\nbutter\n")
+        // The screen refreshes its editor after every sync: the person's
+        // unsaved line and B's are both there.
+        await open.refresh()
+        XCTAssertEqual(open.text, "tea\nbread\nmilk\neggs\nbutter\n")
+        XCTAssertFalse(open.isDirty)
+        await model.sync()
         await notesB.settle()
         await editorB.refresh()
         XCTAssertEqual(editorB.text, "tea\nbread\nmilk\neggs\nbutter\n")
+
+        // Going on from the answered session adds only what was typed
+        // since, and a refresh with nothing typed writes nothing.
+        let before = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
+        await open.refresh()
+        open.text += "jam\n"
+        let wroteOne = try await open.commit()
+        XCTAssertTrue(wroteOne)
+        await open.refresh()
+        let after = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
+        XCTAssertEqual(after, before + 1)
+        XCTAssertEqual(open.text, "tea\nbread\nmilk\neggs\nbutter\njam\n")
+
+        // Two editors that both typed without a network merge when both
+        // are back, each keeping its own line.
+        await model.sync()
+        await notesB.settle()
+        await editorB.refresh()
+        XCTAssertEqual(editorB.text, open.text)
+        world.server.setOffline(offline: true)
+        open.text = "FIRST\n" + open.text
+        editorB.text += "last\n"
+        try await open.save()
+        try await editorB.save()
+        world.server.setOffline(offline: false)
+        await model.sync()
+        await notesB.settle()
+        await model.sync()
+        await open.refresh()
+        await editorB.refresh()
+        XCTAssertEqual(open.text, "FIRST\ntea\nbread\nmilk\neggs\nbutter\njam\nlast\n")
+        XCTAssertEqual(editorB.text, open.text)
+
+        // A viewer's editor shows what a sync brought and saves nothing.
+        let (userV, _, _) = world.users()
+        let v = try await world.phone(userV)
+        try await addMember(a, v, g, role: "viewer")
+        _ = try await v.core.sync()
+        let reader = NotesModel(context: context(v, g, role: "viewer")).editor(for: plan)
+        await reader.open()
+        XCTAssertEqual(reader.text, open.text)
+        open.text += "for everyone\n"
+        try await open.save()
+        _ = try await v.core.sync()
+        await reader.refresh()
+        XCTAssertEqual(reader.text, open.text)
+        reader.text = "a viewer's words"
+        let refused = await failure { try await reader.commit() }
+        XCTAssertEqual(refused?.kind, "forbidden")
+
+        // A closed editor holds no session; closing twice is nothing.
+        await open.close()
+        await open.close()
+        XCTAssertFalse(open.isOpen)
 
         // A title is renamed beside the body; a deleted note leaves the list.
         try await notesB.rename(plan, title: "Plan B")
@@ -438,7 +556,8 @@ final class SectionsFeatureTests: XCTestCase {
         try await notesA.delete(plan)
         await notesB.settle()
         XCTAssertEqual(notesB.notes.map(NotesModel.title(of:)), ["Addresses", "Zoo tickets"])
-        XCTAssertEqual(notesB.snapshot.all(.noteUpdate), [])
+        let orphans = try await b.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan)
+        XCTAssertEqual(orphans, [])
     }
 
     func testF81Calendar() async throws {
@@ -454,8 +573,11 @@ final class SectionsFeatureTests: XCTestCase {
             try XCTUnwrap(amsterdam.date(from: DateComponents(year: 2027, month: 3, day: day, hour: hour, minute: minute)))
         }
         func titles(_ calendar: CalendarModel) -> [[String]] {
-            calendar.days.map { $0.events.compactMap { $0.body.event?.title } }
+            calendar.days.map { $0.entries.map(\.title) }
         }
+        // The month shown is March 2027.
+        await calendarA.show(month: try at(1, 12))
+        await calendarB.show(month: try at(1, 12))
 
         // Events by date: the days in order, a day's events by their start,
         // whatever order they were made in.
@@ -464,7 +586,7 @@ final class SectionsFeatureTests: XCTestCase {
         _ = try await calendarA.create(EventDraft(title: "Market", starts: try at(6, 9), ends: try at(6, 10)))
         let trip = try await calendarA.create(EventDraft(title: "Trip", starts: try at(12, 0), ends: try at(14, 0), allDay: true))
         _ = try await calendarA.create(EventDraft(title: "Late show", starts: try at(20, 23, 30), ends: try at(21, 1)))
-        XCTAssertEqual(calendarA.days.map { [$0.year, $0.month, $0.day] }, [[2027, 3, 6], [2027, 3, 12], [2027, 3, 20]])
+        XCTAssertEqual(calendarA.days.map(\.name), ["2027-03-06", "2027-03-12", "2027-03-20"])
         XCTAssertEqual(titles(calendarA), [["Market"], ["Trip", "Brunch", "Dinner"], ["Late show"]])
         await calendarB.settle()
         XCTAssertEqual(titles(calendarB), titles(calendarA))
@@ -525,12 +647,17 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(titles(calendarB), titles(calendarA))
         XCTAssertEqual(calendarB.snapshot[dinner]?.body.event?.location, "The Pub")
 
-        // A yearly event stands on the day it was made for; its other
-        // years, like the members' birthdays, are the core's to derive.
+        // A yearly event is on its day in the month shown, and on the same
+        // day a year on: its years are the core's to derive (F71).
         _ = try await calendarB.create(EventDraft(title: "Mum", starts: try at(6, 0), ends: try at(6, 0), allDay: true, yearly: true))
         await calendarA.settle()
         XCTAssertEqual(titles(calendarA)[0], ["Mum", "Market"])
-        XCTAssertEqual(calendarA.days[0].events[0].body.event?.yearly, true)
+        XCTAssertEqual(calendarA.days[0].entries[0].yearly, true)
+        XCTAssertEqual(calendarA.note(for: calendarA.days[0].entries[0]), "Every year")
+        await calendarA.step(months: 12)
+        XCTAssertEqual(calendarA.days.map(\.name), ["2028-03-06"])
+        XCTAssertEqual(calendarA.note(for: calendarA.days[0].entries[0]), "Every year, for 1 year now")
+        await calendarA.step(months: -12)
 
         // A deleted event leaves its day.
         try await calendarB.delete(trip)

@@ -8,6 +8,10 @@ import com.deappje.android.model.ImageCodec
 import com.deappje.android.model.PixelSize
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 /**
  * The phone's image codec (model/Media.kt): `BitmapFactory` decodes, the
@@ -42,6 +46,20 @@ object BitmapCodec : ImageCodec {
         for (bitmap in setOf(decoded, scaled, upright)) bitmap.recycle()
         return out.toByteArray()
     }
+
+    override fun takenAt(image: ByteArray): Long? = try {
+        val exif = ExifInterface(ByteArrayInputStream(image))
+        exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.let { written ->
+            val local = LocalDateTime.parse(written.trim(), EXIF_TIME)
+            // The camera writes its wall clock, and since a few years the offset it was at; without one, the phone's zone stands in.
+            val offset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)?.let { runCatching { ZoneOffset.of(it.trim()) }.getOrNull() }
+            (if (offset != null) local.toInstant(offset) else local.atZone(ZoneId.systemDefault()).toInstant()).toEpochMilli()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private val EXIF_TIME = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
 
     private fun orientation(image: ByteArray): Int = try {
         ExifInterface(ByteArrayInputStream(image)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)

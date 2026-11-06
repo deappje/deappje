@@ -1,5 +1,6 @@
 package com.deappje.android.ui
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +62,25 @@ fun time(ms: Long): String = timeFormat.format(Instant.ofEpochMilli(ms).atZone(Z
 /** Who wrote something and when, as every list says it under an entry. */
 fun byline(who: String, atMs: Long, edited: Boolean, pending: Boolean): String =
     listOfNotNull(who, time(atMs), if (edited) "edited" else null, if (pending) "sending" else null).joinToString(" · ")
+
+/**
+ * Keeps a list whose newest row comes first at its top when a row arrives
+ * while it is there. A lazy list holds on to the row it showed first, so
+ * a new first row would land above the screen: a post just written would
+ * not be seen. A list the person scrolled down in is left where it is.
+ */
+@Composable
+fun NewestInView(list: LazyListState, keys: List<Any>) {
+    var before by remember { mutableStateOf(keys.firstOrNull()) }
+    val first = keys.firstOrNull()
+    LaunchedEffect(first) {
+        val was = before
+        before = first
+        if (was == null || first == was) return@LaunchedEffect
+        val arrived = keys.indexOf(was)
+        if (arrived > 0 && list.firstVisibleItemIndex == arrived && list.firstVisibleItemScrollOffset == 0) list.scrollToItem(0)
+    }
+}
 
 /** What a list says when it has nothing to show. */
 @Composable
@@ -113,17 +134,10 @@ fun <T> Pick(label: String, options: List<Pair<T, String>>, onPick: (T) -> Unit)
     }
 }
 
-/** A day, or none: the platform's date picker behind a button. The day is midnight in this phone's zone. */
-@Composable
-fun DateField(label: String, ms: Long?, allowNone: Boolean = true, onChange: (Long?) -> Unit) {
-    val zone = ZoneId.systemDefault()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        DayField(label, ms?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }) { onChange(it.atStartOfDay(zone).toInstant().toEpochMilli()) }
-        if (ms != null && allowNone) TextButton(onClick = { onChange(null) }) { Text("Clear") }
-    }
-}
-
 private val dateFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+
+/** A calendar day as this phone writes it. */
+fun dayText(date: LocalDate): String = dateFormat.format(date)
 private val timeOfDayFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
 
 /** A calendar day behind a button: the platform's date picker. */

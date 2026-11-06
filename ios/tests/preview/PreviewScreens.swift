@@ -4,7 +4,46 @@ import SwiftUI
 
 /// The screens a tap leads to, which a launch argument opens directly.
 enum PreviewScreen: String {
-    case album, photo, note, pool, expense, tickets, venue, members, invite, settings, device, approvals
+    case album, photo, note, pool, expense, tickets, venue, members, invite, settings, device, approvals, mirror
+}
+
+/// The calendar mirror against the simulator's real calendar: turns it on
+/// for the seeded group through EventKit, reads the copies back, says how
+/// many there are, and takes the group's calendar away again. What the
+/// unit tests do over a memory calendar, done once over the real one.
+struct PreviewMirror: View {
+    let model: AppModel
+    let groupId: Uuid
+    @State private var status = "Asking for the calendar"
+    @State private var titles: [String] = []
+
+    var body: some View {
+        List {
+            Text(status)
+                .accessibilityIdentifier("mirror-status")
+            ForEach(Array(titles.enumerated()), id: \.offset) { _, title in
+                Text(title)
+            }
+        }
+        .navigationTitle("Calendar mirror")
+        .task {
+            let device = EventKitCalendar(preferences: DefaultsPreferenceStore())
+            let mirror = CalendarMirror(core: model.core, device: device, preferences: model.preferences)
+            guard await mirror.turnOn(groupId, title: "Weekend crew") else {
+                status = "Refused: \(mirror.lastError ?? "")"
+                return
+            }
+            if let problem = mirror.lastError {
+                status = "Failed: \(problem)"
+                return
+            }
+            let copies = await device.events(of: groupId)
+            titles = copies.sorted { ($0.start, $0.key) < ($1.start, $1.key) }.map { "\($0.title)\($0.allDay ? ", all day" : "")" }
+            await mirror.turnOff(groupId)
+            let left = await device.events(of: groupId)
+            status = "Mirrored \(copies.count), then removed: \(left.count) left"
+        }
+    }
 }
 
 /// One of those screens over the seeded group.
@@ -86,6 +125,8 @@ struct PreviewDestination: View {
             ThisDeviceView(model: model)
         case .approvals:
             RootView(model: model)
+        case .mirror:
+            PreviewMirror(model: model, groupId: groupId)
         case .tickets:
             if let pool = money.pools.last, let expense = money.expenses(in: pool.id).first {
                 ExpenseDetailView(money: money, expenseId: expense.id)

@@ -99,7 +99,7 @@ extension PreviewSeed {
         _ = try await moneyA.addSettlement(to: general, from: other.userId, to: me.userId, amount: 1500, date: day(-1, 0))
         let trip = try await moneyA.createPool(title: "Ski trip")
         let concert = try await moneyA.addExpense(to: trip, ExpenseDraft(description: "Concert", amount: 9000, paidBy: me.userId, participants: both, kind: .ticket, date: day(-2, 0)))
-        _ = try await moneyA.addShare(to: concert, holder: me.userId, file: Data("%PDF-1.4\n".utf8))
+        _ = try await moneyA.addShare(to: concert, holder: me.userId, file: TicketFile(bytes: Data("%PDF-1.4\n".utf8), name: "concert.pdf", mediaType: "application/pdf"))
         _ = try await moneyA.addShare(to: concert, holder: other.userId)
         _ = try await moneyA.addShare(to: concert, holder: nil, name: "Bob's cousin")
 

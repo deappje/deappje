@@ -1,5 +1,6 @@
 package com.deappje.android.model
 
+import uniffi.deappje_core.Geo
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Uuid
 import uniffi.deappje_core.Venue
@@ -13,6 +14,8 @@ data class VenueRow(
     val address: String,
     val url: String,
     val notes: String,
+    /** Where it is, when someone typed its coordinates. */
+    val geo: Geo?,
     val author: Uuid,
     val authorName: String,
     val pending: Boolean,
@@ -43,7 +46,7 @@ fun VenueCategory.title(): String = when (this) {
 internal fun places(held: Held): List<PlaceGroup> {
     val venues = held.objects.mapNotNull { o ->
         (o.body as? ObjectBody.Venue)?.v1?.let { v ->
-            VenueRow(o.id, v.name, v.category, v.address, v.url, v.notes, o.author, held.name(o.author), o.pending, held.comments(o.id), held.reactions(o.id))
+            VenueRow(o.id, v.name, v.category, v.address, v.url, v.notes, v.geo, o.author, held.name(o.author), o.pending, held.comments(o.id), held.reactions(o.id))
         }
     }
     return CATEGORIES.mapNotNull { category ->
@@ -58,19 +61,21 @@ data class VenueForm(
     val address: String = "",
     val url: String = "",
     val notes: String = "",
+    /** Where it is, as typed coordinates; picking it on a map comes with the map. */
+    val latitude: String = "",
+    val longitude: String = "",
 ) {
     /** Why this form is not saved, if it is not. */
-    val problem: String? get() = if (name.isBlank()) "The place needs a name." else null
+    val problem: String? get() = if (name.isBlank()) "The place needs a name." else positionProblem(latitude, longitude)
 }
 
 /** The form a venue is edited in. */
-fun VenueRow.form(): VenueForm = VenueForm(name, category, address, url, notes)
+fun VenueRow.form(): VenueForm = VenueForm(name, category, address, url, notes, geo?.lat?.toString().orEmpty(), geo?.lng?.toString().orEmpty())
 
-/** Saves the form as a new venue, or over [id]; what the form does not show of an existing one (its position) stays. */
+/** Saves the form as a new venue, or over [id]. */
 suspend fun AppModel.saveVenue(id: Uuid?, form: VenueForm) = write { g ->
     form.problem?.let { throw Refusal(it) }
-    val geo = id?.let { (core.readObject(g, it)?.body as? ObjectBody.Venue)?.v1?.geo }
-    val venue = ObjectBody.Venue(Venue(form.name.trim(), form.category, form.address.trim(), geo, form.url.trim(), form.notes.trim()))
+    val venue = ObjectBody.Venue(Venue(form.name.trim(), form.category, form.address.trim(), position(form.latitude, form.longitude), form.url.trim(), form.notes.trim()))
     if (id == null) core.createObject(g, null, venue) else core.editObject(g, id, venue)
 }
 

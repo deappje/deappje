@@ -28,6 +28,8 @@ fun SignInScreen(state: UiState, onSignIn: () -> Unit, snackbar: SnackbarHostSta
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // A session the server never answered for cannot be known without it: said here, and asked again by itself.
+            if (state.offline) Text("The server cannot be reached.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             Text("deappje", style = MaterialTheme.typography.displaySmall)
             Spacer(Modifier.height(8.dp))
             Text("Your family's groups, end to end encrypted.", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)

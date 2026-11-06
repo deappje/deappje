@@ -21,6 +21,11 @@ class ImageIoCodec : ImageCodec {
     /** Every `jpeg` call so far: the size and the quality asked for. */
     val encodes = ArrayList<Pair<PixelSize, Int>>()
 
+    /** When the test's pictures say they were taken; `javax.imageio` reads no camera metadata. */
+    var taken: Long? = null
+
+    override fun takenAt(image: ByteArray): Long? = taken
+
     override fun size(image: ByteArray): PixelSize? = decode(image)?.let { PixelSize(it.width, it.height) }
 
     override fun jpeg(image: ByteArray, size: PixelSize, quality: Int): ByteArray {
