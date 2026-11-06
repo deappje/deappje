@@ -15,7 +15,7 @@ public final class GroupSettingsModel: SectionModel {
     /// What a retention choice is called.
     public static func title(ofRetention months: UInt32?) -> String {
         switch months {
-        case nil: "12 months, as a group starts"
+        case nil: "12 months"
         case 0?: "For good"
         case 1?: "1 month"
         case let months?: "\(months) months"

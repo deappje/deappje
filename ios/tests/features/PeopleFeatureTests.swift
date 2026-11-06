@@ -212,7 +212,7 @@ final class PeopleFeatureTests: XCTestCase {
         // The group's settings as they stand.
         await settingsA.load()
         XCTAssertEqual(settingsA.profile, GroupProfile(name: "Us", description: "", avatar: Data(), messageRetentionMonths: nil, kind: .group))
-        XCTAssertEqual(GroupSettingsModel.title(ofRetention: settingsA.profile?.messageRetentionMonths), "12 months, as a group starts")
+        XCTAssertEqual(GroupSettingsModel.title(ofRetention: settingsA.profile?.messageRetentionMonths), "12 months")
 
         // Editing the group's name and retention shows after a sync on the
         // other device, in its settings and in its groups list.

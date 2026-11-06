@@ -10,10 +10,11 @@ import TestSupport
 ///
 ///     xcrun simctl launch booted nl.deappje.preview -section chat
 ///     xcrun simctl launch booted nl.deappje.preview -screen album
+///     xcrun simctl launch booted nl.deappje.preview -section lists -as viewer
 ///
 /// `-section` opens the group on that section, `-screen` one of the
 /// screens a tap leads to (`PreviewScreen`); without either, the groups
-/// list.
+/// list. `-as viewer` signs in as the member who only reads.
 @main
 struct PreviewApp: App {
     var body: some Scene {
@@ -68,7 +69,9 @@ struct PreviewRoot: View {
             do {
                 let world = World(seed: 42, nowMs: Int64(Date().timeIntervalSince1970 * 1000) - 3 * hourMs)
                 let seeded = try await PreviewSeed.make(world)
-                let model = AppModel(core: seeded.me.core, browser: NoBrowser())
+                // `-as viewer` looks at the same group as one who only reads.
+                let phone = UserDefaults.standard.string(forKey: "as") == "viewer" ? seeded.viewer : seeded.me
+                let model = AppModel(core: phone.core, browser: NoBrowser())
                 await model.start()
                 model.deactivated()
                 group = seeded.group

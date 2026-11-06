@@ -192,7 +192,9 @@ private struct SideChatBar: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(chats) { chat in
-                        NavigationLink(value: chat.id) {
+                        NavigationLink {
+                            GroupDestination(model: app, groupId: chat.id)
+                        } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "bubble.left.and.bubble.right")
                                     .accessibilityHidden(true)

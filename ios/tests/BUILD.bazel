@@ -2,10 +2,10 @@
 # ios_unit_test on the simulator: one per seam, the end-to-end run of two
 # devices over the core's in-memory server, and the app's models over the
 # same. `bazel test --//:apps //ios/...` runs them all.
-load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_apple//apple:ios.bzl", "ios_application", "ios_ui_test")
 load("@rules_apple//apple/testing/default_runner:ios_test_runner.bzl", "ios_test_runner")
 load("@rules_swift//swift:swift.bzl", "swift_library")
-load("//ios:defs.bzl", "IOS_ONLY", "MINIMUM_OS_VERSION", "ios_test")
+load("//ios:defs.bzl", "IOS_ONLY", "MINIMUM_OS_VERSION", "TEST_HOST_ONLY", "ios_test")
 
 # The runner of the two Keychain tests: rules_apple's legacy one (Google's
 # xctestrunner), which installs the host for real and launches it itself.
@@ -187,4 +187,27 @@ ios_test(
         ":support",
         "//ios/application",
     ],
+)
+
+# The forms and sheets, driven on the simulator in the preview app
+# (ios/README.md, "Looking at the screens"): XCUITest opens each form,
+# fills it in, saves it and looks for what it wrote, leaving a screenshot
+# of every step. `manual`: a UI test taps through a booted simulator for
+# minutes, which the gate of every push does not wait for; run it by name.
+swift_library(
+    name = "forms_ui_test_lib",
+    testonly = True,
+    srcs = glob(["ui/*.swift"]),
+    module_name = "FormsUITests",
+    target_compatible_with = IOS_ONLY,
+)
+
+ios_ui_test(
+    name = "forms_ui_test",
+    timeout = "long",
+    minimum_os_version = MINIMUM_OS_VERSION,
+    tags = ["manual"],
+    target_compatible_with = TEST_HOST_ONLY,
+    test_host = ":preview",
+    deps = [":forms_ui_test_lib"],
 )

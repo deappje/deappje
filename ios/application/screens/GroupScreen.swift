@@ -197,3 +197,24 @@ struct SectionBar: View {
         .accessibilityLabel("Sections")
     }
 }
+
+/// The screen a group opens on: a subgroup that says it is a side chat
+/// opens as one, anything else as a group with its sections. Every link
+/// to a group leads here, so it does not matter which screen the link is on.
+public struct GroupDestination: View {
+    let model: AppModel
+    let groupId: Uuid
+
+    public init(model: AppModel, groupId: Uuid) {
+        self.model = model
+        self.groupId = groupId
+    }
+
+    public var body: some View {
+        if model.groupKinds[groupId] == .chat, model.groups.first(where: { $0.id == groupId })?.parentGroupId != nil {
+            SideChatScreen(app: model, groupId: groupId)
+        } else {
+            GroupScreen(model: model, groupId: groupId)
+        }
+    }
+}

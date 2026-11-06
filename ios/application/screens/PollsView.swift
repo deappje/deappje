@@ -116,6 +116,9 @@ private struct ChoiceOptionRow: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
+        // The whole row answers a tap, the gap between the text and the
+        // count included: a plain button is otherwise only its drawn parts.
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(option.text)
         .accessibilityValue("\(option.yes) \(option.yes == 1 ? "vote" : "votes")\(polls.isLeading(option.optionId, in: poll.id) ? ", in the lead" : "")\(chosen ? ", your answer" : "")")

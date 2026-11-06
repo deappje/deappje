@@ -195,7 +195,7 @@ private struct BalancesSection: View {
                 Section {
                     LabeledContent("Spent", value: MoneyText.format(currency.total, currency.currency))
                     ForEach(currency.balances, id: \.userId) { balance in
-                        Text(netText(balance.net, currency.currency, of: money.name(of: balance.userId)))
+                        Text(netText(balance.net, currency.currency, of: money.name(of: balance.userId), verb: balance.userId == money.userId ? ("are owed", "owe") : ("is owed", "owes")))
                     }
                     ForEach(currency.settleUp, id: \.self) { transfer in
                         HStack {

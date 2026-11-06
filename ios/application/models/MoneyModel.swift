@@ -346,9 +346,37 @@ public enum MoneyText {
     }
 
     /// What a person typed, as minor units; nil when it is no amount.
+    ///
+    /// A point and a comma are both read as the decimal separator where
+    /// only one of them can be meant: "12.50" is twelve and a half on a
+    /// phone that writes "12,50" too, not twelve hundred and fifty, which
+    /// is what the phone's own number rules would make of it. Only where
+    /// the text can be read both ways ("1.234") do the phone's rules decide.
     public static func minorUnits(_ text: String, _ currency: String, locale: Locale = .current) -> Int64? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let amount = try? Decimal(trimmed, format: .number.locale(locale)) else { return nil }
+        let typed = text.filter { !$0.isWhitespace && $0 != "\u{00A0}" && $0 != "\u{202F}" && $0 != "'" }
+        guard let first = typed.first, first.isNumber, typed.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == "." || $0 == ",") }) else { return nil }
+        let (lastPoint, lastComma) = (typed.lastIndex(of: "."), typed.lastIndex(of: ","))
+        let decimal: String.Index?
+        switch (lastPoint, lastComma) {
+        case (nil, nil):
+            decimal = nil
+        case let (point?, comma?):
+            // Both: the later one is the decimal separator, the other groups.
+            decimal = max(point, comma)
+        case let (only?, nil), let (nil, only?):
+            let separator = typed[only]
+            let after = typed.distance(from: only, to: typed.endIndex) - 1
+            if typed.filter({ $0 == separator }).count > 1 {
+                decimal = nil
+            } else if after == 3 {
+                decimal = String(separator) == (locale.decimalSeparator ?? ".") ? only : nil
+            } else {
+                decimal = only
+            }
+        }
+        let whole = (decimal.map { typed[..<$0] } ?? typed[...]).filter(\.isNumber)
+        let fraction = decimal.map { typed[typed.index(after: $0)...].filter(\.isNumber) } ?? ""
+        guard !whole.isEmpty, let amount = Decimal(string: fraction.isEmpty ? whole : "\(whole).\(fraction)", locale: Locale(identifier: "en_US_POSIX")) else { return nil }
         var scaled = amount * pow(10, fractionDigits(currency))
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .plain)

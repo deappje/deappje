@@ -12,6 +12,8 @@ enum PreviewSeed {
     struct Seeded {
         let me: Phone
         let other: Phone
+        /// A member who reads only.
+        let viewer: Phone
         let group: Uuid
     }
 
@@ -31,11 +33,13 @@ enum PreviewSeed {
 
     @MainActor
     static func make(_ world: World) async throws -> Seeded {
-        let (userA, userB, _) = world.users()
+        let (userA, userB, userC) = world.users()
         let me = try await world.phone(userA)
         let other = try await world.phone(userB)
+        let viewer = try await world.phone(userC)
         let g = try await newGroup(me, "Weekend crew")
         try await addMember(me, other, g)
+        try await addMember(me, viewer, g, role: "viewer")
         _ = try await me.core.createObject(groupId: g, parentId: nil, body: .memberProfile(MemberProfile(displayName: "Anna", avatar: Data(), birthday: Birthday(month: 5, day: 17, year: nil))))
         _ = try await other.core.createObject(groupId: g, parentId: nil, body: .memberProfile(MemberProfile(displayName: "Bob", avatar: Data(), birthday: nil)))
         try await syncAll(me, other, me)
@@ -58,7 +62,11 @@ enum PreviewSeed {
         world.clock.advance(ms: 20 * 60 * 1000)
 
         try await seedSections(world, me: me, other: other, g: g, mine: mine, theirs: theirs, pictures: [sunset, sea])
-        try await syncAll(me, other, me)
-        return Seeded(me: me, other: other, group: g)
+        try await syncAll(me, other, me, viewer)
+        // A second device of mine that asked for the keys and waits: what
+        // the approvals screen is for.
+        let second = try await world.phone(userA)
+        _ = try await second.core.sync()
+        return Seeded(me: me, other: other, viewer: viewer, group: g)
     }
 }

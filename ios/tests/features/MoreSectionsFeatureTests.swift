@@ -261,10 +261,26 @@ final class MoreSectionsFeatureTests: XCTestCase {
 
         // Amounts as a person reads and types them; the core keeps minor units.
         let dutch = Locale(identifier: "nl_NL")
+        let american = Locale(identifier: "en_US")
         XCTAssertEqual(MoneyText.minorUnits("12,50", "EUR", locale: dutch), 1250)
         XCTAssertEqual(MoneyText.minorUnits("12", "EUR", locale: dutch), 1200)
         XCTAssertEqual(MoneyText.minorUnits("1500", "JPY", locale: dutch), 1500)
         XCTAssertNil(MoneyText.minorUnits("twelve", "EUR", locale: dutch))
+        XCTAssertNil(MoneyText.minorUnits("", "EUR", locale: dutch))
+        XCTAssertNil(MoneyText.minorUnits("-5", "EUR", locale: dutch))
+        // A point is a decimal separator on a phone that writes a comma,
+        // and the other way round: twelve and a half, never 1250.
+        XCTAssertEqual(MoneyText.minorUnits("12.50", "EUR", locale: dutch), 1250)
+        XCTAssertEqual(MoneyText.minorUnits("12,50", "EUR", locale: american), 1250)
+        XCTAssertEqual(MoneyText.minorUnits("0.5", "EUR", locale: dutch), 50)
+        XCTAssertEqual(MoneyText.minorUnits("1.234,56", "EUR", locale: dutch), 123_456)
+        XCTAssertEqual(MoneyText.minorUnits("1,234.56", "EUR", locale: american), 123_456)
+        XCTAssertEqual(MoneyText.minorUnits("1 234,56", "EUR", locale: dutch), 123_456)
+        XCTAssertEqual(MoneyText.minorUnits("1.234.567", "EUR", locale: dutch), 123_456_700)
+        // Only what can be read both ways goes by the phone's own rules.
+        XCTAssertEqual(MoneyText.minorUnits("1.234", "EUR", locale: dutch), 123_400)
+        XCTAssertEqual(MoneyText.minorUnits("1,234", "EUR", locale: american), 123_400)
+        XCTAssertEqual(MoneyText.minorUnits("1.234", "EUR", locale: american), 123)
         XCTAssertEqual(MoneyText.plain(1250, "EUR", locale: dutch), "12,50")
         XCTAssertEqual(MoneyText.format(3600, "EUR", locale: Locale(identifier: "en_US")), "€36.00")
 

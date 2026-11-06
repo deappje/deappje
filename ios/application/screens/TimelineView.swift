@@ -81,12 +81,20 @@ private struct PostRow: View {
     let timeline: TimelineModel
     let entry: TimelineEntry
     let edit: (ObjectView) -> Void
+    @Environment(AppModel.self) private var app: AppModel?
 
     var body: some View {
         if let post = timeline.object(of: entry) {
             VStack(alignment: .leading, spacing: 6) {
                 if let subgroup = timeline.subgroupName(of: entry) {
-                    NavigationLink(value: entry.groupId) {
+                    if let app {
+                        NavigationLink {
+                            GroupDestination(model: app, groupId: entry.groupId)
+                        } label: {
+                            Label("In \(subgroup)", systemImage: "rectangle.stack")
+                                .font(.caption.weight(.semibold))
+                        }
+                    } else {
                         Label("In \(subgroup)", systemImage: "rectangle.stack")
                             .font(.caption.weight(.semibold))
                     }
@@ -149,6 +157,7 @@ private struct ReadOnlyFeedback: View {
 private struct ActivityRow: View {
     let screen: GroupScreenModel
     let entry: TimelineEntry
+    @Environment(AppModel.self) private var app: AppModel?
 
     private var timeline: TimelineModel {
         screen.timeline
@@ -174,6 +183,8 @@ private struct ActivityRow: View {
                 .foregroundStyle(.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
@@ -225,7 +236,13 @@ private struct ActivityRow: View {
                 label
             }
         case let .group(id):
-            NavigationLink(value: id) {
+            if let app {
+                NavigationLink {
+                    GroupDestination(model: app, groupId: id)
+                } label: {
+                    label
+                }
+            } else {
                 label
             }
         }
