@@ -354,11 +354,10 @@ final class ShellFeatureTests: XCTestCase {
         // never leaves, the core answers `api` / `unavailable`, and the
         // screen says offline, not an error.
         let (userB, _, _) = world.users()
-        let network = PhoneNetwork(to: world.server)
-        let b = try await world.phone(userB, via: network)
+        let b = try await world.phone(userB)
         let h = try await newGroup(b, "No bars")
         let modelB = await appModel(b)
-        network.down = true
+        world.server.setOffline(offline: true)
         let refused = await failure { try await b.core.sync() }
         XCTAssertEqual(refused?.kind, "api")
         XCTAssertEqual(refused?.code, "unavailable")
@@ -370,8 +369,10 @@ final class ShellFeatureTests: XCTestCase {
         let q = try await offline.post("no network")
         XCTAssertEqual(offline.posts.map(\.id), [q])
         XCTAssertEqual(offline.posts[0].pending, true)
-        network.down = false
+        XCTAssertEqual(modelB.offlineNote, "Offline. This is what the phone last heard. What you write is kept and sent when the connection is back.")
+        world.server.setOffline(offline: false)
         await modelB.sync()
+        XCTAssertNil(modelB.offlineNote)
         XCTAssertFalse(modelB.offline)
         await offline.load()
         XCTAssertEqual(offline.posts[0].pending, false)

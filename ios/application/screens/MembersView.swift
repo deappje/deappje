@@ -86,8 +86,13 @@ public struct MembersView: View {
                     .accessibilityElement(children: .combine)
                 }
             } footer: {
-                if members.context.isAdmin {
-                    Text("Removing a member makes a new key for the group: what is written from then on, their devices cannot read.")
+                VStack(alignment: .leading, spacing: 4) {
+                    if let note = members.staleNote {
+                        Text(note)
+                    }
+                    if members.context.isAdmin {
+                        Text("Removing a member makes a new key for the group: what is written from then on, their devices cannot read.")
+                    }
                 }
             }
             if members.canAdd {
@@ -110,9 +115,10 @@ public struct MembersView: View {
                 } header: {
                     Text("Add from the group above")
                 } footer: {
-                    Text("Someone you add can read this subgroup once one of its members approves their device.")
+                    Text("Someone you add reads this subgroup from their phone's next sync on. Nobody has to approve it: they are in the group above.")
                 }
             }
+            if !members.devices.isEmpty {
             Section {
                 ForEach(members.devices, id: \.deviceId) { device in
                     HStack {
@@ -134,6 +140,7 @@ public struct MembersView: View {
                 Text("Devices that can read this group")
             } footer: {
                 Text("You can remove a device of your own, a phone you lost for one. Every group it could read then gets a new key.")
+            }
             }
             Section("You") {
                 if members.canEditProfile(of: members.userId) {

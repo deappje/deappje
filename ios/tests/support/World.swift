@@ -52,6 +52,9 @@ public struct Phone: @unchecked Sendable {
     public let secrets: MemorySecrets
     public let deviceKey: SoftwareDeviceKey
     public let clock: TickingClock
+    /// The session token the model server knows this phone's person by;
+    /// empty for a phone signed in as nobody.
+    public var token = ""
 }
 
 /// One model server and the phones over it, sharing one clock: every write
@@ -91,15 +94,16 @@ public final class World: @unchecked Sendable {
         let secrets = kept?.secrets ?? MemorySecrets()
         let deviceKey = kept?.deviceKey ?? SoftwareDeviceKey()
         let core = core(storage: storage, secrets: secrets, deviceKey: deviceKey, seed: 1000 + n, via: transport)
+        var token = kept?.token ?? ""
         if kept == nil {
-            let token = "tok-\(n)"
+            token = "tok-\(n)"
             server.signIn(token: token, userId: userId)
             await core.setSessionToken(token: token)
         }
         let identity = try await core.restoreSession()
         guard identity?.id == userId else { throw Unexpected("the kept token signs in as \(String(describing: identity)), not \(userId)") }
         try await core.registerDevice(platform: "ios")
-        return Phone(core: core, userId: userId, storage: storage, secrets: secrets, deviceKey: deviceKey, clock: clock)
+        return Phone(core: core, userId: userId, storage: storage, secrets: secrets, deviceKey: deviceKey, clock: clock, token: token)
     }
 
     /// A phone started again over what it kept, as it is before anything
@@ -108,7 +112,7 @@ public final class World: @unchecked Sendable {
     /// here.
     public func restarted(_ kept: Phone, via transport: Transport? = nil) -> Phone {
         let n = nextPhone()
-        return Phone(core: core(storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, seed: 1000 + n, via: transport), userId: kept.userId, storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, clock: clock)
+        return Phone(core: core(storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, seed: 1000 + n, via: transport), userId: kept.userId, storage: kept.storage, secrets: kept.secrets, deviceKey: kept.deviceKey, clock: clock, token: kept.token)
     }
 
     /// A phone signed in as nobody: no token.
@@ -134,32 +138,6 @@ public final class World: @unchecked Sendable {
     public func windowPasses() {
         server.advance(ms: windowMs + hourMs)
         server.sweep()
-    }
-}
-
-/// The phone's own network, between a core and the server: up, or down
-/// the way a phone without a connection is, where the request never
-/// leaves (the transport throws, which is not the server's outage).
-public final class PhoneNetwork: Transport, @unchecked Sendable {
-    private let server: Transport
-    private let lock = NSLock()
-    private var isDown = false
-
-    public init(to server: Transport) {
-        self.server = server
-    }
-
-    /// Whether the phone has no connection.
-    public var down: Bool {
-        get { lock.withLock { isDown } }
-        set { lock.withLock { isDown = newValue } }
-    }
-
-    public func send(request: Request) async throws -> Response {
-        if down {
-            throw TransportError.Network("The Internet connection appears to be offline.")
-        }
-        return try await server.send(request: request)
     }
 }
 

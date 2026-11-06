@@ -131,14 +131,14 @@ final class DerivedFeatureTests: XCTestCase {
         await timelineB.settle()
         XCTAssertFalse(timelineB.entries.contains { $0.groupId == sub })
         // And still does after a restart without the server.
-        let network = PhoneNetwork(to: world.server)
-        network.down = true
-        let restarted = world.restarted(a, via: network)
+        world.server.setOffline(offline: true)
+        let restarted = world.restarted(a)
         let offline = TimelineModel(context: GroupContext(core: restarted.core, groupId: g, userId: a.userId))
         await offline.load()
         XCTAssertEqual(offline.entries.first?.groupId, sub)
         XCTAssertEqual(offline.subgroupName(of: try XCTUnwrap(offline.entries.first)), "The surprise")
         XCTAssertEqual(offline.entries.map(\.kind), timelineA.entries.map(\.kind))
+        world.server.setOffline(offline: false)
 
         // A deleted album leaves no entry.
         try await photosB.delete(album)
@@ -641,8 +641,7 @@ final class DerivedFeatureTests: XCTestCase {
 
     func testF76Export() async throws {
         let (userA, _, _) = world.users()
-        let network = PhoneNetwork(to: world.server)
-        let a = try await world.phone(userA, via: network)
+        let a = try await world.phone(userA)
         let g = try await newGroup(a, "Family")
         let h = try await newGroup(a, "Friends")
         _ = try await post(a, g, "written down")
@@ -650,7 +649,7 @@ final class DerivedFeatureTests: XCTestCase {
 
         // The server unreachable, the core still makes the bundle; the
         // shell writes it to a file under the core's name, for the share sheet.
-        network.down = true
+        world.server.setOffline(offline: true)
         let bundle = try await a.core.exportGroup(groupId: g)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("f76-\(UUID().uuidString)", isDirectory: true)
         let file = try ExportedFile.write(bundle, in: directory)

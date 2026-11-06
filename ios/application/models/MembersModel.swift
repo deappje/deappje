@@ -59,6 +59,12 @@ public final class MembersModel: SectionModel {
 
     /// Reads the profiles out of the core and asks the server who is in,
     /// with which devices, and for a subgroup who of the parent is not.
+    /// What the screen says when the members are not what the server just
+    /// said; nil when they are.
+    public var staleNote: String? {
+        membersFresh ? nil : "The server cannot be reached. These are the members as this phone last heard them."
+    }
+
     public override func load() async {
         await super.load()
         await loadMembers()

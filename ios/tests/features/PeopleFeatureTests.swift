@@ -280,8 +280,7 @@ final class PeopleFeatureTests: XCTestCase {
 
     func testF77PairingByScan() async throws {
         let (userA, _, _) = world.users()
-        let network = PhoneNetwork(to: world.server)
-        let a = try await world.phone(userA, via: network)
+        let a = try await world.phone(userA)
         let g1 = try await newGroup(a, "One")
         let g2 = try await newGroup(a, "Two")
         let modelA = await appModel(a)
@@ -338,11 +337,11 @@ final class PeopleFeatureTests: XCTestCase {
         let a4 = try await world.phone(userA)
         _ = try await a4.core.sync()
         let later = await a4.core.pairingCode()
-        network.down = true
+        world.server.setOffline(offline: true)
         approved = await modelA.pair(scanned: later)
         XCTAssertFalse(approved)
         XCTAssertEqual(modelA.pairingResult, "No connection to the server.")
-        network.down = false
+        world.server.setOffline(offline: false)
         approved = await modelA.pair(scanned: later)
         XCTAssertTrue(approved)
 

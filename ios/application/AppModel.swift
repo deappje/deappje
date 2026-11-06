@@ -107,6 +107,10 @@ public final class AppModel: WakeUpTarget {
     /// and keep showing what the phone holds; cleared by the next sync
     /// that gets through.
     public private(set) var offline = false
+    /// Whether the groups listed are what the server just said. False
+    /// when it could not be reached and they are as this phone last heard
+    /// them (`knownGroups`): the screens say so.
+    public private(set) var groupsFresh = true
     /// Counts the syncs that got through: a screen reads its group again
     /// when this moves.
     public private(set) var revision = 0
@@ -121,6 +125,14 @@ public final class AppModel: WakeUpTarget {
     /// Whether this launch has gone through every group's tickets once.
     private var ticketsLookedAt = false
     private var syncLoop: Task<Void, Never>?
+    /// Whether the server said, since the app started, who the kept
+    /// session signs in as. False after a start without it, where the
+    /// person is who last signed in (`knownSession`), until it answers.
+    private var sessionFresh = false
+    /// Whether this device is registered with the server since the app
+    /// started: a start without a network leaves it for the first sync
+    /// that gets through.
+    private var registered = false
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
     public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil, deviceCalendar: DeviceCalendar? = nil) {
@@ -134,17 +146,23 @@ public final class AppModel: WakeUpTarget {
 
     // MARK: Session
 
-    /// At launch: whether the kept session still signs in. `activate` is
-    /// false when a push launched the app in the background: the session
-    /// is restored and the device registered, the foreground's sync and
+    /// At launch: who the kept session signs in as (`knownSession`). The
+    /// server says when it answers; when it cannot be reached the person
+    /// is who last signed in, and the app opens on what the phone holds:
+    /// the groups and members as last heard, the objects in its store,
+    /// what is written kept for the next sync. Nobody when there is no
+    /// session, when the server says it is over, and when the server
+    /// cannot be reached and never said whose it is. `activate` is false
+    /// when a push launched the app in the background: the session is
+    /// restored and the device registered, the foreground's sync and
     /// timer wait for the foreground.
     public func start(activate: Bool = true) async {
         fingerprint = await core.fingerprint()
         deviceId = await core.deviceId()
         pairingCode = await core.pairingCode()
         do {
-            if let identity = try await core.restoreSession() {
-                await signedIn(identity, activate: activate)
+            if let known = try await core.knownSession() {
+                await signedIn(known.identity, fresh: known.fresh, activate: activate)
             } else {
                 state = .signedOut
             }
@@ -164,7 +182,7 @@ public final class AppModel: WakeUpTarget {
                 throw LoginError.noCode(callback)
             }
             let identity = try await core.finishLogin(start: start, code: code)
-            await signedIn(identity)
+            await signedIn(identity, fresh: true)
         } catch LoginError.cancelled {
             return
         } catch {
@@ -172,14 +190,11 @@ public final class AppModel: WakeUpTarget {
         }
     }
 
-    private func signedIn(_ identity: Identity, activate: Bool = true) async {
+    private func signedIn(_ identity: Identity, fresh: Bool, activate: Bool = true) async {
         state = .signedIn(userId: identity.id)
+        sessionFresh = fresh
         lastError = nil
-        do {
-            try await core.registerDevice(platform: "ios")
-        } catch {
-            report(error)
-        }
+        await register()
         registerForPush?()
         await loadGone()
         if activate {
@@ -191,26 +206,83 @@ public final class AppModel: WakeUpTarget {
         }
     }
 
-    /// Ends the session and forgets what the screens showed.
-    public func signOut() async {
-        deactivated()
-        // A signed-out phone is woken for nobody: the token is cleared
-        // while the session still can (an empty token clears).
-        try? await core.setPushToken(provider: "apns", token: "")
+    /// Registers this device with the server, once per launch. Without a
+    /// connection that waits for the first sync that gets through.
+    private func register() async {
+        guard !registered else { return }
         do {
-            try await core.logout()
+            try await core.registerDevice(platform: "ios")
+            registered = true
         } catch {
-            report(error)
+            if ErrorText.isOutage(error) {
+                offline = true
+            } else {
+                report(error)
+            }
         }
+    }
+
+    /// After a start without the server: asks it again who the session
+    /// signs in as. False when it answers that the session is over, which
+    /// signs the phone out; true otherwise, also while it still cannot be
+    /// reached.
+    private func confirmSession() async -> Bool {
+        guard !sessionFresh else { return true }
+        do {
+            guard let known = try await core.knownSession() else {
+                await sessionEnded()
+                return false
+            }
+            sessionFresh = known.fresh
+        } catch {
+            if !ErrorText.isOutage(error) {
+                report(error)
+            }
+        }
+        return true
+    }
+
+    /// The server ended the session while the phone could not hear it:
+    /// nobody is signed in, and the screens show nobody's groups.
+    private func sessionEnded() async {
+        deactivated()
+        forget()
+        lastError = ErrorText.describe(CoreError.NotSignedIn)
+    }
+
+    /// What the screens showed of the person who was signed in.
+    private func forget() {
         state = .signedOut
+        sessionFresh = false
+        registered = false
         groups = []
         groupNames = [:]
+        groupKinds = [:]
+        groupsFresh = true
         unread = [:]
         gone = []
         notices = []
         pending = []
         offline = false
         lastError = nil
+    }
+
+    /// Ends the session and forgets what the screens showed.
+    public func signOut() async {
+        deactivated()
+        // A signed-out phone is woken for nobody: the token is cleared
+        // while the session still can (an empty token clears).
+        try? await core.setPushToken(provider: "apns", token: "")
+        var failed: Error?
+        do {
+            try await core.logout()
+        } catch {
+            failed = error
+        }
+        forget()
+        if let failed {
+            report(failed)
+        }
     }
 
     // MARK: The schedule
@@ -248,9 +320,11 @@ public final class AppModel: WakeUpTarget {
     /// outbox for the next sync.
     public func sync() async {
         guard case .signedIn = state else { return }
+        guard await confirmSession() else { return }
         do {
             let report = try await core.sync()
             offline = false
+            await register()
             lastError = report.failed.isEmpty ? nil : report.failed.joined(separator: "\n")
             for alert in report.pinAlerts {
                 log.error("device \(alert.deviceId) offers key \(alert.offered), pinned \(alert.pinned)")
@@ -275,10 +349,22 @@ public final class AppModel: WakeUpTarget {
         } catch {
             if ErrorText.isOutage(error) {
                 offline = true
+                // The groups as this phone last heard them: what a start
+                // without the server shows, and said to be not fresh.
+                await loadGroups()
             } else {
                 report(error)
             }
         }
+    }
+
+    /// What the footer under the screens says while the server cannot be
+    /// reached; nil when the last sync got through.
+    public var offlineNote: String? {
+        guard offline else { return nil }
+        return groupsFresh
+            ? "Offline. What you write is kept and sent when the connection is back."
+            : "Offline. This is what the phone last heard. What you write is kept and sent when the connection is back."
     }
 
     /// What a sync did that is not on any screen by itself: said once, in
@@ -379,10 +465,13 @@ public final class AppModel: WakeUpTarget {
 
     // MARK: Groups
 
-    /// The groups and their names.
+    /// The groups and their names: from the server, or as this phone last
+    /// heard them when it cannot be reached (`knownGroups`), with the
+    /// person's role in each either way.
     public func loadGroups() async {
         do {
-            let groups = try await core.listGroups()
+            let known = try await core.knownGroups()
+            let groups = known.groups
             var names: [Uuid: String] = [:]
             var kinds: [Uuid: GroupKind] = [:]
             for group in groups where group.holdsKeys {
@@ -392,10 +481,13 @@ public final class AppModel: WakeUpTarget {
                 }
             }
             self.groups = groups
+            groupsFresh = known.fresh
             groupNames = names
             groupKinds = kinds
         } catch {
-            report(error)
+            if !ErrorText.isOutage(error) {
+                report(error)
+            }
         }
         await refreshUnread()
     }
@@ -621,7 +713,13 @@ public final class AppModel: WakeUpTarget {
         do {
             pending = try await core.pendingKeyRequests()
         } catch {
-            report(error)
+            // Without the server nobody can be approved: the footer says
+            // offline, and the list is asked again on the next foreground.
+            if ErrorText.isOutage(error) {
+                offline = true
+            } else {
+                report(error)
+            }
         }
     }
 
