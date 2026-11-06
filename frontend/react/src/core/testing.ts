@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
-import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam, TransportSeam } from "../wasm/deappje_core.js";
+import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam } from "../wasm/deappje_core.js";
 import { type Client, clientOver } from "./client";
 import { type CoreModule, loadCore } from "./load";
 import { softwareDeviceKey } from "./seams/deviceKey";
@@ -98,14 +98,14 @@ export class World {
    * given it (`setSessionToken`), `restoreSession` yields the identity and
    * the device registers as `web`. Over `kept`, it is a browser reopened:
    * the same storage, secrets and key, the session read back from the
-   * secrets. `transport` stands between the core and the server when a
-   * scenario needs the network to fail in one place.
+   * secrets. A scenario that needs a part of the server down takes it down
+   * on the model server (`setOutageOf`, `setOffline`).
    */
-  async browser(userId: string, kept?: Kept, transport: TransportSeam = this.server): Promise<Browser> {
+  async browser(userId: string, kept?: Kept): Promise<Browser> {
     const n = ++this.n;
     const { storage, secrets, deviceSecret } = kept ?? { storage: memoryStorage(), secrets: memorySecrets(), deviceSecret: new Uint8Array(32).fill(n) };
     const clock = this.clock;
-    const client = clientOver(this.module, { transport, storage, secrets, deviceKey: softwareDeviceKey(this.module, deviceSecret), random: webRandom, clock, origin: ORIGIN });
+    const client = clientOver(this.module, { transport: this.server, storage, secrets, deviceKey: softwareDeviceKey(this.module, deviceSecret), random: webRandom, clock, origin: ORIGIN });
     this.clients.push(client);
     const core = client.core;
     if (!kept) {

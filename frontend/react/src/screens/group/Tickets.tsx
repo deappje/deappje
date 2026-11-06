@@ -1,21 +1,14 @@
-import { type FormEvent, useEffect, useState } from "react";
-import { describeError, isClientClosed } from "../../core";
+import { type FormEvent, useState } from "react";
 import { body, type FileRef, type ShareStatus, type Typed } from "../../core/objects";
-import { uploadPicked } from "../../media/attach";
-import { imageType } from "../../media/show";
+import { attachPicked } from "../../media/attach";
 import type { SectionProps } from "./data";
+import { fileNote, useFile } from "./parts";
 
 const STATUSES: { status: ShareStatus; label: string }[] = [
   { status: "Held", label: "held" },
   { status: "Offered", label: "offered" },
   { status: "Used", label: "used" },
 ];
-
-/** What a ticket's bytes are: a PDF, or an image; otherwise a file to save. */
-function fileType(bytes: Uint8Array): string {
-  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return "application/pdf";
-  return imageType(bytes);
-}
 
 /**
  * The shares of a ticket expense: one per person, each with its holder (a
@@ -41,7 +34,7 @@ export function Tickets({ ctx, expense }: { ctx: SectionProps; expense: Typed<"E
       const id = await client.core.createObject(groupId, expense.id, body("TicketShare", fields));
       if (!file) return;
       try {
-        await client.core.editObject(groupId, id, body("TicketShare", { ...fields, file: await uploadPicked(client.core, groupId, id, "file", file) }));
+        await client.core.editObject(groupId, id, body("TicketShare", { ...fields, file: await attachPicked(client.core, groupId, id, "file", file) }));
       } catch (e) {
         // A share whose file did not get through is taken back, to be handed out again whole.
         await client.core.deleteObject(groupId, id).catch(() => {});
@@ -69,7 +62,7 @@ export function Tickets({ ctx, expense }: { ctx: SectionProps; expense: Typed<"E
 
   const attach = (share: Typed<"TicketShare">, picked: File | undefined) => {
     if (!picked) return;
-    void write.run(async () => client.core.editObject(groupId, share.id, body("TicketShare", { ...share.body.fields, file: await uploadPicked(client.core, groupId, share.id, "file", picked) })));
+    void write.run(async () => client.core.editObject(groupId, share.id, body("TicketShare", { ...share.body.fields, file: await attachPicked(client.core, groupId, share.id, "file", picked) })));
   };
 
   return (
@@ -150,47 +143,29 @@ export function Tickets({ ctx, expense }: { ctx: SectionProps; expense: Typed<"E
 
 /**
  * A ticket's file: fetched and decrypted by the core when asked for, then
- * a link the browser opens. The Blob URL lives as long as the link.
+ * a link by the file's own name. A picture or a PDF opens in the browser;
+ * anything else is saved (media/show.ts).
  */
 function TicketFile({ ctx, shareId, file, who }: { ctx: SectionProps; shareId: string; file: FileRef; who: string }) {
-  const { client, groupId } = ctx;
-  const [url, setUrl] = useState<string | undefined>();
-  const [fetching, setFetching] = useState(false);
-  const [error, setError] = useState<string | undefined>();
-  const hash = file.sha256.join();
-
-  // Another file in the slot is another link.
-  useEffect(() => {
-    setUrl(undefined);
-  }, [hash]);
-  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
-
-  const fetch = async () => {
-    setFetching(true);
-    try {
-      const bytes = await client.core.downloadFile(groupId, shareId, file);
-      setUrl(URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: fileType(bytes) })));
-      setError(undefined);
-    } catch (e) {
-      if (!isClientClosed(e)) setError(describeError(e));
-    } finally {
-      setFetching(false);
-    }
-  };
+  const [wanted, setWanted] = useState(false);
+  const { url, type, state, error } = useFile(ctx, shareId, file, wanted);
+  const note = wanted ? fileNote(state, error) : undefined;
 
   if (url) {
+    const shown = type !== "application/octet-stream";
     return (
-      <a href={url} target="_blank" rel="noopener">
-        Open the ticket of {who}
+      <a href={url} target={shown ? "_blank" : undefined} rel="noopener" download={shown ? undefined : file.name || "ticket"}>
+        {shown ? "Open" : "Save"} the ticket of {who}
+        {file.name && ` (${file.name})`}
       </a>
     );
   }
   return (
     <>
-      <button type="button" className="link" onClick={() => void fetch()} disabled={fetching}>
-        {fetching ? "Fetching…" : `Fetch the ticket of ${who}`}
+      <button type="button" className="link" onClick={() => setWanted(true)} disabled={state === "fetching"}>
+        {state === "fetching" ? "Fetching…" : `Fetch the ticket of ${who}`}
       </button>
-      {error && <span className="notice-error">{error}</span>}
+      {note && state !== "fetching" && <span className="notice-error">{note}</span>}
     </>
   );
 }

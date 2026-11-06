@@ -910,7 +910,7 @@ describe("sections", () => {
     const share = (await ofType(a, g, "TicketShare"))[0];
     const held = fields<Fields["TicketShare"]>(share);
     expect(share.parent_id).toBe(concert.id);
-    expect(held).toMatchObject({ holder_user_id: A, holder_name: "", status: "Held", file: { slot: "file" } });
+    expect(held).toMatchObject({ holder_user_id: A, holder_name: "", status: "Held", file: { slot: "file", name: "ticket.pdf", media_type: "application/pdf" } });
     expect(world.server.hasBlob(`g/${g}/o/${share.id}/file`)).toBe(true);
     await b.core.sync();
     expect(await b.core.downloadFile(g, share.id, fields<Fields["TicketShare"]>(await b.core.readObject(g, share.id)).file!)).toEqual(pdf);
@@ -920,7 +920,7 @@ describe("sections", () => {
     URL.createObjectURL = (blob: Blob) => `blob:test/${shown.push(blob)}`;
     URL.revokeObjectURL = () => {};
     fireEvent.click(tickets().getByRole("button", { name: "Fetch the ticket of Anna" }));
-    const link = await tickets().findByRole("link", { name: "Open the ticket of Anna" });
+    const link = await tickets().findByRole("link", { name: "Open the ticket of Anna (ticket.pdf)" });
     expect(link.getAttribute("href")).toBe("blob:test/1");
     expect(shown[0].type).toBe("application/pdf");
     expect(new Uint8Array(await shown[0].arrayBuffer())).toEqual(pdf);

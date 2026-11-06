@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { Fields } from "./core/objects";
-import { addMember, fields, newGroup, ofType, syncAll, World } from "./core/testing";
+import { body, type Fields } from "./core/objects";
+import { addMember, fields, HOUR_MS, newGroup, ofType, syncAll, World } from "./core/testing";
+import { createWithPhotos } from "./media/attach";
 import { QUALITIES, THUMBNAIL_MAX_BYTES } from "./media/image";
 import { setDeviceQuality, setGroupQuality } from "./media/quality";
 import { fixedImage, readEncoded, sampleAt, testRaster } from "./media/testing";
-import { indicator, leave, open } from "./screens/testing";
+import { supplyWanted } from "./report";
+import { focus, indicator, leave, open, PNG } from "./screens/testing";
 
 // Feature suite, F88 (docs/01-deappje/03-testing.md): media. The picker
 // is the platform's and is not driven: the scenario starts where it ends,
@@ -22,9 +24,7 @@ afterEach(leave);
 describe("media", () => {
   it("F88 media: picking an image makes a photo whose thumbnail is at most 64 KiB and whose full slot holds the image resized to the upload quality", async () => {
     const { A, B } = world.users();
-    // A's network can lose an upload on its way to the bucket (the model server's outage stops the relay only).
-    let uploadsLost = false;
-    const a = await world.browser(A, undefined, { send: (request) => (uploadsLost && request.method === "PUT" ? Promise.reject(new Error("the upload was lost")) : world.server.send(request)) });
+    const a = await world.browser(A);
     const b = await world.browser(B);
     const g = await newGroup(a, "Harbour");
     await addMember(a, b, g);
@@ -61,7 +61,8 @@ describe("media", () => {
     expect(image.getAttribute("src")).toBe(`data:application/octet-stream;base64,${btoa(String.fromCharCode(...f.thumbnail))}`);
 
     // The full slot: the image resized to the upload quality, what the core encrypted and uploaded.
-    expect(f.full).toMatchObject({ slot: "full" });
+    // Its reference says what the file is called and what it is: a JPEG, whatever was picked.
+    expect(f.full).toMatchObject({ slot: "full", name: "fixed.jpg", media_type: "image/jpeg" });
     expect(world.server.hasBlob(`g/${g}/o/${photo.id}/full`)).toBe(true);
     await syncAll(b);
     const seen = fields<Fields["Photo"]>(await b.core.readObject(g, photo.id));
@@ -88,6 +89,7 @@ describe("media", () => {
     const whole = fields<Fields["Photo"]>(third.photos[0]);
     expect([whole.width, whole.height]).toEqual([4000, 3000]);
     expect(await a.core.downloadFile(g, third.photos[0].id, whole.full!)).toEqual(new Uint8Array(await picked.arrayBuffer()));
+    expect(whole.full).toMatchObject({ name: "fixed.jpg", media_type: "image/jpeg" });
     expect(readEncoded(Uint8Array.from(whole.thumbnail))).toMatchObject({ width: 320, height: 240 });
     for (const p of [...second.photos, ...third.photos]) expect(fields<Fields["Photo"]>(p).thumbnail.length).toBeLessThanOrEqual(THUMBNAIL_MAX_BYTES);
 
@@ -101,24 +103,113 @@ describe("media", () => {
     expect(screen.getByRole("textbox", { name: "Write a post" })).toHaveProperty("value", "not a picture");
     expect(await a.core.listObjects(g)).toHaveLength(before);
 
-    uploadsLost = true;
-    fireEvent.change(screen.getByLabelText("Photos"), { target: { files: [fixedImage(100, 100)] } });
+    // Without a network (F55) the post and its photo are written all the same: the file is attached on the device,
+    // the photo waits to be sent, and its full size is answered from the device.
+    // Resized again (the group's own choice taken back), a picked PNG goes as a JPEG and is named one.
+    setGroupQuality(g, undefined);
+    world.server.setOffline(true);
+    fireEvent.change(screen.getByLabelText("Photos"), { target: { files: [fixedImage(100, 100, "on the train.png")] } });
     await waitFor(() => expect(screen.getByRole("button", { name: "Post" })).toHaveProperty("disabled", false));
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
-    await screen.findByText(/the upload was lost/, { selector: "p.notice-error" });
-    expect(screen.queryByText("not a picture", { selector: "p.text" })).toBeNull();
-    expect(screen.getByRole("textbox", { name: "Write a post" })).toHaveProperty("value", "not a picture");
-    expect(await a.core.listObjects(g)).toHaveLength(before);
-    // The same form sent again once the network is back makes the one post.
-    uploadsLost = false;
-    await waitFor(() => expect(screen.getByRole("button", { name: "Post" })).toHaveProperty("disabled", false));
-    fireEvent.click(screen.getByRole("button", { name: "Post" }));
-    await screen.findByText("not a picture", { selector: "p.text" });
+    const offline = within((await screen.findByText("not a picture", { selector: "p.text" })).closest("li") as HTMLElement);
+    await waitFor(() => expect(indicator().textContent).toBe("offline"));
+    expect(offline.getByText(/ · sending/)).toBeDefined();
+    const waiting = (await ofType(a, g, "Photo")).find((p) => p.pending)!;
+    expect(fields<Fields["Photo"]>(waiting).full).toMatchObject({ slot: "full", name: "on the train.jpg", media_type: "image/jpeg" });
+    expect(world.server.hasBlob(`g/${g}/o/${waiting.id}/full`)).toBe(false);
+    const shown: Blob[] = [];
+    URL.createObjectURL = (blob: Blob) => `blob:test/${shown.push(blob)}`;
+    URL.revokeObjectURL = () => {};
+    fireEvent.click(offline.getByRole("button", { name: "Show Photo full size" }));
+    await waitFor(() => expect(offline.getByRole("img", { name: "Photo" }).getAttribute("src")).toBe("blob:test/1"));
+    expect(shown[0].type).toBe("image/jpeg");
+    expect(readEncoded(new Uint8Array(await shown[0].arrayBuffer()))).toMatchObject({ width: 100, height: 100 });
+    // Back online, the next sync uploads the file first and then sends what names it.
+    world.server.setOffline(false);
+    focus();
     await waitFor(() => expect(indicator().textContent).toBe(""));
-    expect(screen.queryByText(/the upload was lost/)).toBeNull();
+    await waitFor(() => expect(screen.queryByText(/ · sending/)).toBeNull());
+    expect(world.server.hasBlob(`g/${g}/o/${waiting.id}/full`)).toBe(true);
+
+    // With only the bucket down the file waits and so does the photo that names it; the rest goes.
+    world.server.setOutageOf("bucket", true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Write a post" }), { target: { value: "while the bucket is down" } });
+    fireEvent.change(screen.getByLabelText("Photos"), { target: { files: [fixedImage(50, 50)] } });
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    const stuck = within((await screen.findByText("while the bucket is down", { selector: "p.text" })).closest("li") as HTMLElement);
+    // The sync says what did not go, and why; the photo is on the screen all the same, waiting.
+    await waitFor(() => expect(indicator().textContent).toBe("sync failed"));
+    expect(indicator().getAttribute("title")).toMatch(/unavailable/);
+    expect(stuck.getByRole("img", { name: "Photo" })).toBeDefined();
+    const held = (await ofType(a, g, "Photo")).find((p) => p.pending)!;
+    expect(world.server.hasBlob(`g/${g}/o/${held.id}/full`)).toBe(false);
+    world.server.setOutageOf("bucket", false);
+    focus();
+    await waitFor(async () => expect((await a.core.readObject(g, held.id))?.pending).toBe(false));
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    expect(world.server.hasBlob(`g/${g}/o/${held.id}/full`)).toBe(true);
     await syncAll(a, b);
-    expect((await ofType(b, g, "Post")).map((p) => (p.body.fields as Fields["Post"]).text).sort()).toEqual(["as it is", "not a picture", "the harbour", "two more"]);
-    expect(await ofType(b, g, "Photo")).toHaveLength(5);
+    // The other device reads the name and the type from the reference, and downloads what was attached offline.
+    const theirs = fields<Fields["Photo"]>(await b.core.readObject(g, waiting.id));
+    expect(theirs.full).toMatchObject({ name: "on the train.jpg", media_type: "image/jpeg" });
+    expect(readEncoded(await b.core.downloadFile(g, waiting.id, theirs.full!))).toMatchObject({ width: 100, height: 100 });
+    expect((await ofType(b, g, "Post")).map((p) => (p.body.fields as Fields["Post"]).text).sort()).toEqual(["as it is", "not a picture", "the harbour", "two more", "while the bucket is down"]);
+    expect(await ofType(b, g, "Photo")).toHaveLength(6);
+    a.dispose();
+    b.dispose();
+  });
+
+  it("F37 expired file: a full size the bucket let go is asked for, put back by a browser that still holds it, and shown again", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Expired");
+    await addMember(a, b, g);
+    // Anna's browser attaches a photo, so it holds the file's bytes; a second one goes up without the shell keeping it.
+    const raster = testRaster();
+    const kept = await createWithPhotos(a.core, g, undefined, body("Post", { text: "kept by Anna's browser" }), [fixedImage(400, 300)], "standard", raster);
+    const lost = await a.core.createObject(g, undefined, body("Post", { text: "kept by nobody" }));
+    const orphan = await a.core.createObject(g, lost, body("Photo", { width: 1, height: 1, caption: "", thumbnail: [...PNG] }));
+    await a.core.editObject(g, orphan, body("Photo", { width: 1, height: 1, caption: "", thumbnail: [...PNG], full: await a.core.uploadFile(g, orphan, "full", Uint8Array.of(1, 2, 3)) }));
+    await syncAll(a, b);
+    const photo = (await ofType(a, g, "Photo")).find((p) => p.parent_id === kept)!;
+    const blob = `g/${g}/o/${photo.id}/full`;
+    expect(world.server.hasBlob(blob)).toBe(true);
+
+    // Twenty-eight days on the bucket has let both files go.
+    world.server.advance(28 * 24 * HOUR_MS);
+    world.server.expireFiles();
+    expect(world.server.hasBlob(blob)).toBe(false);
+    const shown: Blob[] = [];
+    URL.createObjectURL = (made: Blob) => `blob:test/${shown.push(made)}`;
+    URL.revokeObjectURL = () => {};
+    open(b, `/g/${g}`);
+    const entry = (text: string) => within((screen.getByText(text, { selector: "p.text" }).closest("li")) as HTMLElement);
+    await screen.findByText("kept by Anna's browser", { selector: "p.text" });
+    // Opened, the photo says the file is gone and that the group's devices were asked for it.
+    fireEvent.click(entry("kept by Anna's browser").getByRole("button", { name: "Show Photo full size" }));
+    await entry("kept by Anna's browser").findByText(/^The server no longer has this file\. The group's devices were asked for it/);
+    fireEvent.click(entry("kept by nobody").getByRole("button", { name: "Show Photo full size" }));
+    await entry("kept by nobody").findByText(/^The server no longer has this file\. The group's devices were asked for it/);
+
+    // Anna's next sync names both; her browser supplies the one it still holds, and only that one.
+    const report = await a.core.sync();
+    expect(report.files_wanted.map((w) => w.object_id).sort()).toEqual([photo.id, orphan].sort());
+    await supplyWanted(a.client, report);
+    expect(world.server.hasBlob(blob)).toBe(true);
+    expect(world.server.hasBlob(`g/${g}/o/${orphan}/full`)).toBe(false);
+    // Bob's next sync says it was put back: the photo fetches it again and shows it.
+    focus();
+    await waitFor(() => expect(entry("kept by Anna's browser").getByRole("img", { name: "Photo" }).getAttribute("src")).toMatch(/^blob:test\//));
+    expect(entry("kept by Anna's browser").queryByText(/no longer has this file/)).toBeNull();
+    expect(readEncoded(new Uint8Array(await shown.at(-1)!.arrayBuffer()))).toMatchObject({ width: 400, height: 300 });
+    // The other is still asked for.
+    expect(entry("kept by nobody").getByText(/were asked for it/)).toBeDefined();
+
+    // With nobody answering until the request has run out, the answer is that it is gone.
+    world.windowPasses();
+    focus();
+    await entry("kept by nobody").findByText("The server no longer has this file, and no device of the group holds it any more.");
     a.dispose();
     b.dispose();
   });
