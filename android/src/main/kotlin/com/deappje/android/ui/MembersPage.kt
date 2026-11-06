@@ -61,7 +61,7 @@ fun MembersPage(state: UiState, group: GroupState, run: Run) {
                     headlineContent = { Text(if (member.me) "${member.name} (you)" else member.name) },
                     supportingContent = {
                         Column {
-                            Text(listOfNotNull(member.role, "joined ${day(member.joinedAtMs)}", member.birthday?.let { "birthday ${birthday(it)}" }).joinToString(" · "))
+                            Text(listOfNotNull(member.role, if (member.joinedAtMs > 0) "joined ${day(member.joinedAtMs)}" else null, member.birthday?.let { "birthday ${birthday(it)}" }).joinToString(" · "))
                             Row {
                                 if (member.me && group.canWrite) TextButton(onClick = { profile = member }) { Text("My profile") }
                                 if (group.isAdmin) {

@@ -100,7 +100,7 @@ fun MoneySection(state: UiState, group: GroupState, run: Run) {
                                 when {
                                     row.archived -> "Archived"
                                     row.general -> "Everything that has no pool of its own"
-                                    else -> "Settled on its own"
+                                    else -> "A pool of its own"
                                 },
                                 // Whether everyone is even is the core's to say, and only of a pool with something in it.
                                 if (row.expenses.isEmpty() && row.settlements.isEmpty()) null else if (row.settled) "everyone is even" else "not settled yet",

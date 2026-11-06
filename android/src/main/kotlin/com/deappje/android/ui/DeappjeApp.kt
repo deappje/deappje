@@ -3,6 +3,7 @@ package com.deappje.android.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -49,17 +50,20 @@ fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLoc
         model.dismissNotice()
     }
     if (state.refused.isNotEmpty()) RefusedDialog(state.refused) { model.dismissRefused() }
-    when (state.stage) {
-        Stage.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        Stage.SignIn -> SignInScreen(state, onSignIn, snackbar)
-        Stage.SignedIn -> {
-            val screen = state.screen
-            BackHandler(enabled = screen != Screen.Groups) { run { back() } }
-            when (screen) {
-                Screen.Groups -> GroupsScreen(state, run, snackbar)
-                Screen.Approvals -> ApprovalsScreen(state, run, snackbar)
-                Screen.ThisDevice -> ThisDeviceScreen(state, run, snackbar)
-                is Screen.Group -> GroupScreen(state, run, snackbar)
+    // The screens draw edge to edge, so the keyboard is theirs to make room for: what is typed in stays above it.
+    Box(Modifier.fillMaxSize().imePadding()) {
+        when (state.stage) {
+            Stage.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            Stage.SignIn -> SignInScreen(state, onSignIn, snackbar)
+            Stage.SignedIn -> {
+                val screen = state.screen
+                BackHandler(enabled = screen != Screen.Groups) { run { back() } }
+                when (screen) {
+                    Screen.Groups -> GroupsScreen(state, run, snackbar)
+                    Screen.Approvals -> ApprovalsScreen(state, run, snackbar)
+                    Screen.ThisDevice -> ThisDeviceScreen(state, run, snackbar)
+                    is Screen.Group -> GroupScreen(state, run, snackbar)
+                }
             }
         }
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -53,7 +54,9 @@ fun PollsSection(state: UiState, group: GroupState, run: Run) {
     Column(Modifier.fillMaxSize()) {
         if (group.canWrite) TextButton(onClick = { creating = true }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("New poll") }
         if (group.polls.isEmpty()) Empty("No polls yet.")
-        LazyColumn {
+        val list = rememberLazyListState()
+        NewestInView(list, group.polls.map { it.id })
+        LazyColumn(state = list) {
             items(group.polls, key = { it.id }) { poll -> PollCard(group, poll, run) }
         }
     }

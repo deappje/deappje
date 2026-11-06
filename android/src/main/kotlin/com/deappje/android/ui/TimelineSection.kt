@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ListItem
@@ -74,7 +75,9 @@ fun TimelineSection(state: UiState, group: GroupState, run: Run) {
             AttachRow(sources, picked.size) { picked = emptyList() }
         }
         if (group.timeline.isEmpty()) Empty("Nothing here yet.")
-        LazyColumn {
+        val list = rememberLazyListState()
+        NewestInView(list, group.timeline.map { it.key })
+        LazyColumn(state = list) {
             items(group.timeline, key = { it.key }) { row ->
                 when (row) {
                     is PostRow -> PostCard(group, row, run) { editing = row.id to row.text }
