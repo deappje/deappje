@@ -320,6 +320,17 @@ describe("a group's members, invites and settings", () => {
     await waitFor(async () => expect(fields<Fields["GroupProfile"]>(await a.core.readObject(sub.id, a.core.groupProfileId(sub.id))).kind).toBe("Chat"));
     await settled();
 
+    // A side chat is listed with its parent's chat, and is its chat and nothing else.
+    go(`/g/${family}/chat`);
+    const side = within(await screen.findByRole("navigation", { name: "Side chats" }));
+    expect(side.getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")])).toEqual([["A present for Bob", `/g/${sub.id}/chat`]]);
+    fireEvent.click(side.getByRole("link", { name: "A present for Bob" }));
+    await screen.findByRole("heading", { name: "A present for Bob", level: 1 });
+    expect(within(screen.getByRole("navigation", { name: "Sections" })).getAllByRole("link").map((l) => l.textContent)).toEqual(["Chat"]);
+    go(`/g/${sub.id}`);
+    expect(await screen.findByRole("heading", { name: "Chat", level: 2 })).toBeDefined();
+    expect(screen.getByRole("textbox", { name: "Write a message" })).toBeDefined();
+
     // In the list it stands under its group; the others keep their order around it.
     go("/");
     await screen.findByRole("link", { name: "A present for Bob" });

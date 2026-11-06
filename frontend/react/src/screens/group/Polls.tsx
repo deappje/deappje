@@ -3,6 +3,7 @@ import type { OptionTally, PollTally } from "../../core";
 import { type Answer, body, type Fields, type PollKind, type PollOption, type Typed } from "../../core/objects";
 import { useDerived } from "../use";
 import type { SectionProps } from "./data";
+import { minuteValue } from "./dates";
 import { Byline } from "./parts";
 
 function moment(ms: number): string {
@@ -87,6 +88,19 @@ function Poll({ ctx, poll, tally }: { ctx: SectionProps; poll: Typed<"Poll">; ta
     cast(given ? [...rest, { option_id: id, answer: given }] : rest);
   };
   const chosen = options.filter((o) => mine(o) === "Yes").map((o) => o.text);
+  // The options as their author rewrites them: the same options, by id, with other words or another moment. Votes name ids, so they stand.
+  const [rewording, setRewording] = useState<Record<string, string> | undefined>();
+  const reword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!rewording) return;
+    const changed = poll.body.fields.options.map((o) => {
+      const typed = rewording[o.id]?.trim() ?? "";
+      if (kind === "Choice") return typed ? { ...o, text: typed } : o;
+      const slot = new Date(typed).getTime();
+      return Number.isNaN(slot) ? o : { ...o, slot };
+    });
+    if (await write.run(() => client.core.editObject(groupId, poll.id, body("Poll", { ...poll.body.fields, options: changed })))) setRewording(undefined);
+  };
 
   return (
     <article aria-label={question}>
@@ -133,6 +147,26 @@ function Poll({ ctx, poll, tally }: { ctx: SectionProps; poll: Typed<"Poll">; ta
           </fieldset>
         ))
       )}
+      {rewording && (
+        <form className="fields" onSubmit={reword} aria-label={`The options of ${question}`}>
+          {[...poll.body.fields.options]
+            .sort((x, y) => x.pos - y.pos)
+            .map((o, i) => (
+              <label key={o.id}>
+                {kind === "Choice" ? `Option ${i + 1}` : `Date ${i + 1}`}
+                <input type={kind === "Choice" ? "text" : "datetime-local"} value={rewording[o.id] ?? ""} onChange={(e) => setRewording({ ...rewording, [o.id]: e.target.value })} disabled={write.busy} />
+              </label>
+            ))}
+          <span className="actions">
+            <button type="submit" disabled={write.busy}>
+              Save the options
+            </button>
+            <button type="button" className="link" onClick={() => setRewording(undefined)}>
+              Cancel
+            </button>
+          </span>
+        </form>
+      )}
       {tally && <p className="meta answered">{tally.voters === 0 ? "Nobody has answered yet." : `${tally.voters} answered`}</p>}
       <p className="meta" role="status">
         {reads ? "" : !voted ? "You have not answered yet." : kind === "Choice" ? (chosen.length > 0 ? `Your answer: ${chosen.join(", ")}` : "Your answer: none of these") : "Your answers are marked."}
@@ -150,6 +184,10 @@ function Poll({ ctx, poll, tally }: { ctx: SectionProps; poll: Typed<"Poll">; ta
         )}
         {poll.author === userId && !reads && (
           <>
+            {" · "}
+            <button type="button" className="link" onClick={() => setRewording(Object.fromEntries(poll.body.fields.options.map((o) => [o.id, kind === "Choice" ? o.text : o.slot === undefined ? "" : minuteValue(o.slot)])))} disabled={write.busy}>
+              Edit the options
+            </button>
             {" · "}
             <button type="button" className="link" onClick={() => void write.run(() => client.core.deleteObject(groupId, poll.id))} disabled={write.busy}>
               Delete

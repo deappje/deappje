@@ -304,9 +304,17 @@ describe("sections", () => {
     const butter = (await seenBy(b, g, "TodoItem")).map((o) => fields<Fields["TodoItem"]>(o)).find((f) => f.text === "butter");
     expect(butter).toEqual({ text: "butter", done: false, assignee: B, due: Date.UTC(2026, 11, 24), pos: 4 });
 
+    // An item's words are changed in place.
+    fireEvent.click(screen.getByRole("button", { name: "Edit milk" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "What milk says" }), { target: { value: "oat milk" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(shown()).toEqual(["oat milk", "eggs", "bread", "butter"]));
+    await settled();
+    expect((await seenBy(b, g, "TodoItem")).map((o) => fields<Fields["TodoItem"]>(o).text).sort()).toEqual(["bread", "butter", "eggs", "oat milk"]);
+
     // An item deleted is gone from the list; the list deleted takes its items along.
     fireEvent.click(screen.getByRole("button", { name: "Delete eggs" }));
-    await waitFor(() => expect(shown()).toEqual(["milk", "bread", "butter"]));
+    await waitFor(() => expect(shown()).toEqual(["oat milk", "bread", "butter"]));
     await settled();
     fireEvent.click(screen.getByRole("button", { name: "Delete the list" }));
     await screen.findByText("No lists yet.");
@@ -688,6 +696,18 @@ describe("sections", () => {
     expect(poll("Where?").getAllByRole("radio").map((r) => (r as HTMLInputElement).checked)).toEqual([false, true, false]);
     await waitFor(() => expect(poll("Where?").getByText("2 answered")).toBeDefined());
 
+    // Who started the poll rewords an option: the same option, so the votes on it stand.
+    fireEvent.click(poll("Where?").getByRole("button", { name: "Edit the options" }));
+    const options = within(screen.getByRole("form", { name: "The options of Where?" }));
+    expect(options.getByLabelText("Option 1")).toHaveProperty("value", "Pub");
+    fireEvent.change(options.getByLabelText("Option 1"), { target: { value: "The Pub" } });
+    fireEvent.click(options.getByRole("button", { name: "Save the options" }));
+    await waitFor(() => expect(poll("Where?").getAllByRole("radio").map((r) => r.closest("label")!.textContent)).toEqual(["The Pub", "Club", "Home"]));
+    await settled();
+    expect(fields<Fields["Poll"]>(await a.core.readObject(g, where.id)).options.map((o) => [o.id, o.text])).toEqual([[pub, "The Pub"], [club, "Club"], [choice.options[2].id, "Home"]]);
+    expect(await votes(a, where.id)).toHaveLength(2);
+    expect(poll("Where?").getByText("2 answered")).toBeDefined();
+
     // A dates poll: a yes, maybe or no on each date.
     fireEvent.change(form().getByLabelText("Kind"), { target: { value: "Dates" } });
     fireEvent.change(form().getByLabelText("Question"), { target: { value: "When?" } });
@@ -1051,6 +1071,19 @@ describe("sections", () => {
     await settled();
     await b.core.sync();
     expect(fields<Fields["Venue"]>(await b.core.readObject(g, crown))).toEqual({ name: "The Crown", category: "Bar", address: "1 High Street", geo: { lat: 52.37, lng: 4.9 }, url: "", notes: "" });
+
+    // A place's position is typed, both numbers or neither, with a point or a comma; there is no map to pick it on.
+    fireEvent.click(place("Anchor").getByRole("button", { name: "Edit Anchor" }));
+    const position = within(screen.getByRole("form", { name: "Edit Anchor" }));
+    fireEvent.change(position.getByLabelText("Latitude"), { target: { value: "52.3623" } });
+    fireEvent.click(position.getByRole("button", { name: "Save the place" }));
+    expect(screen.getByRole("alert").textContent).toBe("A position is a latitude and a longitude: give both, or neither.");
+    fireEvent.change(position.getByLabelText("Longitude"), { target: { value: "4,8838" } });
+    fireEvent.click(position.getByRole("button", { name: "Save the place" }));
+    await place("Anchor").findByText("52.3623, 4.8838");
+    await settled();
+    await b.core.sync();
+    expect(fields<Fields["Venue"]>((await ofType(b, g, "Venue")).find((v) => fields<Fields["Venue"]>(v).name === "Anchor")).geo).toEqual({ lat: 52.3623, lng: 4.8838 });
 
     // The list is all there is: no map, and nothing of a third party's on the page.
     expect(document.querySelector("iframe, canvas, script, link[rel='stylesheet'], img")).toBeNull();

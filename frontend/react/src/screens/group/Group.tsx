@@ -116,7 +116,10 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
     );
   }
 
-  const page = [...SECTIONS, ...PAGES].find((s) => s.path === (path[0] ?? ""));
+  // A subgroup that is a side chat is its chat and nothing else: it opens there, and has no other section.
+  const sideChat = data.profile?.kind === "Chat";
+  const shownSections = sideChat ? SECTIONS.filter((s) => s.path === "chat") : SECTIONS;
+  const page = [...shownSections, ...PAGES].find((s) => s.path === (path[0] ?? (sideChat ? "chat" : ""))) ?? (sideChat && !path[0] ? shownSections[0] : undefined);
   // A group the server no longer lists for the person is gone (deleted, left elsewhere, removed from):
   // what the browser holds of it is still read, and nothing is written to it.
   const gone = data.group === undefined && data.fresh;
@@ -137,7 +140,7 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
         </nav>
       </header>
       <nav className="sections" aria-label="Sections" ref={sections}>
-        {SECTIONS.map((s) => (
+        {shownSections.map((s) => (
           <a key={s.path} href={href(s)} onClick={onLink} aria-current={s === page ? "page" : undefined}>
             {s.title}
             {s !== page && s.section && <Unread count={unread.value?.get(s.section)} />}

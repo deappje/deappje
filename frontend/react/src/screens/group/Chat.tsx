@@ -3,6 +3,7 @@ import { body, type Typed } from "../../core/objects";
 import { createWithPhotos } from "../../media/attach";
 import { useRaster } from "../../media/platform";
 import { uploadQuality } from "../../media/quality";
+import { useLinkClick } from "../../router";
 import type { SectionProps } from "./data";
 import { Photos, PickPhotos, Text } from "./parts";
 
@@ -24,6 +25,7 @@ function excerpt(text: string): string {
 export function Chat(ctx: SectionProps) {
   const { client, groupId, data, write } = ctx;
   const raster = useRaster();
+  const onLink = useLinkClick();
   const messages = data.all("Message");
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -52,8 +54,21 @@ export function Chat(ctx: SectionProps) {
     return <p className="reply-to">{to ? `${data.nameOf(to.author)}: ${excerpt(to.body.fields.text)}` : "A message that is gone"}</p>;
   };
 
+  // A subgroup that is a side chat is listed with its parent's chat: a chat for those invited into it.
+  const sideChats = data.subgroups.filter((sub) => sub.chat);
+
   return (
     <>
+      {sideChats.length > 0 && (
+        <nav className="side-chats" aria-label="Side chats">
+          <span className="meta">Side chats:</span>
+          {sideChats.map((sub) => (
+            <a key={sub.id} href={`/g/${sub.id}/chat`} onClick={onLink}>
+              {sub.name ?? "Waiting for approval"}
+            </a>
+          ))}
+        </nav>
+      )}
       {messages.length === 0 ? (
         <p className="notice">No messages yet.</p>
       ) : (

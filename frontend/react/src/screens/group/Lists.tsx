@@ -76,7 +76,15 @@ function OneList({ ctx, list }: { ctx: SectionProps; list: Typed<"TodoList"> }) 
   const onLink = useLinkClick();
   const items = ordered(data.children(list.id, "TodoItem"));
   const [text, setText] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; text: string } | undefined>();
   const busy = write.busy;
+
+  const rename = async (e: FormEvent) => {
+    e.preventDefault();
+    const item = items.find((i) => i.id === renaming?.id);
+    if (!item || !renaming?.text.trim()) return;
+    if (await write.run(() => client.core.editObject(groupId, item.id, body("TodoItem", { ...item.body.fields, text: renaming.text.trim() })))) setRenaming(undefined);
+  };
 
   const change = (item: Typed<"TodoItem">, fields: Partial<Fields["TodoItem"]>) => void write.run(() => client.core.editObject(groupId, item.id, body("TodoItem", { ...item.body.fields, ...fields })));
 
@@ -117,10 +125,22 @@ function OneList({ ctx, list }: { ctx: SectionProps; list: Typed<"TodoList"> }) 
             const f = item.body.fields;
             return (
               <li key={item.id} className={item.pending ? "pending" : ""}>
-                <label className={f.done ? "tick done" : "tick"}>
-                  <input type="checkbox" checked={f.done} onChange={() => change(item, { done: !f.done })} disabled={busy || reads} />
-                  {f.text}
-                </label>
+                {renaming?.id === item.id ? (
+                  <form className="row" onSubmit={rename}>
+                    <input value={renaming.text} onChange={(e) => setRenaming({ id: item.id, text: e.target.value })} aria-label={`What ${f.text} says`} autoFocus />
+                    <button type="submit" disabled={busy || !renaming.text.trim()}>
+                      Save
+                    </button>
+                    <button type="button" className="link" onClick={() => setRenaming(undefined)}>
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <label className={f.done ? "tick done" : "tick"}>
+                    <input type="checkbox" checked={f.done} onChange={() => change(item, { done: !f.done })} disabled={busy || reads} />
+                    {f.text}
+                  </label>
+                )}
                 {reads ? (
                   <span className="meta">{[f.assignee && data.nameOf(f.assignee), f.due !== undefined && `due ${dayTitle(dayValue(f.due))}`].filter(Boolean).join(" · ")}</span>
                 ) : (
@@ -136,6 +156,9 @@ function OneList({ ctx, list }: { ctx: SectionProps; list: Typed<"TodoList"> }) 
                       ))}
                     </select>
                     <input type="date" value={dayValue(f.due)} onChange={(e) => change(item, { due: dayOf(e.target.value) })} aria-label={`When ${f.text} is due`} disabled={busy} />
+                    <button type="button" className="link" onClick={() => setRenaming({ id: item.id, text: f.text })} aria-label={`Edit ${f.text}`} disabled={busy}>
+                      Edit
+                    </button>
                     <button type="button" className="link" onClick={() => move(i, i - 1)} aria-label={`Move ${f.text} up`} disabled={busy || i === 0}>
                       Up
                     </button>

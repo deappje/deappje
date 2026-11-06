@@ -59,6 +59,11 @@ export function Places(ctx: SectionProps) {
                           <strong>{f.name}</strong>
                         </p>
                         {f.address && <p className="text">{f.address}</p>}
+                        {f.geo && (
+                          <p className="meta">
+                            {f.geo.lat}, {f.geo.lng}
+                          </p>
+                        )}
                         {f.url && (
                           <p className="text">
                             {link ? (
@@ -109,14 +114,20 @@ function VenueForm({ ctx, venue, onDone }: { ctx: SectionProps; venue: Typed<"Ve
   const [address, setAddress] = useState(was?.address ?? "");
   const [url, setUrl] = useState(was?.url ?? "");
   const [notes, setNotes] = useState(was?.notes ?? "");
+  // Where it is, as two numbers: there is no map to pick it on yet.
+  const [lat, setLat] = useState(was?.geo ? String(was.geo.lat) : "");
+  const [lng, setLng] = useState(was?.geo ? String(was.geo.lng) : "");
   const [problem, setProblem] = useState<string | undefined>();
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setProblem("The place needs a name.");
+    const typed = [lat, lng].map((v) => v.trim().replace(",", "."));
+    if ((typed[0] === "") !== (typed[1] === "")) return setProblem("A position is a latitude and a longitude: give both, or neither.");
+    const geo = typed[0] === "" ? undefined : { lat: Number(typed[0]), lng: Number(typed[1]) };
+    if (geo && (!Number.isFinite(geo.lat) || !Number.isFinite(geo.lng))) return setProblem("A latitude and a longitude are numbers, like 52.3623 and 4.8838.");
     setProblem(undefined);
-    // What the form does not show, the position, stays as it was.
-    const fields: Fields["Venue"] = { ...was, name: name.trim(), category, address: address.trim(), url: url.trim(), notes: notes.trim() };
+    const fields: Fields["Venue"] = { name: name.trim(), category, address: address.trim(), geo, url: url.trim(), notes: notes.trim() };
     const value = body("Venue", fields);
     const saved = await write.run(() => (venue ? client.core.editObject(groupId, venue.id, value) : client.core.createObject(groupId, undefined, value)));
     if (!saved) return;
@@ -124,6 +135,8 @@ function VenueForm({ ctx, venue, onDone }: { ctx: SectionProps; venue: Typed<"Ve
       onDone();
     } else {
       setName("");
+      setLat("");
+      setLng("");
       setAddress("");
       setUrl("");
       setNotes("");
@@ -151,6 +164,14 @@ function VenueForm({ ctx, venue, onDone }: { ctx: SectionProps; venue: Typed<"Ve
       <label>
         Address
         <input value={address} onChange={(e) => setAddress(e.target.value)} disabled={write.busy} />
+      </label>
+      <label>
+        Latitude
+        <input value={lat} onChange={(e) => setLat(e.target.value)} inputMode="decimal" placeholder="52.3623" disabled={write.busy} />
+      </label>
+      <label>
+        Longitude
+        <input value={lng} onChange={(e) => setLng(e.target.value)} inputMode="decimal" placeholder="4.8838" disabled={write.busy} />
       </label>
       <label>
         Link
