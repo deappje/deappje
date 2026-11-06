@@ -142,8 +142,14 @@ export function Group({ client, groupId, userId, sync, path }: { client: Client;
       <nav className="sections" aria-label="Sections" ref={sections}>
         {shownSections.map((s) => (
           <a key={s.path} href={href(s)} onClick={onLink} aria-current={s === page ? "page" : undefined}>
-            {s.title}{" "}
-            {s !== page && s.section && <Unread count={unread.value?.get(s.section)} />}
+            {s.title}
+            {/* The count with a space before it, so the link reads "Chat 1 unread"; nothing where nothing is unread. */}
+            {s !== page && s.section && (unread.value?.get(s.section) ?? 0) > 0 && (
+              <>
+                {" "}
+                <Unread count={unread.value?.get(s.section)} />
+              </>
+            )}
           </a>
         ))}
       </nav>
