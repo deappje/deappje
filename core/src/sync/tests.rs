@@ -369,6 +369,172 @@ fn an_outage_leaves_the_store_consistent_and_the_next_sync_finishes() {
     assert_eq!(a.live(w.group).len(), 2);
 }
 
+/// A delete made offline by a device that then starts over is replayed
+/// onto the object as the device fetched it again: the object is still
+/// there, so the delete goes, with the row's seq as its base.
+#[test]
+fn a_delete_made_offline_survives_a_start_over() {
+    let w = World::new(21);
+    let (mut a, mut b) = (w.device(1, 1), w.device(2, 2));
+    let post = a.post(w.group, "to be deleted");
+    let reply = a.comment(w.group, post, "under it");
+    let kept = a.post(w.group, "kept");
+    a.sync(&w.model, w.group);
+    b.sync(&w.model, w.group);
+    b.delete(w.group, post);
+    assert_eq!(b.outbox_len(w.group), 2, "the post and the comment under it");
+    // A writes on, so B's ack is below what the window then takes away.
+    a.post(w.group, "while B is away");
+    a.sync(&w.model, w.group);
+    w.model.advance(WINDOW_MS + HOUR);
+    a.post(w.group, "new");
+    a.sync(&w.model, w.group);
+    w.model.evict();
+    let events = b.sync(&w.model, w.group);
+    assert!(events.contains(&Event::StartedOver), "{events:?}");
+    assert_eq!(b.outbox_len(w.group), 2, "the outbox survives");
+    a.serve(&w.model, w.group);
+    let events = b.sync(&w.model, w.group);
+    assert!(events.contains(&Event::BecameHolder), "{events:?}");
+    assert_eq!(b.outbox_len(w.group), 0, "{events:?}");
+    assert!(b.read::<Post>(w.group, post).is_none() && b.read::<Comment>(w.group, reply).is_none());
+    a.sync(&w.model, w.group);
+    assert!(a.read::<Post>(w.group, post).is_none(), "the delete reached the other device");
+    assert!(a.read::<Comment>(w.group, reply).is_none());
+    assert!(a.read::<Post>(w.group, kept).is_some());
+    assert_eq!(a.live(w.group), b.live(w.group));
+}
+
+/// The defect the web shell hit: a write queued by a member who is a
+/// viewer by the time it is pushed. The relay refuses the batch for as
+/// long as the role stands, so the writes leave the outbox, the rows go
+/// back to what the server has, and the sync goes on.
+#[test]
+fn a_viewers_push_is_refused_for_good_and_the_sync_goes_on() {
+    let w = World::new(22);
+    let (mut a, mut b) = (w.device(1, 1), w.device(2, 2));
+    let post = a.post(w.group, "A's post");
+    let mine = b.post(w.group, "B's post");
+    a.sync(&w.model, w.group);
+    b.sync(&w.model, w.group);
+    a.sync(&w.model, w.group);
+    let reply = a.comment(w.group, mine, "under B's");
+    a.sync(&w.model, w.group);
+    b.sync(&w.model, w.group);
+    let before = b.live(w.group);
+    // Offline: a new post with a comment under it, an edit and a delete
+    // (which takes the comment under it along).
+    let created = b.post(w.group, "written offline");
+    let under = b.comment(w.group, created, "and a comment on it");
+    b.edit_with::<Post>(w.group, post, |p| p.text = "edited offline".into());
+    b.delete(w.group, mine);
+    assert_eq!(b.outbox_len(w.group), 5);
+    w.model.add_member(w.group, b.user, Role::Viewer);
+    let events = b.sync(&w.model, w.group);
+    let refused: std::collections::BTreeMap<Uuid, String> = events.iter().filter_map(|e| if let Event::Refused { id, reason, .. } = e { Some((*id, reason.clone())) } else { None }).collect();
+    assert_eq!(refused.keys().copied().collect::<Vec<_>>(), { let mut ids = vec![created, under, post, mine, reply]; ids.sort(); ids }, "{events:?}");
+    assert!(refused.values().all(|r| r.contains("viewer")), "{refused:?}");
+    assert_eq!(b.outbox_len(w.group), 0);
+    assert_eq!(b.live(w.group), before, "the rows are what the server has");
+    assert_eq!(b.read::<Post>(w.group, post).unwrap().body.text, "A's post");
+    assert!(b.read::<Post>(w.group, mine).is_some() && b.read::<Comment>(w.group, reply).is_some(), "the delete is undone");
+    assert!(b.read::<Post>(w.group, created).is_none() && b.read::<Comment>(w.group, under).is_none());
+    // The group goes on syncing: nothing is refused twice, and what A
+    // writes arrives.
+    let next = a.post(w.group, "after");
+    a.sync(&w.model, w.group);
+    let events = b.sync(&w.model, w.group);
+    assert!(!events.iter().any(|e| matches!(e, Event::Refused { .. })), "{events:?}");
+    assert!(b.read::<Post>(w.group, next).is_some());
+    assert_eq!(a.live(w.group), b.live(w.group));
+}
+
+/// A viewer's device derives deletes too (a child of a tombstoned parent
+/// is dead): the relay refuses them, the tombstone stays on the device,
+/// and nothing is reported as a write of its person.
+#[test]
+fn a_viewers_derived_delete_is_dropped_without_a_word() {
+    let w = World::new(23);
+    let (mut a, mut b, mut c) = (w.device(1, 1), w.device(2, 2), w.device(3, 3));
+    let post = a.post(w.group, "post");
+    a.sync(&w.model, w.group);
+    b.sync(&w.model, w.group);
+    c.sync(&w.model, w.group);
+    // C's comment reaches the server after A's delete of the post, as a
+    // push that raced it: no device that may write has seen both yet.
+    let late = c.comment(w.group, post, "late");
+    let sealed = match &c.store.pending(w.group, late).expect("pending").op {
+        Op::Create { sealed, .. } => sealed.clone(),
+        other => panic!("a create: {other:?}"),
+    };
+    a.delete(w.group, post);
+    a.sync(&w.model, w.group);
+    block_on(w.model.push_objects(c.id, w.group, vec![PushEntry { id: late, value: Some(sealed), base_seq: 0, deleted: false }])).unwrap();
+    w.model.add_member(w.group, b.user, Role::Viewer);
+    // B applies the tombstone, then the comment: dead on arrival, and the
+    // delete B derives is not B's to push.
+    let events = b.sync(&w.model, w.group);
+    assert!(!events.iter().any(|e| matches!(e, Event::Refused { .. })), "{events:?}");
+    assert_eq!(b.outbox_len(w.group), 0);
+    assert!(b.read::<Comment>(w.group, late).is_none(), "dead on B whatever the server holds");
+    // A, who may write, pushes the tombstone; B applies it like any row.
+    a.sync(&w.model, w.group);
+    assert!(w.model.log(w.group).iter().find(|e| e.id == late).unwrap().deleted);
+    let events = b.sync(&w.model, w.group);
+    assert!(!events.iter().any(|e| matches!(e, Event::Refused { .. })), "{events:?}");
+    assert_eq!(a.live(w.group), b.live(w.group));
+}
+
+/// A member who was removed: every call is refused, nothing is decided
+/// about the writes, and they stay with what the device holds.
+#[test]
+fn a_removed_members_outbox_stays() {
+    let w = World::new(24);
+    let (mut a, mut b) = (w.device(1, 1), w.device(2, 2));
+    a.post(w.group, "one");
+    a.sync(&w.model, w.group);
+    b.sync(&w.model, w.group);
+    b.post(w.group, "offline");
+    w.model.remove_member(w.group, b.user);
+    assert!(matches!(b.try_sync(&w.model, w.group), Err(SyncError::Relay(ApiError { code: crate::api::Code::PermissionDenied, .. }))));
+    assert_eq!(b.outbox_len(w.group), 1);
+}
+
+/// One write the server can never take (a value over its megabyte) must
+/// not hold the others back: the batch is refused whole, so each write
+/// goes alone, the one refused alone is dropped and named, the rest land.
+#[test]
+fn a_write_the_server_can_never_take_is_refused_alone() {
+    let w = World::new(25);
+    let (mut a, mut b) = (w.device(1, 1), w.device(2, 2));
+    let old = a.post(w.group, "old");
+    a.sync(&w.model, w.group);
+    b.sync(&w.model, w.group);
+    let small = a.post(w.group, "small");
+    let huge = a.post(w.group, &"x".repeat(crate::harness::MAX_VALUE_BYTES + 1));
+    let under = a.comment(w.group, huge, "under the huge one");
+    a.edit_with::<Post>(w.group, old, |p| p.text = "old, edited".into());
+    let events = a.sync(&w.model, w.group);
+    let refused: Vec<Uuid> = events.iter().filter_map(|e| if let Event::Refused { id, .. } = e { Some(*id) } else { None }).collect();
+    assert_eq!(refused, vec![huge, under], "the huge post, and the comment whose parent never existed: {:?}", events.iter().filter(|e| !matches!(e, Event::Refused { .. })).collect::<Vec<_>>());
+    assert!(events.iter().any(|e| matches!(e, Event::Accepted { id, .. } if *id == small)));
+    assert!(events.iter().any(|e| matches!(e, Event::Accepted { id, .. } if *id == old)));
+    assert_eq!(a.outbox_len(w.group), 0);
+    assert!(a.read::<Post>(w.group, huge).is_none() && a.read::<Comment>(w.group, under).is_none());
+    b.sync(&w.model, w.group);
+    assert_eq!(a.live(w.group), b.live(w.group));
+    assert_eq!(b.read::<Post>(w.group, old).unwrap().body.text, "old, edited");
+    assert_eq!(b.live(w.group).len(), 2);
+    // An outage is not a refusal: the write stays.
+    a.post(w.group, "later");
+    w.model.set_outage(true);
+    assert!(a.try_sync(&w.model, w.group).is_err());
+    assert_eq!(a.outbox_len(w.group), 1);
+    w.model.set_outage(false);
+    a.sync(&w.model, w.group);
+    assert_eq!(a.outbox_len(w.group), 0);
+}
+
 /// The `history_ready` wake-up is a hurry-up: a device that never gets it
 /// (a browser, a phone without push, a dropped push) reads its request on
 /// its next sync and finishes the same way.
@@ -666,7 +832,9 @@ fn run_harness(seed: u8, wakeups: bool) {
     let first = devs[0].live(w.group);
     assert!(!first.is_empty(), "seed {seed}: nothing survived");
     for dev in &devs[1..] {
-        assert_eq!(dev.live(w.group), first, "seed {seed}: device {} differs", dev.id);
+        let live = dev.live(w.group);
+        let differing: Vec<(Uuid, Option<i64>, Option<i64>)> = live.keys().chain(first.keys()).filter(|id| live.get(*id) != first.get(*id)).map(|id| (*id, live.get(id).map(|r| r.0), first.get(id).map(|r| r.0))).collect();
+        assert!(differing.is_empty(), "seed {seed}: device {} differs from the first in (object, its seq, the first's seq): {differing:?}; the server's rows: {:?}", dev.id, w.model.log(w.group).iter().filter(|e| differing.iter().any(|d| d.0 == e.id)).map(|e| (e.id, e.seq, e.deleted)).collect::<Vec<_>>());
     }
     for entry in w.model.log(w.group) {
         if !entry.deleted {

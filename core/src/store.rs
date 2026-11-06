@@ -5,7 +5,7 @@
 //! and the outbox of writes not yet accepted. Written through to the
 //! shell's [`Storage`] on every change and read back whole at open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
@@ -97,6 +97,11 @@ pub enum Op {
     Delete {
         /// The seq of the row deleted.
         base_seq: i64,
+        /// The envelope the row held, for a delete a person made: what the
+        /// row gets back when the server refuses the delete for good. None
+        /// for a delete the engine derived (a child of a tombstoned
+        /// parent): that object is dead whatever the push comes to.
+        was: Option<Vec<u8>>,
     },
 }
 
@@ -105,7 +110,7 @@ impl Op {
     pub fn base_seq(&self) -> i64 {
         match self {
             Op::Create { .. } => 0,
-            Op::Edit { base_seq, .. } | Op::Delete { base_seq } => *base_seq,
+            Op::Edit { base_seq, .. } | Op::Delete { base_seq, .. } => *base_seq,
         }
     }
 }
@@ -217,7 +222,7 @@ fn pending_record(p: &Pending) -> PendingRecord {
     let (kind, object_type, base_seq, base_plain, plain, sealed) = match &p.op {
         Op::Create { object_type, plain, sealed } => (OpKind::Create, object_type.number(), 0, Vec::new(), plain.clone(), sealed.clone()),
         Op::Edit { object_type, base_seq, base_plain, plain, sealed } => (OpKind::Edit, object_type.number(), *base_seq, base_plain.clone(), plain.clone(), sealed.clone()),
-        Op::Delete { base_seq } => (OpKind::Delete, 0, *base_seq, Vec::new(), Vec::new(), Vec::new()),
+        Op::Delete { base_seq, was } => (OpKind::Delete, 0, *base_seq, Vec::new(), Vec::new(), was.clone().unwrap_or_default()),
     };
     PendingRecord { kind, object_type, base_seq, base_plain, plain, attempts: p.attempts, invalid: p.invalid.clone(), sealed }
 }
@@ -226,7 +231,7 @@ fn pending_of(r: PendingRecord) -> Option<Pending> {
     let op = match r.kind {
         OpKind::Create => Op::Create { object_type: ObjectType::from_number(r.object_type)?, plain: r.plain, sealed: r.sealed },
         OpKind::Edit => Op::Edit { object_type: ObjectType::from_number(r.object_type)?, base_seq: r.base_seq, base_plain: r.base_plain, plain: r.plain, sealed: r.sealed },
-        OpKind::Delete => Op::Delete { base_seq: r.base_seq },
+        OpKind::Delete => Op::Delete { base_seq: r.base_seq, was: (!r.sealed.is_empty()).then_some(r.sealed) },
     };
     Some(Pending { op, attempts: r.attempts, invalid: r.invalid })
 }
@@ -247,6 +252,10 @@ fn pending_key(group_id: Uuid, id: Uuid) -> String {
 pub struct Store {
     storage: Box<dyn Storage>,
     groups: BTreeMap<Uuid, Group>,
+    /// Per group, the objects whose writes wait in the outbox for
+    /// something outside the log (a file not yet in the bucket): said
+    /// before each sync by whoever knows, never kept.
+    held: BTreeMap<Uuid, BTreeSet<Uuid>>,
 }
 
 impl Store {
@@ -286,7 +295,23 @@ impl Store {
                 _ => {}
             }
         }
-        Store { storage, groups }
+        Store { storage, groups, held: BTreeMap::new() }
+    }
+
+    /// Says which objects of a group must not be pushed yet: their writes,
+    /// and the creates under them, stay in the outbox until a later call
+    /// says otherwise. The rest of the outbox goes.
+    pub fn set_held(&mut self, group_id: Uuid, held: BTreeSet<Uuid>) {
+        if held.is_empty() {
+            self.held.remove(&group_id);
+        } else {
+            self.held.insert(group_id, held);
+        }
+    }
+
+    /// Whether an object's writes are held back.
+    pub fn is_held(&self, group_id: Uuid, id: Uuid) -> bool {
+        self.held.get(&group_id).is_some_and(|held| held.contains(&id))
     }
 
     /// The groups held, ascending.
@@ -383,6 +408,7 @@ impl Store {
 
     /// Forgets the group entirely (left, or removed).
     pub fn forget_group(&mut self, group_id: Uuid) {
+        self.held.remove(&group_id);
         if let Some(g) = self.groups.remove(&group_id) {
             for id in g.rows.keys() {
                 self.storage.delete(row_key(group_id, *id));
@@ -430,7 +456,7 @@ mod tests {
         store.put_row(g, a, Row { seq: 3, deleted: false, value: Some(vec![1, 2]), object_type: Some(ObjectType::Post), parent_id: None });
         store.put_row(g, b, Row { seq: 4, deleted: true, value: None, object_type: None, parent_id: Some(a) });
         store.put_pending(g, a, Pending { op: Op::Edit { object_type: ObjectType::Post, base_seq: 3, base_plain: vec![9], plain: vec![8], sealed: vec![7] }, attempts: 2, invalid: Some("the event ends before it starts".into()) });
-        store.put_pending(g, b, Pending { op: Op::Delete { base_seq: 4 }, attempts: 0, invalid: None });
+        store.put_pending(g, b, Pending { op: Op::Delete { base_seq: 4, was: Some(vec![6]) }, attempts: 0, invalid: None });
         let before = store.group(g).unwrap().clone();
 
         let again = Store::open(Box::new(Shared(storage.clone())));

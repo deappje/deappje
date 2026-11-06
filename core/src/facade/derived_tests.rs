@@ -15,23 +15,23 @@ use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, Softw
 use crate::timeline::{TimelineEntry, TimelineKind};
 use crate::unread::{GroupSection, GroupUnread};
 
-const ORIGIN: &str = "https://app.example";
+pub(super) const ORIGIN: &str = "https://app.example";
 
 /// A device of the suite: a core over the model server with a clock the
 /// test moves and the storage and secrets it would keep.
-struct Device {
-    core: Arc<Core>,
-    clock: Arc<FixedClock>,
-    storage: Arc<MemoryStorage>,
-    secrets: Arc<MemorySecrets>,
-    key: Arc<SoftwareDeviceKey>,
-    user: Uuid,
-    seed: u8,
+pub(super) struct Device {
+    pub(super) core: Arc<Core>,
+    pub(super) clock: Arc<FixedClock>,
+    pub(super) storage: Arc<MemoryStorage>,
+    pub(super) secrets: Arc<MemorySecrets>,
+    pub(super) key: Arc<SoftwareDeviceKey>,
+    pub(super) user: Uuid,
+    pub(super) seed: u8,
 }
 
 impl Device {
     /// Signs in as `user` through a kept session token and registers.
-    fn new(server: &Arc<ModelServer>, seed: u8, user: Uuid, now_ms: i64) -> Device {
+    pub(super) fn new(server: &Arc<ModelServer>, seed: u8, user: Uuid, now_ms: i64) -> Device {
         let token = format!("tok-{seed}");
         server.session(&token, user);
         let secrets = Arc::new(MemorySecrets::new());
@@ -45,40 +45,49 @@ impl Device {
         device
     }
 
-    fn open(server: &Arc<ModelServer>, seed: u8, storage: &Arc<MemoryStorage>, secrets: &Arc<MemorySecrets>, key: &Arc<SoftwareDeviceKey>, clock: &Arc<FixedClock>) -> Arc<Core> {
+    pub(super) fn open(server: &Arc<ModelServer>, seed: u8, storage: &Arc<MemoryStorage>, secrets: &Arc<MemorySecrets>, key: &Arc<SoftwareDeviceKey>, clock: &Arc<FixedClock>) -> Arc<Core> {
         let transport: Arc<dyn Transport> = server.clone();
         Core::new(transport, storage.clone(), secrets.clone(), key.clone(), Arc::new(SeededRandom::new([seed; 32])), clock.clone(), ORIGIN.to_owned())
     }
 
     /// The same device after a restart: a new core over what it kept.
-    fn reopened(&self, server: &Arc<ModelServer>) -> Arc<Core> {
+    pub(super) fn reopened(&self, server: &Arc<ModelServer>) -> Arc<Core> {
         let core = Device::open(server, self.seed, &self.storage, &self.secrets, &self.key, &self.clock);
         assert!(block_on(core.restore_session()).unwrap().is_some());
         core
     }
 
-    fn sync(&self) -> SyncReport {
+    /// The same device after a restart without a network: who was signed
+    /// in is what the device remembers.
+    pub(super) fn reopened_offline(&self, server: &Arc<ModelServer>) -> Arc<Core> {
+        let core = Device::open(server, self.seed, &self.storage, &self.secrets, &self.key, &self.clock);
+        assert!(block_on(core.known_session()).unwrap().is_some_and(|known| !known.fresh));
+        core
+    }
+
+    pub(super) fn sync(&self) -> SyncReport {
         let report = block_on(self.core.sync()).unwrap();
         assert!(report.failed.is_empty(), "{report:?}");
         report
     }
 
-    fn create(&self, group: Uuid, parent: Option<Uuid>, body: ObjectBody) -> Uuid {
+    pub(super) fn create(&self, group: Uuid, parent: Option<Uuid>, body: ObjectBody) -> Uuid {
         block_on(self.core.create_object(group, parent, body)).unwrap()
     }
 
-    fn edit(&self, group: Uuid, id: Uuid, body: ObjectBody) {
+    pub(super) fn edit(&self, group: Uuid, id: Uuid, body: ObjectBody) {
         block_on(self.core.edit_object(group, id, body)).unwrap()
     }
 }
 
-const ANNA: Uuid = Uuid::from_u128(0xA11A);
-const BOB: Uuid = Uuid::from_u128(0xB0B);
+pub(super) const ANNA: Uuid = Uuid::from_u128(0xA11A);
+pub(super) const BOB: Uuid = Uuid::from_u128(0xB0B);
+pub(super) const CARL: Uuid = Uuid::from_u128(0xCA41);
 /// 2026-11-05 12:00 UTC.
-const NOON: i64 = 20_762 * DAY_MS + 12 * HOUR_MS;
+pub(super) const NOON: i64 = 20_762 * DAY_MS + 12 * HOUR_MS;
 
 /// Anna's and Bob's phones in one group, both holding it.
-fn two_in_a_group() -> (Arc<ModelServer>, Device, Device, Uuid) {
+pub(super) fn two_in_a_group() -> (Arc<ModelServer>, Device, Device, Uuid) {
     let server = Arc::new(ModelServer::new(ORIGIN, [7; 32]));
     let a = Device::new(&server, 1, ANNA, NOON);
     let b = Device::new(&server, 2, BOB, NOON);
@@ -90,7 +99,7 @@ fn two_in_a_group() -> (Arc<ModelServer>, Device, Device, Uuid) {
 }
 
 /// `joiner` joins `holder`'s group through an invite and holds it.
-fn join(holder: &Device, joiner: &Device, g: Uuid) {
+pub(super) fn join(holder: &Device, joiner: &Device, g: Uuid) {
     let link = block_on(holder.core.create_invite(g, "member".into(), 0, 0)).unwrap();
     holder.sync();
     block_on(joiner.core.join(link)).unwrap();
@@ -708,7 +717,7 @@ fn f77_a_scan_approves_the_requests_whose_key_hashes_to_the_code() {
 
 // ---- F78: devices; F79: deleting a group and an account ----
 
-fn api_code<T: std::fmt::Debug>(result: Result<T, CoreError>) -> String {
+pub(super) fn api_code<T: std::fmt::Debug>(result: Result<T, CoreError>) -> String {
     match result {
         Err(CoreError::Api { code, .. }) => code,
         other => panic!("an api refusal, not {other:?}"),
@@ -717,7 +726,7 @@ fn api_code<T: std::fmt::Debug>(result: Result<T, CoreError>) -> String {
 
 /// `device` asks for the keys of the groups it has none of, and `holder`
 /// approves everything pending.
-fn pair(holder: &Device, device: &Device) {
+pub(super) fn pair(holder: &Device, device: &Device) {
     device.sync();
     for request in block_on(holder.core.pending_key_requests()).unwrap() {
         block_on(holder.core.approve_key_request(request.request_id)).unwrap();

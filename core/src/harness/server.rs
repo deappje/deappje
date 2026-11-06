@@ -5,7 +5,7 @@
 //! (`docs/01-deappje/03-testing.md`), so a shell signs in, pairs, pushes
 //! an object and sees it rendered without a server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use uuid::Uuid;
@@ -45,6 +45,38 @@ struct Groups {
     next_group: u64,
 }
 
+/// A file in the bucket.
+#[derive(Debug, Clone)]
+struct Blob {
+    bytes: Vec<u8>,
+    uploaded_at_ms: i64,
+}
+
+/// How long the bucket keeps a file: its one lifecycle rule
+/// (`02-storage.md`, "Keys").
+pub const FILE_LIFETIME_MS: i64 = 672 * 60 * 60 * 1000;
+/// A slot's size cap, `full` and `file` alike (`config/base/slot.json`).
+pub const SLOT_MAX_BYTES: i64 = 25 * 1024 * 1024;
+
+/// A part of the server a test can take down by itself
+/// ([`ModelServer::set_outage_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum ServerPart {
+    /// `group.v1.GroupService`: groups, members, invites.
+    Group,
+    /// `relay.v1.RelayService`: the log.
+    Relay,
+    /// `device.v1.DeviceService`: devices and keys.
+    Device,
+    /// `storage.v1.StorageService`: presigning.
+    Storage,
+    /// The bucket the presigned URLs point into.
+    Bucket,
+    /// Kratos: who the session is.
+    Kratos,
+}
+
 /// The server. Off the browser also a UniFFI object that is a
 /// [`Transport`], so a Swift or Kotlin test opens a
 /// [`crate::facade::Core`] over it and drives a whole group without a
@@ -57,7 +89,9 @@ pub struct ModelServer {
     pub devices: DevicesModel,
     groups: Mutex<Groups>,
     sessions: Mutex<BTreeMap<String, Uuid>>,
-    bucket: Mutex<BTreeMap<String, Vec<u8>>>,
+    bucket: Mutex<BTreeMap<String, Blob>>,
+    /// The parts taken down one by one, and whether nothing is reachable.
+    down: Mutex<(BTreeSet<ServerPart>, bool)>,
     base_url: String,
 }
 
@@ -99,6 +133,7 @@ impl ModelServer {
             groups: Mutex::new(Groups::default()),
             sessions: Mutex::new(BTreeMap::new()),
             bucket: Mutex::new(BTreeMap::new()),
+            down: Mutex::new((BTreeSet::new(), false)),
             base_url: base_url.trim_end_matches('/').to_owned(),
         }
     }
@@ -134,6 +169,12 @@ impl ModelServer {
         self.session(&token, user_id);
     }
 
+    /// The server ends a session: the token signs in as nobody from now
+    /// on, as when Kratos expires or revokes it.
+    pub fn sign_out(&self, token: String) {
+        self.sessions.lock().unwrap().remove(&token);
+    }
+
     /// Whether a blob is in the bucket.
     pub fn has_blob(&self, key: String) -> bool {
         self.bucket_has(&key)
@@ -150,14 +191,47 @@ impl ModelServer {
         self.relay.expire_requests();
     }
 
-    /// The network is down (every call fails) or back.
+    /// The relay and the device service are down (their calls answer
+    /// `unavailable`) or back: what stops a sync. The group and storage
+    /// services, the bucket and Kratos keep answering; `set_outage_of`
+    /// takes one of those down, `set_offline` everything.
     pub fn set_outage(&self, outage: bool) {
         self.relay.set_outage(outage);
         self.devices.set_outage(outage);
     }
+
+    /// One part of the server is down or back: a service answers
+    /// `unavailable`, the bucket and Kratos HTTP 503. Beside `set_outage`,
+    /// which it leaves as it is: a part is up when neither says down.
+    pub fn set_outage_of(&self, part: ServerPart, outage: bool) {
+        let mut down = self.down.lock().unwrap();
+        if outage {
+            down.0.insert(part);
+        } else {
+            down.0.remove(&part);
+        }
+    }
+
+    /// The device has no network: no request gets an answer at all, the
+    /// sign-in, the bucket and every service alike (the transport fails,
+    /// as a phone's does in a tunnel).
+    pub fn set_offline(&self, offline: bool) {
+        self.down.lock().unwrap().1 = offline;
+    }
+
+    /// The bucket's lifecycle rule, run once: every file uploaded 28 days
+    /// ago or longer on the server's clock (`advance`) is gone, and a
+    /// download of it answers 404.
+    pub fn expire_files(&self) {
+        let cutoff = self.relay.now_ms() - FILE_LIFETIME_MS;
+        self.bucket.lock().unwrap().retain(|_, blob| blob.uploaded_at_ms > cutoff);
+    }
 }
 
 impl ModelServer {
+    fn is_down(&self, part: ServerPart) -> bool {
+        self.down.lock().unwrap().0.contains(&part)
+    }
 
     /// The models all learn of a membership.
     fn set_member(&self, group_id: Uuid, user_id: Uuid, role: Role, now: i64) {
@@ -576,17 +650,30 @@ impl ModelServer {
         let now = self.relay.now_ms();
         Ok(match method {
             "PresignUpload" => {
+                // `handle_presign_upload_request`, in its order: the key's
+                // shape, the size, the member check (any role: a file is
+                // inert without an object, and a viewer may re-upload one
+                // it holds), the slot and its cap. The quota is not
+                // modelled: no test reaches twenty gibibytes.
                 let r = proto::PresignUploadRequest::decode(body).map_err(decode)?;
                 let group_id = uuid(&r.group_id, "group_id")?;
+                let slot = parse_key(group_id, &r.key)?;
+                if r.size <= 0 {
+                    return Err(err(Code::InvalidArgument, "size: a positive number of bytes"));
+                }
                 self.require_role(group_id, user)?;
-                if !r.key.starts_with(&format!("g/{group_id}/o/")) {
-                    return Err(err(Code::PermissionDenied, "key outside the group's prefix"));
+                if !matches!(slot, "full" | "file") {
+                    return Err(err(Code::InvalidArgument, format!("key: unknown slot {slot:?}")));
+                }
+                if r.size > SLOT_MAX_BYTES {
+                    return Err(err(Code::InvalidArgument, format!("size: over the slot's cap of {SLOT_MAX_BYTES} bytes")));
                 }
                 proto::PresignUploadResponse { key: r.key.clone(), url: format!("{}/bucket/{}?size={}", self.base_url, r.key, r.size), expires_at_ms: now + 900_000 }.encode()
             }
             "PresignDownload" => {
                 let r = proto::PresignDownloadRequest::decode(body).map_err(decode)?;
                 let group_id = uuid(&r.group_id, "group_id")?;
+                parse_key(group_id, &r.key)?;
                 self.require_role(group_id, user)?;
                 proto::PresignDownloadResponse { key: r.key.clone(), url: format!("{}/bucket/{}", self.base_url, r.key), expires_at_ms: now + 900_000 }.encode()
             }
@@ -603,11 +690,11 @@ impl ModelServer {
                 if size != request.body.len() {
                     return Response { status: 403, headers: Vec::new(), body: b"the PUT was signed for another size".to_vec() };
                 }
-                self.bucket.lock().unwrap().insert(key.to_owned(), request.body.clone());
+                self.bucket.lock().unwrap().insert(key.to_owned(), Blob { bytes: request.body.clone(), uploaded_at_ms: self.relay.now_ms() });
                 Response { status: 200, headers: Vec::new(), body: Vec::new() }
             }
             "GET" => match self.bucket.lock().unwrap().get(key) {
-                Some(bytes) => Response { status: 200, headers: vec![Header::new("content-type", "application/octet-stream")], body: bytes.clone() },
+                Some(blob) => Response { status: 200, headers: vec![Header::new("content-type", "application/octet-stream")], body: blob.bytes.clone() },
                 None => Response { status: 404, headers: Vec::new(), body: Vec::new() },
             },
             _ => Response { status: 405, headers: Vec::new(), body: Vec::new() },
@@ -639,6 +726,29 @@ impl ModelServer {
         let body = serde_json::json!({ "code": name, "message": e.message }).to_string();
         Response { status, headers: vec![Header::new("content-type", "application/json")], body: body.into_bytes() }
     }
+}
+
+/// `parse_key` of `nanoservices/storage/src/handlers.rs`: a key is exactly
+/// `g/<group>/o/<object>/<slot>` under the caller's group, the object id
+/// in canonical form, the slot lowercase letters, digits, `-` and `_`.
+/// Answers the slot.
+fn parse_key(group_id: Uuid, key: &str) -> Result<&str, ApiError> {
+    let bad = |why: &str| err(Code::InvalidArgument, format!("key: {why}"));
+    let parts: Vec<&str> = key.split('/').collect();
+    let [g, group, o, object, slot] = parts[..] else { return Err(bad("expected g/<group_id>/o/<object_id>/<slot>")) };
+    if g != "g" || o != "o" {
+        return Err(bad("expected g/<group_id>/o/<object_id>/<slot>"));
+    }
+    if group != group_id.to_string() {
+        return Err(err(Code::PermissionDenied, "key: outside the group's prefix"));
+    }
+    if Uuid::parse_str(object).map(|id| id.to_string()).ok().as_deref() != Some(object) {
+        return Err(bad("the object id is not a uuid in canonical form"));
+    }
+    if slot.is_empty() || slot.len() > 32 || !slot.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+        return Err(bad("the slot is lowercase letters, digits, - and _"));
+    }
+    Ok(slot)
 }
 
 fn entry_to(e: crate::relay::Entry) -> proto::Entry {
@@ -685,15 +795,17 @@ fn wrapped_key_to(k: crate::keys::WrappedKey) -> proto::WrappedKey {
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl Transport for ModelServer {
     async fn send(&self, request: Request) -> Result<Response, TransportError> {
-        if !request.url.starts_with(&self.base_url) {
+        let offline = self.down.lock().unwrap().1;
+        if offline || !request.url.starts_with(&self.base_url) {
             return Err(TransportError::Network(format!("no route to {}", request.url)));
         }
         let path = &request.url[self.base_url.len()..];
+        let down = |status: u16| Response { status, headers: Vec::new(), body: Vec::new() };
         if path.starts_with("/.ory/") {
-            return Ok(self.kratos_request(&request));
+            return Ok(if self.is_down(ServerPart::Kratos) { down(503) } else { self.kratos_request(&request) });
         }
         if path.starts_with("/bucket/") {
-            return Ok(self.bucket_request(&request));
+            return Ok(if self.is_down(ServerPart::Bucket) { down(503) } else { self.bucket_request(&request) });
         }
         let Some(rest) = path.strip_prefix("/api/") else {
             return Ok(Response { status: 404, headers: Vec::new(), body: Vec::new() });
@@ -704,6 +816,16 @@ impl Transport for ModelServer {
         let Some(user) = user else {
             return Ok(Self::error_response(err(Code::PermissionDenied, "unauthenticated")));
         };
+        let part = match service {
+            "group.v1.GroupService" => Some(ServerPart::Group),
+            "relay.v1.RelayService" => Some(ServerPart::Relay),
+            "device.v1.DeviceService" => Some(ServerPart::Device),
+            "storage.v1.StorageService" => Some(ServerPart::Storage),
+            _ => None,
+        };
+        if part.is_some_and(|p| self.is_down(p)) {
+            return Ok(Self::error_response(err(Code::Unavailable, "the service is down")));
+        }
         let result = match service {
             "group.v1.GroupService" => self.group_call(user, method, &request.body).await,
             "relay.v1.RelayService" => self.relay_call(method, &request.body).await,

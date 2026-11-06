@@ -264,22 +264,25 @@ impl KeyExchange<'_> {
 /// [`KeyExchange::pending_requests`] without the exchange: nothing of the
 /// device's state is needed to list.
 pub async fn pending_requests_for<D: Devices>(device_id: Uuid, devices: &D, secret_of: impl Fn(Uuid) -> Option<InviteSecret>) -> Result<Vec<PendingRequest>, KeyError> {
-    {
-        let requests = devices.list_key_requests(device_id).await?;
-        Ok(requests
-            .into_iter()
-            .filter(|r| r.device.id != device_id)
-            .map(|request| {
-                let pk: Option<[u8; 32]> = request.device.public_key.as_slice().try_into().ok();
-                let fingerprint = pk.map(|pk| fingerprint(&pk)).unwrap_or_default();
-                let invite_verified = match (request.invite_id, pk) {
-                    (Some(invite_id), Some(pk)) => secret_of(invite_id).map(|s| s.verify(&pk, &request.invite_tag)),
-                    _ => None,
-                };
-                PendingRequest { request, fingerprint, invite_verified }
-            })
-            .collect())
-    }
+    Ok(pending_requests_of(device_id, devices.list_key_requests(device_id).await?, secret_of))
+}
+
+/// The requests of a listing as the approver sees them, this device's own
+/// left out.
+pub fn pending_requests_of(device_id: Uuid, requests: Vec<KeyRequest>, secret_of: impl Fn(Uuid) -> Option<InviteSecret>) -> Vec<PendingRequest> {
+    requests
+        .into_iter()
+        .filter(|r| r.device.id != device_id)
+        .map(|request| {
+            let pk: Option<[u8; 32]> = request.device.public_key.as_slice().try_into().ok();
+            let fingerprint = pk.map(|pk| fingerprint(&pk)).unwrap_or_default();
+            let invite_verified = match (request.invite_id, pk) {
+                (Some(invite_id), Some(pk)) => secret_of(invite_id).map(|s| s.verify(&pk, &request.invite_tag)),
+                _ => None,
+            };
+            PendingRequest { request, fingerprint, invite_verified }
+        })
+        .collect()
 }
 
 impl KeyExchange<'_> {
@@ -300,11 +303,58 @@ impl KeyExchange<'_> {
         Ok(devices.fulfil_key_request(self.device_id, request.id, keys).await?)
     }
 
+    /// Subgroup trust is parent trust (`02-device.md`): publishes a
+    /// subgroup's key for devices that hold its parent's key, at once and
+    /// without a request, as the device that adds their user does. Only
+    /// where `PublishWrappedKeysRequest` can hand over everything in one
+    /// call: the subgroup has a single generation and this device
+    /// published it (one publisher per key id, and a later generation
+    /// lands only for a holder of the one before, so two generations
+    /// cannot go together and a device left with the first alone could
+    /// never ask for the second). Otherwise nothing is published and the
+    /// devices ask, which a holder answers without a tap
+    /// ([`KeyExchange::approve`] by the caller that checked the parent).
+    /// Answers the devices the key landed for.
+    pub async fn publish_to<D: Devices>(&mut self, devices: &D, group_id: Uuid, to: &[DeviceInfo]) -> Result<Vec<Uuid>, KeyError> {
+        let key_ids = self.keyring.key_ids(group_id);
+        let [key_id] = key_ids[..] else { return Ok(Vec::new()) };
+        if to.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mine = devices.get_wrapped_keys(self.device_id, Some(group_id)).await?;
+        if !mine.iter().any(|k| k.key_id == key_id && k.device_id == self.device_id && k.wrapped_by_device == self.device_id) {
+            return Ok(Vec::new());
+        }
+        let key = self.keyring.get(group_id, key_id).expect("listed").clone();
+        let mut wraps = Vec::with_capacity(to.len());
+        for d in to {
+            // A device whose key is not the one pinned is left to ask, and
+            // to a person.
+            if let Ok(wrapped) = self.wrap_for(&key, group_id, key_id, d.id, &d.public_key) {
+                wraps.push(WrapFor { device_id: d.id, wrapped });
+            }
+        }
+        if wraps.is_empty() {
+            return Ok(Vec::new());
+        }
+        match devices.publish_wrapped_keys(self.device_id, group_id, key_id, wraps).await {
+            Ok(landed) => Ok(landed.into_iter().map(|k| k.device_id).collect()),
+            // Another device published this generation after all.
+            Err(e) if e.code == Code::FailedPrecondition => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Takes every wrap for this device (of one group, or all) into the
     /// keyring: opened under the wrapping device's key, which is pinned.
     pub async fn receive<D: Devices>(&mut self, devices: &D, group_id: Option<Uuid>) -> Result<Vec<KeyEvent>, KeyError> {
+        Ok(self.take(devices.get_wrapped_keys(self.device_id, group_id).await?))
+    }
+
+    /// [`KeyExchange::receive`] on wraps already fetched.
+    pub fn take(&mut self, wraps: Vec<WrappedKey>) -> Vec<KeyEvent> {
         let mut events = Vec::new();
-        for k in devices.get_wrapped_keys(self.device_id, group_id).await? {
+        for k in wraps {
             if self.keyring.get(k.group_id, k.key_id).is_some() {
                 continue;
             }
@@ -325,7 +375,7 @@ impl KeyExchange<'_> {
                 Err(_) => events.push(KeyEvent::Unopenable { group_id: k.group_id, key_id: k.key_id }),
             }
         }
-        Ok(events)
+        events
     }
 
     /// After a removal: mints the next generation and wraps it for every

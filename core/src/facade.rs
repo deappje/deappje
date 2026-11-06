@@ -35,6 +35,9 @@ use crate::transport::{Header, Request, Transport};
 use crate::trust::{PinMismatch, fingerprint};
 use crate::types::*;
 
+/// The title the general expense pool is written with on first use.
+pub const GENERAL_POOL_TITLE: &str = "General";
+
 /// The secret the device's id lives under.
 pub const SECRET_DEVICE_ID: &str = "device_id";
 /// The secret the session token lives under.
@@ -353,6 +356,60 @@ pub struct DroppedEdit {
     pub object_id: Uuid,
 }
 
+/// A write the server refused for good at sync: it left the outbox, and
+/// the object is as the server has it again (a new object is gone, an
+/// edit is undone, a deleted object is back).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct RefusedWrite {
+    /// The group.
+    pub group_id: Uuid,
+    /// The object.
+    pub object_id: Uuid,
+    /// `create`, `edit` or `delete`.
+    pub write: String,
+    /// Why, in the server's words.
+    pub reason: String,
+    /// What this device had written, for a create and an edit, so the
+    /// screen can still show the words that did not go; none for a delete,
+    /// and when the device can no longer read it.
+    pub body: Option<ObjectBody>,
+}
+
+/// A note open in an editor (`open_note`, `save_note_session`): the
+/// session an editor continues from and the text it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct NoteSession {
+    /// The session: what the text stands on, kept by the core while the
+    /// app runs. Hand it to the next `save_note_session`.
+    pub session_id: Uuid,
+    /// The note's text with everything this device holds merged in: what
+    /// the editor shows from here on.
+    pub text: String,
+    /// Whether the save wrote a `note_update` (false from `open_note`, and
+    /// when the text handed in changed nothing).
+    pub saved: bool,
+    /// Whether `text` differs from the text handed in: someone else's
+    /// change, pulled by a sync since the editor began, is in it.
+    pub merged: bool,
+}
+
+/// How many note sessions the core keeps; opening one more closes the
+/// oldest.
+pub const NOTE_SESSIONS: usize = 64;
+
+/// What an open editor's text stands on.
+struct NoteBase {
+    group_id: Uuid,
+    note_id: Uuid,
+    /// The `note_update` children the text was read from, and the ones
+    /// this session wrote since.
+    updates: std::collections::BTreeSet<Uuid>,
+    /// The order sessions were opened in, for closing the oldest.
+    opened: u64,
+}
+
 /// A known device offering another public key: shown, never adopted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -390,7 +447,7 @@ pub struct GoneGroup {
 }
 
 /// What a sync did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct SyncReport {
     /// Groups whose rows changed: re-read them.
@@ -418,6 +475,28 @@ pub struct SyncReport {
     /// from elsewhere. What the device holds of them stays (member devices
     /// are the store; it can still be exported) until `forget_group`.
     pub groups_gone: Vec<GoneGroup>,
+    /// Writes the server refused for good, each with its object and why: a
+    /// write queued by a member who is a viewer by the time it is pushed,
+    /// a value the server will never take. They left the outbox; anything
+    /// that may still land (an outage, a failing server) stays in it.
+    pub writes_refused: Vec<RefusedWrite>,
+    /// Objects another device misses the file of (the bucket keeps a file
+    /// for 28 days) and this device holds: where the shell still has the
+    /// bytes, `supply_file` puts the file back. Told at every sync until
+    /// a holder has.
+    pub files_wanted: Vec<FileWanted>,
+    /// What became of this device's `request_file`s: a holder put the file
+    /// back (download it again), or nobody did while the relay kept the
+    /// request.
+    pub files_answered: Vec<FileAnswer>,
+    /// Groups this sync minted the next key generation for, because
+    /// someone who was a member under the last one is gone: what is
+    /// written from here on is not theirs to read. The other holders
+    /// receive it at their next sync (`keys_received`).
+    pub keys_rotated: Vec<Uuid>,
+    /// How many files attached with `attach_file` this sync put into the
+    /// bucket; the writes that name them went with it.
+    pub files_uploaded: u32,
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -426,6 +505,36 @@ fn blob_aad(group_id: Uuid, object_id: Uuid, slot: &str) -> Vec<u8> {
     aad.extend_from_slice(object_id.as_bytes());
     aad.extend_from_slice(slot.as_bytes());
     aad
+}
+
+/// A body out of an object's plaintext, when it parses.
+fn body_of(object_type: ObjectType, plain: &[u8]) -> Option<ObjectBody> {
+    ObjectBody::from_fields(object_type, &crate::wire::decode(plain).ok()?).ok()
+}
+
+/// The nonce a file is sealed under: the first 24 bytes of SHA-256 over
+/// a label and the file's own key. A file has a key of its own, used for
+/// nothing else, so any one nonce is safe under it; deriving it lets
+/// every device that has the file's bytes and its `FileRef` make the
+/// very bytes the bucket held again, which is how a file comes back
+/// after the bucket's 28 days (`facade/files.rs`). The nonce is still the
+/// first 24 bytes in the bucket, and a download reads it from there: a
+/// file sealed under a random one, as before, opens all the same.
+fn blob_nonce(content_key: &[u8; 32]) -> [u8; 24] {
+    let mut input = b"deappje file nonce".to_vec();
+    input.extend_from_slice(content_key);
+    let mut nonce = [0u8; 24];
+    nonce.copy_from_slice(&sha256(&input)[..24]);
+    nonce
+}
+
+/// A file as the bucket holds it: nonce ‖ ciphertext, under the file's
+/// own key, bound to its group, object and slot.
+fn seal_blob(content_key: &[u8; 32], group_id: Uuid, object_id: Uuid, slot: &str, bytes: &[u8]) -> Vec<u8> {
+    let nonce = blob_nonce(content_key);
+    let mut stored = nonce.to_vec();
+    stored.extend_from_slice(&xchacha_seal(content_key, &nonce, &blob_aad(group_id, object_id, slot), bytes));
+    stored
 }
 
 /// The bucket key of a slot.
@@ -445,8 +554,10 @@ struct Inner {
     pins: crate::trust::Pins,
     rng: CoreRng,
     connect: Connect<Arc<dyn Transport>>,
-    /// The caller's role per group, as the server last said (`list_groups`,
-    /// `create_group`, `join`): what refuses a viewer's write locally.
+    /// The caller's role in every group the server last listed
+    /// (`list_groups`, `create_group`, `join`), empty where it named none,
+    /// kept in the storage: what refuses a viewer's write locally, and
+    /// what the groups are when the server cannot be reached.
     roles: std::collections::BTreeMap<Uuid, String>,
     /// A subgroup's parent, as the server last said, kept in the storage:
     /// what puts a subgroup's activity in its parent's timeline offline.
@@ -458,6 +569,16 @@ struct Inner {
     /// whether they were deleted: asked about once, not at every sync, and
     /// what `forget_group` may drop.
     gone: std::collections::BTreeMap<Uuid, bool>,
+    /// The notes open in editors, by session: memory only, an editor does
+    /// not outlive the app.
+    note_sessions: std::collections::BTreeMap<Uuid, NoteBase>,
+    note_sessions_opened: u64,
+    /// The requests this device made for files the bucket lost, by group
+    /// and object, kept in the storage until a holder answers.
+    file_requests: std::collections::BTreeMap<(Uuid, Uuid), Uuid>,
+    /// The files attached and not yet in the bucket, by group, object and
+    /// slot; their sealed bytes are in the storage.
+    file_queue: std::collections::BTreeSet<(Uuid, Uuid, String)>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -537,12 +658,19 @@ impl Inner {
         out
     }
 
-    /// Keeps what the server said about the caller's role in each group,
-    /// and which group is whose subgroup.
+    /// Keeps what the server said: the groups the caller is in (a group
+    /// it did not list is not the caller's any more), the caller's role in
+    /// each, and which group is whose subgroup.
     fn remember_roles(&mut self, groups: &[crate::connect::Group]) {
+        let unlisted: Vec<Uuid> = self.roles.keys().filter(|id| !groups.iter().any(|g| g.id == **id)).copied().collect();
+        for group_id in unlisted {
+            self.forget_heard(group_id);
+        }
         for g in groups {
-            if !g.role.is_empty() {
-                self.roles.insert(g.id, g.role.clone());
+            // A server that names no role (an older one) does not unsay
+            // one the device was told.
+            if !g.role.is_empty() || !self.roles.contains_key(&g.id) {
+                self.set_role(g.id, &g.role);
             }
             if let Some(parent) = g.parent_group_id {
                 self.remember_parent(g.id, parent);
@@ -584,6 +712,9 @@ impl Inner {
         let mut groups = self.store.groups();
         groups.extend(self.keyring.groups());
         groups.extend(self.parents.keys().copied());
+        // And the groups it only heard of: listed by the server, nothing
+        // held yet.
+        groups.extend(self.roles.keys().copied());
         groups.sort();
         groups.dedup();
         for group_id in groups {
@@ -606,7 +737,11 @@ impl Inner {
 
     /// Everything the device keeps of a group beside its rows and keys.
     fn forget_local(&mut self, group_id: Uuid) {
-        self.roles.remove(&group_id);
+        self.note_sessions.retain(|_, s| s.group_id != group_id);
+        self.forget_file_requests(group_id);
+        self.forget_file_queue(group_id);
+        self.forget_generation(group_id);
+        self.forget_heard(group_id);
         if self.parents.remove(&group_id).is_some() {
             self.storage.delete(parent_path(group_id));
         }
@@ -641,6 +776,15 @@ impl Inner {
                     changed = true;
                 }
                 SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id, object_id: id, reason }),
+                SyncEvent::Refused { id, reason, op } => {
+                    let (write, body) = match &op {
+                        Op::Create { object_type, plain, .. } => ("create", body_of(*object_type, plain)),
+                        Op::Edit { object_type, plain, .. } => ("edit", body_of(*object_type, plain)),
+                        Op::Delete { .. } => ("delete", None),
+                    };
+                    report.writes_refused.push(RefusedWrite { group_id, object_id: id, write: write.to_owned(), reason, body });
+                    changed = true;
+                }
                 SyncEvent::StartedOver => {
                     report.started_over.push(group_id);
                     changed = true;
@@ -668,6 +812,76 @@ impl Inner {
         }
         let cutoff = crate::civil::months_before(self.now(), months);
         Ok(self.syncer().sweep_messages(group_id, cutoff)?)
+    }
+
+    /// A new note session on everything the device holds of the note now;
+    /// answers its id and the note's text.
+    fn note_session(&mut self, group_id: Uuid, note_id: Uuid) -> Result<(Uuid, String), CoreError> {
+        let updates = self.syncer().note_updates(group_id, note_id).into_iter().collect();
+        let text = self.syncer().open_note_on(group_id, note_id, Some(&updates))?.text();
+        let session_id = ids::random(&mut self.rng);
+        self.note_sessions_opened += 1;
+        self.note_sessions.insert(session_id, NoteBase { group_id, note_id, updates, opened: self.note_sessions_opened });
+        while self.note_sessions.len() > NOTE_SESSIONS {
+            let Some(oldest) = self.note_sessions.iter().min_by_key(|(_, s)| s.opened).map(|(id, _)| *id) else { break };
+            self.note_sessions.remove(&oldest);
+        }
+        Ok((session_id, text))
+    }
+
+    /// Subgroup trust is parent trust (`02-device.md`): a device that holds
+    /// the parent's key was verified by a person when it joined the
+    /// parent, so its request for a subgroup's keys is answered without a
+    /// tap. Hands the keys to every request of the listing that is for a
+    /// subgroup this device holds, from a device the server lists among
+    /// the parent's key holders under the very key the request carries
+    /// (and, where this device has pinned one for it, the pinned one).
+    /// Answers the requests that are left for a person: every other one,
+    /// and any the server refused this device to answer (a viewer answers
+    /// only its own user's devices).
+    async fn answer_subgroup_requests(&mut self, requests: Vec<crate::keys::KeyRequest>) -> Vec<crate::keys::KeyRequest> {
+        let mut holders: std::collections::BTreeMap<Uuid, Vec<crate::keys::DeviceInfo>> = std::collections::BTreeMap::new();
+        let mut left = Vec::new();
+        let mut handed = Vec::new();
+        for request in requests {
+            let parent = self.parents.get(&request.group_id).copied().filter(|p| request.device.id != self.device_id && self.keyring.holds(request.group_id) && self.keyring.holds(*p));
+            let Some(parent) = parent else {
+                left.push(request);
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = holders.entry(parent) {
+                slot.insert(crate::keys::Devices::list_devices(&self.connect, self.device_id, parent).await.unwrap_or_default());
+            }
+            let trusted = holders[&parent].iter().any(|d| d.id == request.device.id && d.user_id == request.device.user_id && d.public_key == request.device.public_key);
+            let mut kx = KeyExchange { device_id: self.device_id, device_key: &*self.device_key, keyring: &mut self.keyring, pins: &mut self.pins, rng: &mut self.rng };
+            if trusted && kx.approve(&self.connect, &request).await.is_ok() {
+                handed.push(request.group_id);
+            } else {
+                left.push(request);
+            }
+        }
+        handed.sort();
+        handed.dedup();
+        for group_id in handed {
+            self.persist_trust(Some(group_id));
+        }
+        left
+    }
+
+    /// Puts a sealed file into the bucket under its key: the presign, then
+    /// the bytes.
+    async fn put_blob(&self, group_id: Uuid, key: &str, stored: Vec<u8>) -> Result<(), CoreError> {
+        let grant = self.connect.presign_upload(group_id, key, stored.len() as i64).await?;
+        let response = self
+            .connect
+            .transport()
+            .send(Request { method: "PUT".to_owned(), url: grant.url, headers: vec![Header::new("content-type", "application/octet-stream")], body: stored })
+            .await
+            .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
+        if !(200..300).contains(&response.status) {
+            return Err(CoreError::Api { code: "unavailable".into(), detail: format!("upload: HTTP {}", response.status) });
+        }
+        Ok(())
     }
 
     /// A viewer reads only: its write is refused here, before the outbox,
@@ -736,8 +950,11 @@ impl Core {
         let mut pins = crate::trust::Pins::new();
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
         let parents = Inner::load_parents(&*storage);
+        let roles = Inner::load_roles(&*storage);
+        let file_requests = Inner::load_file_requests(&*storage);
+        let file_queue = Inner::load_file_queue(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles: std::collections::BTreeMap::new(), parents, seen, gone: std::collections::BTreeMap::new() };
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -767,6 +984,11 @@ impl Core {
     /// the web shell passes none.
     pub async fn set_session_token(&self, token: Option<String>) {
         let inner = self.inner.lock().await;
+        // Another session, or none: whoever the last one signed in as is
+        // not who this one does.
+        if inner.secrets.get_secret(SECRET_SESSION_TOKEN.to_owned()) != token {
+            inner.forget_identity();
+        }
         match &token {
             Some(t) => inner.secrets.set_secret(SECRET_SESSION_TOKEN.to_owned(), t.clone()),
             None => inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned()),
@@ -782,10 +1004,12 @@ impl Core {
         match kratos.whoami(&token).await {
             Ok(identity) => {
                 inner.user_id = identity.id.parse().ok();
+                inner.remember_identity(&identity);
                 Ok(Some(identity))
             }
             Err(KratosError::Unauthenticated) => {
                 inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
+                inner.forget_identity();
                 inner.connect.set_session_token(None);
                 inner.user_id = None;
                 Ok(None)
@@ -809,6 +1033,7 @@ impl Core {
         let token = kratos.finish_login(&start, &code).await?;
         let identity = kratos.whoami(&token).await?;
         inner.secrets.set_secret(SECRET_SESSION_TOKEN.to_owned(), token.clone());
+        inner.remember_identity(&identity);
         inner.connect.set_session_token(Some(token));
         inner.user_id = identity.id.parse().ok();
         Ok(identity)
@@ -821,6 +1046,7 @@ impl Core {
             let kratos = Kratos::new(inner.connect.transport(), inner.connect.base_url());
             let _ = kratos.logout(&token).await;
         }
+        inner.forget_identity();
         inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
         inner.connect.set_session_token(None);
         inner.user_id = None;
@@ -849,21 +1075,7 @@ impl Core {
         let mut inner = self.inner.lock().await;
         let groups = inner.connect.list_groups().await?;
         inner.remember_roles(&groups);
-        Ok(groups
-            .into_iter()
-            .map(|g| GroupView {
-                id: g.id,
-                parent_group_id: g.parent_group_id,
-                role: g.role,
-                holds_keys: inner.keyring.holds(g.id),
-                phase: match inner.store.group(g.id).map(|s| &s.phase) {
-                    Some(Phase::Holder) => "holder",
-                    Some(Phase::CatchingUp { .. }) => "catching_up",
-                    _ => "new",
-                }
-                .to_owned(),
-            })
-            .collect())
+        Ok(groups.into_iter().map(|g| inner.group_view(g.id, g.parent_group_id, g.role)).collect())
     }
 
     /// A new group, or a subgroup: created on the server, its first key
@@ -876,7 +1088,7 @@ impl Core {
         kx.create_group_key(&inner.connect, group.id).await?;
         inner.persist_trust(Some(group.id));
         inner.store.ensure(group.id);
-        inner.roles.insert(group.id, "admin".to_owned());
+        inner.set_role(group.id, "admin");
         if let Some(parent) = group.parent_group_id {
             inner.remember_parent(group.id, parent);
         }
@@ -885,7 +1097,10 @@ impl Core {
 
     /// The group's members.
     pub async fn list_members(&self, group_id: Uuid) -> Result<Vec<Membership>, CoreError> {
-        Ok(self.inner.lock().await.connect.list_members(group_id).await?)
+        let inner = self.inner.lock().await;
+        let members = inner.connect.list_members(group_id).await?;
+        inner.remember_members(group_id, &members);
+        Ok(members)
     }
 
     /// Removes a member; the holders rotate at their next sync.
@@ -924,11 +1139,29 @@ impl Core {
 
     /// Adds a member of the parent group to a subgroup, as `member` or
     /// `viewer`, without an invite (`02-group.md`): the caller is an admin
-    /// or member of the subgroup. The new member's devices ask for the
-    /// subgroup's keys at their next sync, and a holder approves them like
-    /// any other request.
+    /// or member of the subgroup. Subgroup trust is parent trust
+    /// (`02-device.md`): the new member's devices that hold the parent's
+    /// key get the subgroup's keys without a person approving anything.
+    /// At once, published by this device, when the subgroup has one key
+    /// generation and this device minted it (the device that made the
+    /// subgroup, before any rotation); otherwise at the devices' next sync
+    /// they ask, and the next holder to sync or to list its requests
+    /// answers them by itself. The membership is the answer either way: a
+    /// hand-over that fails here is left to that second path.
     pub async fn add_member(&self, group_id: Uuid, user_id: Uuid, role: String) -> Result<Membership, CoreError> {
-        Ok(self.inner.lock().await.connect.add_member(group_id, user_id, &role).await?)
+        let mut inner = self.inner.lock().await;
+        let membership = inner.connect.add_member(group_id, user_id, &role).await?;
+        let inner = &mut *inner;
+        if let Some(parent) = inner.parents.get(&group_id).copied()
+            && let Ok(holders) = crate::keys::Devices::list_devices(&inner.connect, inner.device_id, parent).await
+        {
+            let theirs: Vec<crate::keys::DeviceInfo> = holders.into_iter().filter(|d| d.user_id == user_id).collect();
+            let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
+            if kx.publish_to(&inner.connect, group_id, &theirs).await.is_ok_and(|landed| !landed.is_empty()) {
+                inner.persist_trust(Some(group_id));
+            }
+        }
+        Ok(membership)
     }
 
     /// Deletes a group and its subgroups for everyone, an admin's call:
@@ -1006,6 +1239,7 @@ impl Core {
         let mut inner = self.inner.lock().await;
         let purge_id = inner.connect.delete_account().await?;
         inner.forget_every_group();
+        inner.forget_identity();
         inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
         inner.connect.set_session_token(None);
         inner.user_id = None;
@@ -1034,18 +1268,23 @@ impl Core {
         let (code, secret) = parse_join_link(&link).ok_or(CoreError::Link)?;
         let (membership, invite) = inner.connect.accept_invite(&code).await?;
         inner.store.ensure(membership.group_id);
-        inner.roles.insert(membership.group_id, membership.role.clone());
+        inner.set_role(membership.group_id, &membership.role);
         let inner = &mut *inner;
         let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
         let request = kx.request_keys(&inner.connect, membership.group_id, Some((invite.id, &secret))).await?;
         Ok(JoinResult { group_id: membership.group_id, request_id: request.id })
     }
 
-    /// The key requests this device may approve.
+    /// The key requests this device may approve: the ones that need a
+    /// person. A subgroup's request from a device that holds the parent's
+    /// key needs none (subgroup trust is parent trust, `02-device.md`): it
+    /// is answered here and now, and is not in the list.
     pub async fn pending_key_requests(&self) -> Result<Vec<PendingRequestView>, CoreError> {
-        let inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().await;
+        let requests = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await?;
+        let requests = inner.answer_subgroup_requests(requests).await;
         let secrets = inner.invite_secrets();
-        let pending = crate::keys::pending_requests_for(inner.device_id, &inner.connect, |invite_id| secrets.iter().find(|(id, _)| *id == invite_id).map(|(_, s)| s.clone())).await?;
+        let pending = crate::keys::pending_requests_of(inner.device_id, requests, |invite_id| secrets.iter().find(|(id, _)| *id == invite_id).map(|(_, s)| s.clone()));
         Ok(pending
             .into_iter()
             .map(|p| PendingRequestView {
@@ -1105,7 +1344,14 @@ impl Core {
         let groups = inner.connect.list_groups().await?;
         inner.remember_roles(&groups);
         let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-        for event in kx.receive(&inner.connect, None).await? {
+        let wraps = crate::keys::Devices::get_wrapped_keys(&inner.connect, inner.device_id, None).await?;
+        // The groups the server holds a key of for this device. A device
+        // that kept the keys of a group its user was taken out of and put
+        // back into holds some locally and none there: it asks again, like
+        // a device that holds none, or it would never get a later
+        // generation.
+        let wrapped: std::collections::BTreeSet<Uuid> = wraps.iter().map(|k| k.group_id).collect();
+        for event in kx.take(wraps) {
             match event {
                 KeyEvent::Received { group_id, .. } => {
                     if !report.keys_received.contains(&group_id) {
@@ -1117,9 +1363,17 @@ impl Core {
             }
         }
         inner.persist_trust(None);
+        // Subgroup trust is parent trust: the requests of devices that
+        // hold a parent's key are answered without a person. Asked for
+        // only by a device that holds a subgroup.
+        if inner.parents.keys().any(|sub| inner.keyring.holds(*sub))
+            && let Ok(requests) = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await
+        {
+            inner.answer_subgroup_requests(requests).await;
+        }
         let listed: Vec<Uuid> = groups.iter().map(|g| g.id).collect();
         for g in groups {
-            if !inner.keyring.holds(g.id) {
+            if !inner.keyring.holds(g.id) || !wrapped.contains(&g.id) {
                 let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
                 if let Err(e) = kx.request_keys(&inner.connect, g.id, None).await {
                     report.failed.push(format!("{}: keys: {e}", g.id));
@@ -1127,9 +1381,29 @@ impl Core {
                 continue;
             }
             inner.store.ensure(g.id);
+            // Before anything is sealed for the group in this sync: the
+            // next key generation, when a member is gone since the last.
+            match inner.rotate_if_due(g.id).await {
+                Ok(true) => report.keys_rotated.push(g.id),
+                Ok(false) => {}
+                Err(e) => report.failed.push(format!("{}: rotation: {e}", g.id)),
+            }
+            // The files that wait for the bucket go before the log, so a
+            // write is pushed once the file it names can be fetched; a
+            // file the storage service will never take refuses its write.
+            let mut changed = false;
+            let (uploaded, failures, refused) = inner.upload_queued(g.id).await;
+            report.files_uploaded += uploaded;
+            report.failed.extend(failures);
+            if !refused.is_empty() {
+                let mut events = Vec::new();
+                for (object_id, reason) in refused {
+                    inner.syncer().refuse(g.id, object_id, &reason, &mut events);
+                }
+                changed |= inner.fold_events(g.id, events, &mut report);
+            }
             // The group's sync, and once more when the retention sweep that
             // follows it found messages to delete, so they go in this sync.
-            let mut changed = false;
             for pass in 0..2 {
                 let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
                 match syncer.sync_group(&inner.connect, g.id).await {
@@ -1160,9 +1434,14 @@ impl Core {
             }
             let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
             match syncer.serve_history(&inner.connect, g.id).await {
-                Ok(events) => report.history_served += events.iter().filter(|e| matches!(e, SyncEvent::HistoryServed { .. })).count() as u32,
+                Ok(events) => {
+                    report.history_served += events.iter().filter(|e| matches!(e, SyncEvent::HistoryServed { .. })).count() as u32;
+                    let wanted: Vec<Uuid> = events.iter().filter_map(|e| if let SyncEvent::FileWanted { object_id, .. } = e { Some(*object_id) } else { None }).collect();
+                    report.files_wanted.extend(inner.wanted_files(g.id, &wanted));
+                }
                 Err(e) => report.failed.push(format!("{}: history: {e}", g.id)),
             }
+            inner.follow_file_requests(g.id, &mut report.files_answered).await;
         }
         // What the device holds of a group that is not the user's any more
         // is told, never dropped on the server's word: the server says
@@ -1197,6 +1476,31 @@ impl Core {
     /// Every live object of a group this device can read.
     pub async fn list_objects(&self, group_id: Uuid) -> Vec<ObjectView> {
         self.inner.lock().await.views(group_id)
+    }
+
+    /// The live objects of a group this device can read, of the types
+    /// named and under the parent named: what one section of a group's
+    /// screen shows, without opening the rest of the group (the rows are
+    /// picked by the type and parent the store keeps beside each, and only
+    /// those are opened). `object_types` are the types' names as
+    /// `ObjectBody` has them (`Post`, `TodoItem`); none named is every
+    /// type. `parent_id` keeps the children of that object (an album's
+    /// photos, a list's items); without one, objects under any parent and
+    /// under none. In id order, like `list_objects`. `Invalid` for a name
+    /// that is no type.
+    pub async fn list_objects_of(&self, group_id: Uuid, object_types: Vec<String>, parent_id: Option<Uuid>) -> Result<Vec<ObjectView>, CoreError> {
+        let mut types = Vec::with_capacity(object_types.len());
+        for name in &object_types {
+            types.push(*ObjectType::ALL.iter().find(|t| format!("{t:?}") == *name).ok_or_else(|| CoreError::Invalid { reason: format!("no object type is called {name:?}") })?);
+        }
+        let inner = self.inner.lock().await;
+        let Some(group) = inner.store.group(group_id) else { return Ok(Vec::new()) };
+        Ok(group
+            .rows
+            .iter()
+            .filter(|(_, row)| !row.deleted && (types.is_empty() || row.object_type.is_some_and(|t| types.contains(&t))) && (parent_id.is_none() || row.parent_id == parent_id))
+            .filter_map(|(id, _)| inner.view(group_id, *id))
+            .collect())
     }
 
     /// One object, if held and readable.
@@ -1272,6 +1576,23 @@ impl Core {
         ids::general_pool(group_id)
     }
 
+    /// Makes sure the group's general expense pool exists and answers its
+    /// id: written here, once, with the title every shell gives it
+    /// (`GENERAL_POOL_TITLE`, `07-shells.md`, "What every shell writes the
+    /// same"), when this device holds none; a pool that is there is left
+    /// as it is, whatever it has been renamed to. What a shell calls
+    /// before it writes an expense into the general pool. Creating it is
+    /// a write: `Forbidden` for a viewer when there is none yet.
+    pub async fn ensure_general_pool(&self, group_id: Uuid) -> Result<Uuid, CoreError> {
+        let mut inner = self.inner.lock().await;
+        let id = ids::general_pool(group_id);
+        if inner.view(group_id, id).is_none() {
+            inner.may_write(group_id)?;
+            self.create_with_id(&mut inner, group_id, id, None, ObjectBody::ExpensePool(ExpensePool { title: GENERAL_POOL_TITLE.to_owned(), archived: false }))?;
+        }
+        Ok(id)
+    }
+
     // ---- Notes ----
 
     /// A note's body: its `note_update` children combined.
@@ -1292,52 +1613,118 @@ impl Core {
         Ok(inner.syncer().save_note_session(group_id, note_id, &mut doc, user, now)?.is_some())
     }
 
+    /// Opens a note for an editor that may stay open across syncs: the
+    /// text as the device holds it now, and a session that remembers what
+    /// that text stands on. `save_note` diffs the editor's text against
+    /// the note as it is when it is called, so text typed while a sync
+    /// pulled someone else's change would delete that change; a session's
+    /// save diffs against what the editor started from, and the two merge.
+    /// `Unknown` for a note the device does not hold. Close it with
+    /// `close_note_session`; the core keeps the newest `NOTE_SESSIONS`.
+    pub async fn open_note(&self, group_id: Uuid, note_id: Uuid) -> Result<NoteSession, CoreError> {
+        let mut inner = self.inner.lock().await;
+        if !matches!(inner.view(group_id, note_id).map(|v| v.body), Some(ObjectBody::Note(_))) {
+            return Err(CoreError::Unknown { id: note_id });
+        }
+        let (session_id, text) = inner.note_session(group_id, note_id)?;
+        Ok(NoteSession { session_id, text, saved: false, merged: false })
+    }
+
+    /// Saves what an editor holds as an update against what its session
+    /// stands on, never against what a sync brought since: one
+    /// `note_update` child when `text` differs from the session's own.
+    /// Answers the note as it is now, with everyone's changes merged in,
+    /// as a session of its own to continue from: show its `text` (it
+    /// differs from the text handed in when `merged`) and hand its
+    /// `session_id` to the next save. The session handed in stays good,
+    /// now standing on what it just saved: an editor whose person typed
+    /// on while the call ran keeps it, saves again, and closes the one
+    /// answered. Refused for a viewer; `Invalid` for a session the core
+    /// does not hold (closed, or older than the newest `NOTE_SESSIONS`):
+    /// open the note again; `Unknown` when the note is gone.
+    pub async fn save_note_session(&self, session_id: Uuid, text: String) -> Result<NoteSession, CoreError> {
+        let mut inner = self.inner.lock().await;
+        let user = inner.user()?;
+        let Some(base) = inner.note_sessions.get(&session_id) else { return Err(CoreError::Invalid { reason: "no such note session: open the note again".into() }) };
+        let (group_id, note_id, updates) = (base.group_id, base.note_id, base.updates.clone());
+        inner.may_write(group_id)?;
+        if !matches!(inner.view(group_id, note_id).map(|v| v.body), Some(ObjectBody::Note(_))) {
+            return Err(CoreError::Unknown { id: note_id });
+        }
+        let now = inner.now();
+        let mut doc = inner.syncer().open_note_on(group_id, note_id, Some(&updates))?;
+        doc.set_text(&text);
+        let written = inner.syncer().save_note_session(group_id, note_id, &mut doc, user, now)?;
+        if let (Some(id), Some(base)) = (written, inner.note_sessions.get_mut(&session_id)) {
+            base.updates.insert(id);
+        }
+        let (next, merged) = inner.note_session(group_id, note_id)?;
+        Ok(NoteSession { session_id: next, merged: merged != text, text: merged, saved: written.is_some() })
+    }
+
+    /// Ends a note session; one the core does not hold is nothing.
+    pub async fn close_note_session(&self, session_id: Uuid) {
+        self.inner.lock().await.note_sessions.remove(&session_id);
+    }
+
     // ---- Files ----
 
     /// Encrypts and uploads a file into an object's slot; the reference
     /// goes into the object's value (the shell edits the object with it).
+    /// Refused (`Forbidden`) for a viewer before anything is sent, like
+    /// every write: a new file is the first half of a write to its object,
+    /// which a viewer cannot make, and it would only use up the group's
+    /// upload quota. The storage service itself presigns for any member
+    /// (`02-storage.md`): a viewer may put back a file it holds, which is
+    /// serving, not writing.
     pub async fn upload_file(&self, group_id: Uuid, object_id: Uuid, slot: String, bytes: Vec<u8>) -> Result<FileRef, CoreError> {
         let mut inner = self.inner.lock().await;
+        inner.may_write(group_id)?;
         let content_key = inner.rng.bytes32();
-        let nonce = inner.rng.nonce24();
-        let mut stored = nonce.to_vec();
-        stored.extend_from_slice(&xchacha_seal(&content_key, &nonce, &blob_aad(group_id, object_id, &slot), &bytes));
-        let key = blob_key(group_id, object_id, &slot);
-        let grant = inner.connect.presign_upload(group_id, &key, stored.len() as i64).await?;
-        let response = inner
-            .connect
-            .transport()
-            .send(Request { method: "PUT".to_owned(), url: grant.url, headers: vec![Header::new("content-type", "application/octet-stream")], body: stored.clone() })
-            .await
-            .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
-        if !(200..300).contains(&response.status) {
-            return Err(CoreError::Api { code: "unavailable".into(), detail: format!("upload: HTTP {}", response.status) });
-        }
-        Ok(FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec() })
+        let stored = seal_blob(&content_key, group_id, object_id, &slot, &bytes);
+        let file = FileRef { slot, sha256: sha256(&stored).to_vec(), size: stored.len() as i64, content_key: content_key.to_vec(), name: String::new(), media_type: String::new() };
+        inner.put_blob(group_id, &blob_key(group_id, object_id, &file.slot), stored).await?;
+        // What `attach_file` left waiting for this slot is not the file
+        // any more.
+        inner.drop_queued_file(group_id, object_id, &file.slot);
+        Ok(file)
     }
 
-    /// Downloads and decrypts a file of an object.
+    /// Downloads and decrypts a file of an object. `not_found` when the
+    /// bucket does not have the file (it keeps one for 28 days),
+    /// `unavailable` when the bucket or the presign could not be reached.
     pub async fn download_file(&self, group_id: Uuid, object_id: Uuid, file: FileRef) -> Result<Vec<u8>, CoreError> {
         let inner = self.inner.lock().await;
-        let key = blob_key(group_id, object_id, &file.slot);
-        let grant = inner.connect.presign_download(group_id, &key).await?;
-        let response = inner
-            .connect
-            .transport()
-            .send(Request { method: "GET".to_owned(), url: grant.url, headers: Vec::new(), body: Vec::new() })
-            .await
-            .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
-        if response.status != 200 {
-            return Err(CoreError::Api { code: "not_found".into(), detail: format!("download: HTTP {}", response.status) });
-        }
-        if sha256(&response.body).as_slice() != file.sha256.as_slice() {
+        // A file attached here and not yet sent is read where it waits.
+        let stored = match inner.queued_file(group_id, object_id, &file) {
+            Some(stored) => stored,
+            None => {
+                let key = blob_key(group_id, object_id, &file.slot);
+                let grant = inner.connect.presign_download(group_id, &key).await?;
+                let response = inner
+                    .connect
+                    .transport()
+                    .send(Request { method: "GET".to_owned(), url: grant.url, headers: Vec::new(), body: Vec::new() })
+                    .await
+                    .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
+                // The bucket answers 404 for a file that is not there (never
+                // uploaded, or expired: `02-storage.md`); anything else is the
+                // bucket failing, and says nothing about the file.
+                if response.status != 200 {
+                    let code = if response.status == 404 { "not_found" } else { "unavailable" };
+                    return Err(CoreError::Api { code: code.into(), detail: format!("download: HTTP {}", response.status) });
+                }
+                response.body
+            }
+        };
+        if sha256(&stored).as_slice() != file.sha256.as_slice() {
             return Err(CoreError::Crypto { detail: "the file's bytes are not the ones the object names".into() });
         }
         let content_key: [u8; 32] = file.content_key.as_slice().try_into().map_err(|_| CoreError::Crypto { detail: "a file key is 32 bytes".into() })?;
-        if response.body.len() < 24 {
+        if stored.len() < 24 {
             return Err(CoreError::Crypto { detail: "the file is too short to be one".into() });
         }
-        let (nonce, ciphertext) = response.body.split_at(24);
+        let (nonce, ciphertext) = stored.split_at(24);
         let nonce: [u8; 24] = nonce.try_into().expect("24 bytes");
         Ok(xchacha_open(&content_key, &nonce, &blob_aad(group_id, object_id, &file.slot), ciphertext)?)
     }
@@ -1397,6 +1784,13 @@ pub(crate) fn author_owned(object_type: ObjectType) -> bool {
 mod derived;
 #[cfg(test)]
 mod derived_tests;
+mod files;
+mod offline;
+mod rotation;
+pub use files::{FileAnswer, FileWanted};
+pub use offline::{KnownGroups, KnownMembers, KnownSession, SECRET_IDENTITY};
+#[cfg(test)]
+mod followup_tests;
 
 #[cfg(test)]
 mod tests {
