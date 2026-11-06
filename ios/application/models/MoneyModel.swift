@@ -300,7 +300,12 @@ public final class MoneyModel: SectionModel {
     /// the share and the start of the file's hash, so a file that was
     /// replaced is fetched again.
     private func pinName(_ share: Uuid, _ file: FileRef) -> String {
-        "\(groupId)/\(share)/\(file.sha256.prefix(8).map { String(format: "%02x", $0) }.joined())"
+        MoneyModel.pinName(group: groupId, share: share, file: file)
+    }
+
+    /// The name a ticket is kept under among the pinned files.
+    static func pinName(group: Uuid, share: Uuid, file: FileRef) -> String {
+        "\(group)/\(share)/\(file.sha256.prefix(8).map { String(format: "%02x", $0) }.joined())"
     }
 
     /// Whether this device keeps its own copy of a share's ticket.
@@ -318,7 +323,9 @@ public final class MoneyModel: SectionModel {
             guard let body = share.body.ticketShare, body.holderUserId == userId, let file = body.file else { continue }
             let name = pinName(share.id, file)
             mine.insert(name)
-            if context.pinned.get(key: name) == nil, let bytes = try? await core.downloadFile(groupId: groupId, objectId: share.id, file: file) {
+            // A ticket the server let go before this phone fetched it is
+            // asked of the group's other devices (`download`).
+            if context.pinned.get(key: name) == nil, let bytes = try? await download(file, of: share.id) {
                 context.pinned.put(key: name, value: bytes)
             }
         }
@@ -328,13 +335,14 @@ public final class MoneyModel: SectionModel {
     }
 
     /// The ticket's file: this device's own copy when it keeps one,
-    /// otherwise fetched and decrypted by the core.
+    /// otherwise fetched and decrypted by the core. `FileGone` when the
+    /// server no longer keeps it.
     public func file(of share: Uuid) async throws -> Data? {
         guard let file = snapshot[share]?.body.ticketShare?.file else { return nil }
         if let kept = context.pinned.get(key: pinName(share, file)) {
             return kept
         }
-        return try await core.downloadFile(groupId: groupId, objectId: share, file: file)
+        return try await download(file, of: share)
     }
 
     /// Who holds a share: the member's name, or the name written down.

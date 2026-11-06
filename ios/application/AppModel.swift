@@ -83,6 +83,16 @@ public final class AppModel: WakeUpTarget {
     public struct Notice: Identifiable, Equatable, Sendable {
         public let id: Int
         public let text: String
+        /// The person's own words that did not go, where the notice is
+        /// about a write the server refused: shown under the text, to
+        /// copy and write again.
+        public let words: String?
+
+        public init(id: Int, text: String, words: String? = nil) {
+            self.id = id
+            self.text = text
+            self.words = words
+        }
     }
 
     /// The groups a sync reported gone and the person has not forgotten yet.
@@ -336,7 +346,11 @@ public final class AppModel: WakeUpTarget {
             // so the gate needs no network (06-object-types.md, type 42):
             // every held group at the first sync after a launch, then the
             // groups a sync changed.
-            let toLook = ticketsLookedAt ? report.changed : groups.filter(\.holdsKeys).map(\.id)
+            // And a group where a file this phone asked for is back.
+            var toLook = ticketsLookedAt ? report.changed : groups.filter(\.holdsKeys).map(\.id)
+            for answer in report.filesAnswered where answer.restored && !toLook.contains(answer.groupId) {
+                toLook.append(answer.groupId)
+            }
             ticketsLookedAt = true
             for groupId in toLook {
                 let money = MoneyModel(context: context(for: groupId))
@@ -385,6 +399,28 @@ public final class AppModel: WakeUpTarget {
         for alert in report.pinAlerts {
             notify("A device you know offered another key (\(alert.offered) in place of \(alert.pinned)). It was not accepted.")
         }
+        for refused in report.writesRefused {
+            let name = await name(of: refused.groupId) ?? "a group"
+            notify(AppModel.sentence(for: refused, in: name), words: refused.body?.words)
+        }
+        // Another device asks for a file the server let go: where this
+        // phone kept its own copy (a ticket its person holds), it puts the
+        // file back. Bytes that are not that file the core refuses.
+        for wanted in report.filesWanted {
+            guard let kept = pinned.get(key: MoneyModel.pinName(group: wanted.groupId, share: wanted.objectId, file: wanted.file)) else { continue }
+            do {
+                _ = try await core.supplyFile(groupId: wanted.groupId, objectId: wanted.objectId, bytes: kept)
+            } catch {
+                log.error("supplying \(wanted.objectId) failed: \(String(describing: error))")
+            }
+        }
+        // A file this phone asked for: back, or gone for good.
+        for answer in report.filesAnswered {
+            let name = await name(of: answer.groupId) ?? "a group"
+            notify(answer.restored
+                ? "A file you asked for in \(name) is back: another phone still had it. Open it again."
+                : "A file you asked for in \(name) is gone: no phone in the group had it any more.")
+        }
         if !report.groupsGone.isEmpty {
             var kept = preferences.goneGroups.filter { known in !report.groupsGone.contains { $0.groupId == known.groupId } }
             kept.append(contentsOf: report.groupsGone.map { ($0.groupId, $0.deleted) })
@@ -393,9 +429,28 @@ public final class AppModel: WakeUpTarget {
         await loadGone()
     }
 
-    private func notify(_ text: String) {
+    /// What a write the server refused for good is told as: what it was,
+    /// that it did not go and what the group shows instead, and the
+    /// server's reason. The words themselves ride beside it.
+    static func sentence(for refused: RefusedWrite, in group: String) -> String {
+        let what: String
+        switch (refused.write, refused.body) {
+        case let ("create", body?):
+            what = "Your new \(body.noun) in \(group) was not sent, and is gone from this phone."
+        case let ("edit", body?):
+            what = "Your change to a \(body.noun) in \(group) was not kept: it is as it was before."
+        case ("delete", _):
+            what = "Something you deleted in \(group) is back: deleting it was refused."
+        default:
+            what = "Something you wrote in \(group) was not sent."
+        }
+        let reason = refused.reason.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        return reason.isEmpty ? what : "\(what) The server's reason: \(reason)."
+    }
+
+    private func notify(_ text: String, words: String? = nil) {
         noticesMade += 1
-        notices.append(Notice(id: noticesMade, text: text))
+        notices.append(Notice(id: noticesMade, text: text, words: words))
     }
 
     /// Takes a notice off the screen.

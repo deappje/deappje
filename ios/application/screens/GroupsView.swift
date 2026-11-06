@@ -15,8 +15,26 @@ struct GroupsView: View {
                 Section {
                     ForEach(model.notices) { notice in
                         HStack(alignment: .top) {
-                            Text(notice.text)
-                                .font(.callout)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(notice.text)
+                                    .font(.callout)
+                                if let words = notice.words {
+                                    // The person's own words, to keep: they
+                                    // can be selected, or copied whole.
+                                    Text(words)
+                                        .font(.callout)
+                                        .textSelection(.enabled)
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                                        .accessibilityLabel("What you wrote: \(words)")
+                                    Button("Copy what you wrote", systemImage: "doc.on.doc") {
+                                        UIPasteboard.general.string = words
+                                    }
+                                    .font(.footnote)
+                                    .buttonStyle(.borderless)
+                                }
+                            }
                             Spacer()
                             Button("Dismiss", systemImage: "xmark") { model.dismiss(notice) }
                                 .labelStyle(.iconOnly)

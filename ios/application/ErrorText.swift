@@ -39,6 +39,13 @@ public enum ErrorText {
         return false
     }
 
+    /// Whether a download failed because the file is not there: the bucket
+    /// keeps a file for 28 days, and anything else is another failure.
+    public static func isGone(_ error: Error) -> Bool {
+        if case let .Api(code, _)? = error as? CoreError { return code == "not_found" }
+        return false
+    }
+
     /// Why a scanned or pasted device code approved nothing, in words.
     public static func describe(_ error: PairingError) -> String {
         switch error {

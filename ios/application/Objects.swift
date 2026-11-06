@@ -89,6 +89,64 @@ extension ObjectBody {
     public var venue: Venue? { if case let .venue(b) = self { b } else { nil } }
 }
 
+extension ObjectBody {
+    /// What a person calls a thing of this type, inside a sentence.
+    public var noun: String {
+        switch self {
+        case .groupProfile: "group settings"
+        case .memberProfile: "profile"
+        case .inviteSecret: "invite"
+        case .post: "post"
+        case .photo: "photo"
+        case .album: "album"
+        case .comment: "comment"
+        case .reaction: "reaction"
+        case .todoList: "list"
+        case .todoItem: "list item"
+        case .note: "note"
+        case .noteUpdate: "note text"
+        case .expense: "expense"
+        case .settlement: "settlement"
+        case .ticketShare: "ticket"
+        case .expensePool: "pool"
+        case .event: "event"
+        case .poll: "poll"
+        case .vote: "vote"
+        case .message: "message"
+        case .venue: "recommendation"
+        }
+    }
+
+    /// The words a person typed into it, where it holds some: a post's
+    /// text, a list's title, a recommendation's name and notes. Nil where
+    /// it holds none the shell can read (a vote, a settlement, a note's
+    /// update, which only the core opens).
+    public var words: String? {
+        let lines: [String]
+        switch self {
+        case let .post(body): lines = [body.text]
+        case let .comment(body): lines = [body.text]
+        case let .message(body): lines = [body.text]
+        case let .todoList(body): lines = [body.title]
+        case let .todoItem(body): lines = [body.text]
+        case let .note(body): lines = [body.title]
+        case let .expense(body): lines = [body.description]
+        case let .expensePool(body): lines = [body.title]
+        case let .event(body): lines = [body.title, body.location]
+        case let .poll(body): lines = [body.question] + body.options.map(\.text)
+        case let .venue(body): lines = [body.name, body.address, body.notes]
+        case let .album(body): lines = [body.title]
+        case let .photo(body): lines = [body.caption]
+        case let .reaction(body): lines = [body.emoji]
+        case let .memberProfile(body): lines = [body.displayName]
+        case let .groupProfile(body): lines = [body.name, body.description]
+        case .noteUpdate, .settlement, .vote, .ticketShare, .inviteSecret: lines = []
+        }
+        let kept = lines.filter { !$0.isEmpty }
+        return kept.isEmpty ? nil : kept.joined(separator: "\n")
+    }
+}
+
 extension ObjectView {
     /// Which type the object is.
     public var kind: ObjectKind { body.kind }

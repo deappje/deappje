@@ -327,8 +327,43 @@ public class SectionModel {
     }
 
     /// The full-size image of a photo, fetched and decrypted by the core.
+    /// `FileGone` when the server no longer keeps it.
     public func fullImage(of id: Uuid) async throws -> Data? {
         guard let file = snapshot[id]?.body.photo?.full else { return nil }
-        return try await core.downloadFile(groupId: groupId, objectId: id, file: file)
+        return try await download(file, of: id)
+    }
+
+    /// An object's file, fetched and decrypted by the core. The server
+    /// keeps a file for 28 days: when the download says it is not there,
+    /// the group's other devices are asked for it (`requestFile`), and
+    /// `FileGone` says whether there was anybody to ask. One that still
+    /// has the file puts it back, and a later sync says so
+    /// (`SyncReport.filesAnswered`).
+    public func download(_ file: FileRef, of object: Uuid) async throws -> Data {
+        do {
+            return try await core.downloadFile(groupId: groupId, objectId: object, file: file)
+        } catch where ErrorText.isGone(error) {
+            let asked = (try? await core.requestFile(groupId: groupId, objectId: object)) ?? false
+            throw FileGone(asked: asked)
+        }
+    }
+}
+
+/// A file the server no longer keeps, and whether the group's other
+/// devices were asked to put it back.
+public struct FileGone: Error, Equatable, Sendable {
+    /// Whether another device holds the group and was asked. False when
+    /// this is the only one: nobody can put the file back.
+    public let asked: Bool
+
+    public init(asked: Bool) {
+        self.asked = asked
+    }
+
+    /// What the screen says in place of the file.
+    public var text: String {
+        asked
+            ? "The server no longer keeps this file. The group's other phones were asked for it: it opens here once one that still has it has synced."
+            : "The server no longer keeps this file, and no other device in the group has it."
     }
 }

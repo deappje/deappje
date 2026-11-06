@@ -183,6 +183,9 @@ public struct PhotoPage: View {
     let albumId: Uuid?
     @State private var full: UIImage?
     @State private var failed = false
+    /// Set when the server no longer keeps the file: what was done about it.
+    @State private var gone: FileGone?
+    @Environment(AppModel.self) private var app: AppModel?
     @State private var captioning = false
     @Environment(\.dismiss) private var dismiss
 
@@ -221,7 +224,7 @@ public struct PhotoPage: View {
                 }
                 .frame(maxWidth: .infinity)
                 if failed {
-                    Label("The full size could not be fetched. It comes back when a member's device has it again.", systemImage: "exclamationmark.triangle")
+                    Label(gone?.text ?? "The full size could not be fetched.", systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal)
@@ -263,17 +266,25 @@ public struct PhotoPage: View {
                 }
             }
         }
-        .task(id: photo?.body.photo?.full) {
+        // Fetched when the photo names its file, and again after every
+        // sync while it is not there: a file the server let go comes back
+        // once another phone has put it back.
+        .task(id: FullSizeFetch(file: photo?.body.photo?.full, revision: full == nil ? app?.revision : nil)) {
             guard full == nil else { return }
             do {
                 if let data = try await model.fullImage(of: photoId), let image = UIImage(data: data) {
                     full = image
                     failed = false
+                    gone = nil
                 } else {
                     failed = photo?.body.photo?.full != nil
                 }
+            } catch let missing as FileGone {
+                failed = true
+                gone = missing
             } catch {
                 failed = true
+                gone = nil
             }
         }
         .sheet(isPresented: $captioning) {
@@ -282,4 +293,11 @@ public struct PhotoPage: View {
             }
         }
     }
+}
+
+/// What a photo's full size is fetched for: the file it names, and the
+/// sync count while it is still missing.
+private struct FullSizeFetch: Equatable {
+    let file: FileRef?
+    let revision: Int?
 }

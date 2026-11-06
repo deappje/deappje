@@ -409,7 +409,14 @@ private struct TicketShareRow: View {
     private func open() async {
         busy = true
         defer { busy = false }
-        guard let bytes = try? await money.file(of: share.id) else {
+        let bytes: Data
+        do {
+            guard let fetched = try await money.file(of: share.id) else { return }
+            bytes = fetched
+        } catch let gone as FileGone {
+            money.lastError = gone.text
+            return
+        } catch {
             money.lastError = "The ticket's file could not be fetched."
             return
         }

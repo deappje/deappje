@@ -1,6 +1,8 @@
+import CoreGraphics
 import DeappjeApp
 import DeappjeCore
 import Foundation
+import ImageIO
 import TestSupport
 import XCTest
 
@@ -199,6 +201,200 @@ final class FollowUpFeatureTests: XCTestCase {
         await stale.load()
         XCTAssertTrue(stale.membersFresh)
         XCTAssertNil(stale.staleNote)
+    }
+
+    func testF44RefusedWritesAreTold() async throws {
+        let (a, b, g) = try await pair("Camping")
+        let modelB = await appModel(b)
+        let timelineB = TimelineModel(context: modelB.context(for: g))
+        let listsB = ListsModel(context: modelB.context(for: g))
+        let own = try await timelineB.post("Mine, to delete later")
+        let list = try await listsB.createList(title: "Shopping")
+        await modelB.sync()
+        XCTAssertEqual(modelB.notices, [])
+
+        // Without a network B writes a new post, renames the list and
+        // deletes a post of its own; meanwhile A makes B a viewer.
+        world.server.setOffline(offline: true)
+        let fresh = try await timelineB.post("We leave at nine, bring the big tent")
+        try await listsB.rename(list, title: "Shopping for Saturday")
+        try await timelineB.delete(own)
+        XCTAssertEqual(timelineB.posts.map(\.id), [fresh])
+        world.server.setOffline(offline: false)
+        try await a.core.setMemberRole(groupId: g, userId: b.userId, role: "viewer")
+
+        // B's sync is no failure. Each write that did not go is told once,
+        // in words, with what B wrote; the screens show what the server has.
+        await modelB.sync()
+        XCTAssertNil(modelB.lastError)
+        XCTAssertFalse(modelB.offline)
+        XCTAssertEqual(modelB.notices.count, 3)
+        let told = modelB.notices.map(\.text)
+        XCTAssertTrue(told.contains { $0.hasPrefix("Your new post in Camping was not sent, and is gone from this phone. The server's reason: ") && $0.contains("viewer") }, "\(told)")
+        XCTAssertTrue(told.contains { $0.hasPrefix("Your change to a list in Camping was not kept: it is as it was before.") }, "\(told)")
+        XCTAssertTrue(told.contains { $0.hasPrefix("Something you deleted in Camping is back: deleting it was refused.") }, "\(told)")
+        XCTAssertEqual(Set(modelB.notices.map(\.words)), ["We leave at nine, bring the big tent", "Shopping for Saturday", nil])
+        await timelineB.load()
+        await listsB.load()
+        XCTAssertEqual(timelineB.posts.map(\.id), [own])
+        XCTAssertEqual(timelineB.posts.map(\.pending), [false])
+        XCTAssertEqual(listsB.lists.map { $0.body.todoList?.title }, ["Shopping"])
+        // B is a viewer now, and the screens offer no write.
+        XCTAssertEqual(modelB.groupRows.map(\.role), ["viewer"])
+        XCTAssertFalse(modelB.context(for: g).canWrite)
+
+        // Said once: the next sync refuses nothing and tells nothing new.
+        await modelB.sync()
+        XCTAssertEqual(modelB.notices.count, 3)
+        for notice in modelB.notices {
+            modelB.dismiss(notice)
+        }
+        XCTAssertEqual(modelB.notices, [])
+
+        // An outage is no refusal: A's write waits, nothing is told, and
+        // the next sync lands it.
+        let modelA = await appModel(a)
+        let timelineA = TimelineModel(context: modelA.context(for: g))
+        world.server.setOutageOf(part: .relay, outage: true)
+        let waits = try await timelineA.post("Written while the relay was down")
+        XCTAssertEqual(modelA.notices, [])
+        XCTAssertEqual(timelineA.posts.first?.pending, true)
+        world.server.setOutageOf(part: .relay, outage: false)
+        await timelineA.settle()
+        XCTAssertEqual(timelineA.posts.first?.id, waits)
+        XCTAssertEqual(timelineA.posts.first?.pending, false)
+        XCTAssertEqual(modelA.notices, [])
+    }
+
+    func testF55AFileTheStorageNeverTakes() async throws {
+        let (a, _, g) = try await pair("Films")
+        let modelA = await appModel(a)
+        let money = MoneyModel(context: modelA.context(for: g))
+        try await money.ensureGeneralPool()
+        let film = try await money.addExpense(to: money.generalPoolId, ExpenseDraft(description: "Film night", amount: 3000, paidBy: a.userId, participants: [Participant(userId: a.userId, share: 1)], kind: .ticket))
+        // A ticket file over what the storage takes: attached all the
+        // same, refused by the sync that would upload it, and told.
+        let tooBig = TicketFile(bytes: Data(repeating: 7, count: 25 * 1024 * 1024 + 1), name: "film.pdf", mediaType: "application/pdf")
+        let share = try await money.addShare(to: film, holder: a.userId, file: tooBig)
+        await modelA.sync()
+        XCTAssertNil(modelA.lastError)
+        let told = modelA.notices.map(\.text)
+        XCTAssertEqual(told.count, 1, "\(told)")
+        XCTAssertTrue(told[0].contains("ticket in Films"), "\(told)")
+        await money.load()
+        XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(share)/file"))
+        XCTAssertNil(money.snapshot[share]?.body.ticketShare?.file)
+    }
+
+    func testF37AFileTheServerLetGo() async throws {
+        let (a, b, g) = try await pair("Concert")
+        let modelA = await appModel(a)
+        let modelB = await appModel(b)
+        let moneyA = MoneyModel(context: modelA.context(for: g))
+        let moneyB = MoneyModel(context: modelB.context(for: g))
+        try await moneyA.ensureGeneralPool()
+        let concert = try await moneyA.addExpense(to: moneyA.generalPoolId, ExpenseDraft(description: "Concert", amount: 9000, paidBy: a.userId, participants: [Participant(userId: a.userId, share: 1), Participant(userId: b.userId, share: 1)], kind: .ticket))
+        let pdf = Data("%PDF-1.7 row 12 seat 4".utf8)
+        let seat = try await moneyA.addShare(to: concert, holder: b.userId, file: TicketFile(bytes: pdf, name: "seat.pdf", mediaType: "application/pdf"))
+        await modelA.sync()
+        // B holds the ticket, so B's phone fetched it at its sync and keeps it.
+        await modelB.sync()
+        await moneyB.load()
+        XCTAssertTrue(moneyB.isPinned(try XCTUnwrap(moneyB.snapshot[seat])))
+        XCTAssertFalse(moneyA.isPinned(try XCTUnwrap(moneyA.snapshot[seat])), "not A's ticket: A keeps no copy")
+
+        // Four weeks on the server has let the file go. A opens the ticket:
+        // the screen says the file is gone and that the group's other
+        // phones were asked for it.
+        world.server.advance(ms: windowMs)
+        world.server.expireFiles()
+        XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(seat)/file"))
+        var gone: FileGone?
+        do {
+            _ = try await moneyA.file(of: seat)
+        } catch let missing as FileGone {
+            gone = missing
+        }
+        XCTAssertEqual(gone, FileGone(asked: true))
+        XCTAssertEqual(gone?.text, "The server no longer keeps this file. The group's other phones were asked for it: it opens here once one that still has it has synced.")
+        // B, who has the copy, needs no server for it.
+        let kept = try await moneyB.file(of: seat)
+        XCTAssertEqual(kept, pdf)
+
+        // B's next sync hears the file is wanted and puts its kept copy back.
+        await modelB.sync()
+        XCTAssertNil(modelB.lastError)
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(seat)/file"))
+        XCTAssertEqual(modelB.notices, [], "serving a file is nothing to tell")
+
+        // A's next sync is told it is back, once, and the ticket opens.
+        await modelA.sync()
+        XCTAssertEqual(modelA.notices.map(\.text), ["A file you asked for in Concert is back: another phone still had it. Open it again."])
+        let again = try await moneyA.file(of: seat)
+        XCTAssertEqual(again, pdf)
+        await modelA.sync()
+        XCTAssertEqual(modelA.notices.count, 1)
+        modelA.dismiss(modelA.notices[0])
+
+        // A photo nobody kept: asked for, never answered, and told gone
+        // when the request has run out.
+        let timelineA = TimelineModel(context: modelA.context(for: g))
+        let timelineB = TimelineModel(context: modelB.context(for: g))
+        let picture = try Media.prepare(try testImage(), quality: .standard)
+        let posted = try await timelineA.post("Front row", photos: [picture])
+        await modelB.sync()
+        await timelineB.load()
+        let photo = try XCTUnwrap(timelineB.photos(of: posted).first)
+        let seen = try await timelineB.fullImage(of: photo.id)
+        XCTAssertEqual(seen, picture.full)
+        world.server.advance(ms: windowMs)
+        world.server.expireFiles()
+        gone = nil
+        do {
+            _ = try await timelineB.fullImage(of: photo.id)
+        } catch let missing as FileGone {
+            gone = missing
+        }
+        XCTAssertEqual(gone, FileGone(asked: true))
+        // A's phone is asked and has no copy to give: nothing is supplied.
+        await modelA.sync()
+        XCTAssertNil(modelA.lastError)
+        XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(photo.id)/full"))
+        world.windowPasses()
+        await modelB.sync()
+        XCTAssertEqual(modelB.notices.map(\.text), ["A file you asked for in Concert is gone: no phone in the group had it any more."])
+
+        // In a group no other device holds there is nobody to ask.
+        let alone = try await newGroup(a, "Just me")
+        await modelA.sync()
+        let own = TimelineModel(context: modelA.context(for: alone))
+        let mine = try await own.post("Mine", photos: [picture])
+        await own.load()
+        let only = try XCTUnwrap(own.photos(of: mine).first)
+        world.server.advance(ms: windowMs)
+        world.server.expireFiles()
+        gone = nil
+        do {
+            _ = try await own.fullImage(of: only.id)
+        } catch let missing as FileGone {
+            gone = missing
+        }
+        XCTAssertEqual(gone, FileGone(asked: false))
+        XCTAssertEqual(gone?.text, "The server no longer keeps this file, and no other device in the group has it.")
+    }
+
+    /// A small picture, as a picker would hand it over.
+    private func testImage() throws -> Data {
+        let space = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        let image = try XCTUnwrap(context.makeImage())
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 
     func testF39OneSectionsObjects() async throws {
