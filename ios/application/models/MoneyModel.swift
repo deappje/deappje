@@ -1,6 +1,7 @@
 import DeappjeCore
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 /// An expense as its form holds it. Whether it holds together (a positive
 /// amount, exact shares that sum to it, weights above zero) is the core's
@@ -46,6 +47,11 @@ public struct ExpenseDraft: Equatable, Sendable {
 @MainActor
 @Observable
 public final class MoneyModel: SectionModel {
+    /// Pools, expenses, settlements and ticket shares.
+    public override var kinds: [ObjectKind] {
+        [.expensePool, .expense, .settlement, .ticketShare]
+    }
+
     /// The calendar an expense's day is a day of.
     public var calendar = Calendar.current
 
@@ -121,13 +127,13 @@ public final class MoneyModel: SectionModel {
     }
 
     /// The group's general pool, made by the first device that needs it so
-    /// every expense has a pool; one that exists is left as it is.
+    /// every expense has a pool: the core writes it once, under the title
+    /// every shell gives it, and leaves one that exists as it is
+    /// (`ensureGeneralPool`). A viewer makes none.
     public func ensureGeneralPool() async throws {
-        let id = generalPoolId
-        // Read first: created again, a pool that exists would be edited.
         await load()
-        guard snapshot[id] == nil, context.canWrite else { return }
-        try await write { try await core.createObjectWithId(groupId: groupId, id: id, parentId: nil, body: .expensePool(ExpensePool(title: "General", archived: false))) }
+        guard snapshot[generalPoolId] == nil, context.canWrite else { return }
+        try await write { _ = try await core.ensureGeneralPool(groupId: groupId) }
     }
 
     /// A pool of its own: a trip, the monthly dinners.
@@ -218,13 +224,13 @@ public final class MoneyModel: SectionModel {
     /// A share of a ticket expense: for a member, or by name for someone
     /// who is not in the app; with its ticket file when there is one.
     @discardableResult
-    public func addShare(to expense: Uuid, holder: Uuid?, name: String = "", file: Data? = nil) async throws -> Uuid {
+    public func addShare(to expense: Uuid, holder: Uuid?, name: String = "", file: TicketFile? = nil) async throws -> Uuid {
         try await write {
             var share = TicketShare(holderUserId: holder, holderName: name, status: .held, file: nil)
             let id = try await core.createObject(groupId: groupId, parentId: expense, body: .ticketShare(share))
             if let file {
                 do {
-                    share.file = try await core.uploadFile(groupId: groupId, objectId: id, slot: "file", bytes: file)
+                    share.file = try await reference(to: file, for: id)
                     try await core.editObject(groupId: groupId, id: id, body: .ticketShare(share))
                 } catch {
                     try? await core.deleteObject(groupId: groupId, id: id)
@@ -233,6 +239,16 @@ public final class MoneyModel: SectionModel {
             }
             return id
         }
+    }
+
+    /// Hands a ticket's file to the core for the share's `file` slot (with
+    /// or without a network; the next sync uploads it) and answers its
+    /// reference, carrying what the file is called and what kind it is.
+    private func reference(to file: TicketFile, for share: Uuid) async throws -> FileRef {
+        var reference = try await core.attachFile(groupId: groupId, objectId: share, slot: "file", bytes: file.bytes)
+        reference.name = file.name
+        reference.mediaType = file.mediaType
+        return reference
     }
 
     private func change(share: Uuid, _ change: (inout TicketShare) -> Void) async throws {
@@ -272,10 +288,10 @@ public final class MoneyModel: SectionModel {
     }
 
     /// Puts the ticket's file into a share, through the core.
-    public func attachFile(to share: Uuid, _ bytes: Data) async throws {
+    public func attachFile(to share: Uuid, _ file: TicketFile) async throws {
         guard var body = snapshot[share]?.body.ticketShare else { return }
         try await write {
-            body.file = try await core.uploadFile(groupId: groupId, objectId: share, slot: "file", bytes: bytes)
+            body.file = try await reference(to: file, for: share)
             try await core.editObject(groupId: groupId, id: share, body: .ticketShare(body))
         }
     }
@@ -325,6 +341,32 @@ public final class MoneyModel: SectionModel {
     public func holder(of share: ObjectView) -> String {
         guard let body = share.body.ticketShare else { return "" }
         return body.holderUserId.map { name(of: $0) } ?? body.holderName
+    }
+}
+
+/// A ticket's file as it was picked: its bytes, what it is called, what
+/// kind it is.
+public struct TicketFile: Equatable, Sendable {
+    public let bytes: Data
+    /// The file's name, without any folder.
+    public let name: String
+    /// Its media type (`application/pdf`).
+    public let mediaType: String
+
+    public init(bytes: Data, name: String, mediaType: String) {
+        self.bytes = bytes
+        self.name = (name as NSString).lastPathComponent
+        self.mediaType = mediaType
+    }
+
+    /// The name a copy of a referenced file is opened under, so the
+    /// system knows how to show it: the reference's own name, or one
+    /// made from its media type where it has none.
+    public static func openingName(for reference: FileRef, fallback: String) -> String {
+        let name = (reference.name as NSString).lastPathComponent
+        if !name.isEmpty, name != "/", name != "." { return name }
+        if let ext = UTType(mimeType: reference.mediaType)?.preferredFilenameExtension { return "\(fallback).\(ext)" }
+        return fallback
     }
 }
 

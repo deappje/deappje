@@ -52,6 +52,11 @@ public struct EventDraft: Equatable, Sendable {
 @MainActor
 @Observable
 public final class CalendarModel: SectionModel {
+    /// Events, for the form; the month is the core's calendar.
+    public override var kinds: [ObjectKind] {
+        [.event]
+    }
+
     /// The calendar the days are the person's days in.
     public var calendar = Calendar.current
     /// A moment in the month shown.

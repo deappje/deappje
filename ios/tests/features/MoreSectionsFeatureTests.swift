@@ -193,7 +193,7 @@ final class MoreSectionsFeatureTests: XCTestCase {
         XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.split, .equal)
         XCTAssertEqual(moneyA.snapshot[concert]?.body.expense?.participants, both)
         let pdf = Data("%PDF-1.7 a ticket".utf8)
-        let mine = try await moneyA.addShare(to: concert, holder: userA, file: pdf)
+        let mine = try await moneyA.addShare(to: concert, holder: userA, file: TicketFile(bytes: pdf, name: "concert.pdf", mediaType: "application/pdf"))
         let theirs = try await moneyA.addShare(to: concert, holder: userB)
         let cousin = try await moneyA.addShare(to: concert, holder: nil, name: "Bob's cousin")
         XCTAssertEqual(moneyA.shares(of: concert).map(\.id), [mine, theirs, cousin])
@@ -205,10 +205,20 @@ final class MoreSectionsFeatureTests: XCTestCase {
         let none = try await moneyB.file(of: theirs)
         XCTAssertNil(none)
         // The file arrives later; the share is handed on, and used at the gate.
-        try await moneyA.attachFile(to: theirs, Data("%PDF-1.7 another".utf8))
+        try await moneyA.attachFile(to: theirs, TicketFile(bytes: Data("%PDF-1.7 another".utf8), name: "/Users/anna/Downloads/bob.pdf", mediaType: "application/pdf"))
         await moneyB.settle()
         let arrived = try await moneyB.file(of: theirs)
         XCTAssertEqual(arrived, Data("%PDF-1.7 another".utf8))
+        // The reference says what the file is called and what kind it is
+        // (its name only, never the folder it came from): the phone that
+        // opens it goes by that, not by guessing from the bytes.
+        let reference = try XCTUnwrap(moneyB.snapshot[theirs]?.body.ticketShare?.file)
+        XCTAssertEqual(reference.name, "bob.pdf")
+        XCTAssertEqual(reference.mediaType, "application/pdf")
+        XCTAssertEqual(TicketFile.openingName(for: reference, fallback: "ticket"), "bob.pdf")
+        var nameless = reference
+        nameless.name = ""
+        XCTAssertEqual(TicketFile.openingName(for: nameless, fallback: "ticket"), "ticket.pdf")
         try await moneyB.transfer(cousin, to: userB)
         try await moneyB.setStatus(of: theirs, .used)
         await moneyA.settle()

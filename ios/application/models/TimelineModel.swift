@@ -32,6 +32,11 @@ public enum TimelineTarget: Equatable, Sendable {
 @MainActor
 @Observable
 public final class TimelineModel: SectionModel {
+    /// Posts with what hangs under them, and what an activity line names: no message, no list item, no note update, no vote is opened for it.
+    public override var kinds: [ObjectKind] {
+        [.post, .photo, .comment, .reaction, .album, .todoList, .note, .expensePool, .expense, .event, .poll, .venue]
+    }
+
     /// How many entries a page is.
     public var pageSize: UInt32 = 50 {
         didSet { shown = pageSize }
@@ -41,8 +46,8 @@ public final class TimelineModel: SectionModel {
     public private(set) var entries: [TimelineEntry] = []
     /// Whether the core has more entries than are shown.
     public private(set) var hasMore = false
-    /// The kinds shown; none named is every kind.
-    public var kinds: [TimelineKind] = []
+    /// The kinds of entry shown; none named is every kind.
+    public var shownKinds: [TimelineKind] = []
     /// What this device holds of the subgroups whose entries are shown.
     public private(set) var subgroups: [Uuid: GroupSnapshot] = [:]
     private var shown: UInt32 = 50
@@ -51,12 +56,12 @@ public final class TimelineModel: SectionModel {
     public override func load() async {
         await super.load()
         // One more than is shown says whether there is more.
-        let page = await core.timeline(groupId: groupId, kinds: kinds, offset: 0, limit: shown + 1)
+        let page = await core.timeline(groupId: groupId, kinds: shownKinds, offset: 0, limit: shown + 1)
         hasMore = page.count > Int(shown)
         entries = Array(page.prefix(Int(shown)))
         var held: [Uuid: GroupSnapshot] = [:]
         for id in Set(entries.map(\.groupId)) where id != groupId {
-            held[id] = GroupSnapshot(objects: await core.listObjects(groupId: id))
+            held[id] = GroupSnapshot(objects: (try? await core.listObjectsOf(groupId: id, objectTypes: (kinds + [.memberProfile, .groupProfile]).map(\.typeName), parentId: nil)) ?? [])
         }
         subgroups = held
     }
@@ -69,7 +74,7 @@ public final class TimelineModel: SectionModel {
 
     /// Shows only the kinds named (none: every kind), from the top.
     public func show(_ kinds: [TimelineKind]) async {
-        self.kinds = kinds
+        shownKinds = kinds
         shown = pageSize
         await load()
     }

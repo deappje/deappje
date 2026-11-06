@@ -78,7 +78,24 @@ public enum Media {
     /// which says it anyway.
     public static func prepare(_ picked: Data, quality: UploadQuality) throws -> PreparedImage {
         let (full, width, height) = try resized(picked, quality: quality)
-        return PreparedImage(full: full, width: UInt32(width), height: UInt32(height), thumbnail: try thumbnail(picked), takenAtMs: quality == .original ? takenAt(picked) : nil)
+        let kind = fileKind(full)
+        return PreparedImage(
+            full: full, width: UInt32(width), height: UInt32(height), thumbnail: try thumbnail(picked), takenAtMs: quality == .original ? takenAt(picked) : nil,
+            name: "photo.\(kind.fileExtension)", mediaType: kind.mediaType
+        )
+    }
+
+    /// What kind of image file some bytes are, as the system reads them:
+    /// its media type and the extension such a file carries. Standard and
+    /// high are always JPEG; an original is whatever was picked.
+    public static func fileKind(_ file: Data) -> (mediaType: String, fileExtension: String) {
+        guard let source = CGImageSourceCreateWithData(file as CFData, nil), let identifier = CGImageSourceGetType(source) as String?, let type = UTType(identifier) else {
+            return ("application/octet-stream", "bin")
+        }
+        // The system's own extension for a JPEG is "jpeg"; every camera and
+        // every other shell writes "jpg".
+        let fileExtension = type.conforms(to: .jpeg) ? "jpg" : (type.preferredFilenameExtension ?? "bin")
+        return (type.preferredMIMEType ?? "application/octet-stream", fileExtension)
     }
 
     /// The picture as it is uploaded, and its size in pixels as it is

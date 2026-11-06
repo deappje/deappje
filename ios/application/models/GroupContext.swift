@@ -114,9 +114,12 @@ public final class GroupContext {
         role == "admin"
     }
 
-    /// The group's objects as the core has them now.
-    public func snapshot() async -> GroupSnapshot {
-        GroupSnapshot(objects: await core.listObjects(groupId: groupId))
+    /// The group's objects of the kinds a screen shows, as the core has
+    /// them now (`listObjectsOf`): only those rows are opened, not the
+    /// whole group. No kind named is every kind.
+    public func snapshot(of kinds: [ObjectKind] = []) async -> GroupSnapshot {
+        let objects = (try? await core.listObjectsOf(groupId: groupId, objectTypes: kinds.map(\.typeName), parentId: nil)) ?? []
+        return GroupSnapshot(objects: objects)
     }
 
     /// Pulls and pushes. A write is in the core's outbox until then, and a
@@ -150,16 +153,29 @@ public class SectionModel {
     public var userId: Uuid { context.userId }
     public var core: Core { context.core }
 
-    /// Reads the group out of the core's store.
+    /// The kinds of object this section's screen shows: what `load` reads
+    /// out of the core, beside the members' profiles for their names. A
+    /// section names its own; none named is the whole group.
+    public var kinds: [ObjectKind] { [] }
+
+    /// Reads the section's objects out of the core's store.
     public func load() async {
-        snapshot = await context.snapshot()
+        let kinds = self.kinds
+        snapshot = await context.snapshot(of: kinds.isEmpty ? [] : kinds + [.memberProfile])
     }
 
-    /// Asks the server who is in the group. What was listed before stays
-    /// when the server cannot be reached.
+    /// Whether the members listed are what the server just said; false
+    /// when it could not be reached and they are as this device last
+    /// heard them.
+    public private(set) var membersFresh = true
+
+    /// Who is in the group: from the server, or as it last listed them
+    /// when it cannot be reached (`knownMembers`). What was listed before
+    /// stays when the device never heard and cannot ask.
     public func loadMembers() async {
-        if let listed = try? await core.listMembers(groupId: groupId) {
-            members = listed
+        if let known = try? await core.knownMembers(groupId: groupId) {
+            members = known.members
+            membersFresh = known.fresh
         }
     }
 
@@ -274,17 +290,23 @@ public class SectionModel {
     }
 
     /// A photo under a post, an album or a message: the object with its
-    /// thumbnail, the file through the core into the `full` slot, then the
-    /// reference into the object. Part of a larger write; no sync here.
+    /// thumbnail, the file handed to the core for the `full` slot
+    /// (`attachFile`, with or without a network: the next sync uploads it
+    /// before the photo that names it), then the reference, with the
+    /// file's name and kind, into the object. Part of a larger write; no
+    /// sync here.
     func attach(_ image: PreparedImage, to parent: Uuid, caption: String = "") async throws -> Uuid {
         var photo = Photo(width: image.width, height: image.height, takenAt: image.takenAtMs, caption: caption, thumbnail: image.thumbnail, full: nil)
         let id = try await core.createObject(groupId: groupId, parentId: parent, body: .photo(photo))
         do {
-            photo.full = try await core.uploadFile(groupId: groupId, objectId: id, slot: "full", bytes: image.full)
+            var file = try await core.attachFile(groupId: groupId, objectId: id, slot: "full", bytes: image.full)
+            file.name = image.name
+            file.mediaType = image.mediaType
+            photo.full = file
             try await core.editObject(groupId: groupId, id: id, body: .photo(photo))
         } catch {
-            // No file, no photo: a photo whose full size never arrived is
-            // taken back out of the outbox.
+            // No file, no photo: a photo whose file the core would not
+            // take is taken back out of the outbox.
             try? await core.deleteObject(groupId: groupId, id: id)
             throw error
         }

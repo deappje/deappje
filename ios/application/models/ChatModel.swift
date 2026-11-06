@@ -8,6 +8,11 @@ import Observation
 @MainActor
 @Observable
 public final class ChatModel: SectionModel {
+    /// Messages and their pictures.
+    public override var kinds: [ObjectKind] {
+        [.message, .photo]
+    }
+
     /// How much of a message a reply quotes.
     public static let excerptLength = 80
 

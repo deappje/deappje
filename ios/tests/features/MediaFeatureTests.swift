@@ -139,6 +139,14 @@ final class MediaFeatureTests: XCTestCase {
         }
         XCTAssertThrowsError(try Media.prepare(Data(), quality: .high))
 
+        // The file says what it is called and what kind it is, for the
+        // reference the core keeps of it: JPEG when it was written again,
+        // what was picked when it was not.
+        let named = try Media.prepare(png, quality: .standard)
+        XCTAssertEqual([named.name, named.mediaType], ["photo.jpg", "image/jpeg"])
+        let kept = try Media.prepare(png, quality: .original)
+        XCTAssertEqual([kept.name, kept.mediaType], ["photo.png", "image/png"])
+
         // An avatar is made the way a thumbnail is.
         let avatar = try Media.avatar(picked)
         XCTAssertEqual(Media.pixelSize(avatar)?.width, Media.thumbnailEdge)

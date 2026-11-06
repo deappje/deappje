@@ -18,7 +18,7 @@ struct TimelineView: View {
     var body: some View {
         List {
             if timeline.entries.isEmpty {
-                Text(timeline.kinds.isEmpty ? "Nothing here yet" : "No posts yet")
+                Text(timeline.shownKinds.isEmpty ? "Nothing here yet" : "No posts yet")
                     .foregroundStyle(.secondary)
             }
             ForEach(timeline.entries, id: \.self) { entry in
@@ -40,7 +40,7 @@ struct TimelineView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Picker("Show", selection: Binding(get: { timeline.kinds == [.post] }, set: { postsOnly in
+                    Picker("Show", selection: Binding(get: { timeline.shownKinds == [.post] }, set: { postsOnly in
                         Task { await timeline.show(postsOnly ? [.post] : []) }
                     })) {
                         Text("Everything").tag(false)

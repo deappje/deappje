@@ -6,6 +6,11 @@ import Observation
 @MainActor
 @Observable
 public final class NotesModel: SectionModel {
+    /// Notes; a note's body is read through the core, not from its updates.
+    public override var kinds: [ObjectKind] {
+        [.note]
+    }
+
     /// The notes, by title.
     public var notes: [ObjectView] {
         snapshot.all(.note).sorted { a, b in

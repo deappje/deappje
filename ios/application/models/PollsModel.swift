@@ -9,6 +9,11 @@ import Observation
 @MainActor
 @Observable
 public final class PollsModel: SectionModel {
+    /// Polls and votes.
+    public override var kinds: [ObjectKind] {
+        [.poll, .vote]
+    }
+
     /// The polls, newest first.
     public var polls: [ObjectView] {
         snapshot.all(.poll).sorted(by: GroupSnapshot.newestFirst)

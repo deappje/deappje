@@ -383,7 +383,10 @@ private struct TicketShareRow: View {
                     url.stopAccessingSecurityScopedResource()
                 }
                 if let bytes {
-                    try? await money.attachFile(to: share.id, bytes)
+                    // The file's own name and kind go with it, so the phone
+                    // that opens it knows what it is.
+                    let kind = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    try? await money.attachFile(to: share.id, TicketFile(bytes: bytes, name: url.lastPathComponent, mediaType: kind))
                 }
                 busy = false
             }
@@ -397,13 +400,12 @@ private struct TicketShareRow: View {
         .onChange(of: opened) { before, now in
             // The decrypted copy lives only while it is looked at.
             if let before, now == nil {
-                try? FileManager.default.removeItem(at: before)
+                try? FileManager.default.removeItem(at: before.deletingLastPathComponent())
             }
         }
     }
 
-    /// Fetches the file through the core and shows it. The value names no
-    /// type, so the first bytes say what it is.
+    /// Fetches the file through the core and shows it.
     private func open() async {
         busy = true
         defer { busy = false }
@@ -411,24 +413,18 @@ private struct TicketShareRow: View {
             money.lastError = "The ticket's file could not be fetched."
             return
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ticket-\(share.id).\(TicketFile.fileExtension(bytes))")
+        guard let reference = share.body.ticketShare?.file else { return }
+        // Under the name and kind its reference carries, in a folder of
+        // its own so two tickets of one name do not collide.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ticket-\(share.id)", isDirectory: true)
+        let url = folder.appendingPathComponent(TicketFile.openingName(for: reference, fallback: "ticket"))
         do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try bytes.write(to: url, options: [.atomic, .completeFileProtection])
             opened = url
         } catch {
             money.lastError = "The ticket's file could not be opened."
         }
-    }
-}
-
-/// What a ticket's bytes are, by how they begin.
-enum TicketFile {
-    static func fileExtension(_ bytes: Data) -> String {
-        if bytes.starts(with: Data("%PDF".utf8)) { return "pdf" }
-        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" }
-        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
-        if bytes.starts(with: [0x50, 0x4B, 0x03, 0x04]) { return "pkpass" }
-        return "dat"
     }
 }
 

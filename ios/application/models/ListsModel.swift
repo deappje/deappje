@@ -6,6 +6,11 @@ import Observation
 @MainActor
 @Observable
 public final class ListsModel: SectionModel {
+    /// Lists and their items.
+    public override var kinds: [ObjectKind] {
+        [.todoList, .todoItem]
+    }
+
     /// The calendar a due date is a day of.
     public var calendar = Calendar.current
 

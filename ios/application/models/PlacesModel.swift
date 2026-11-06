@@ -10,6 +10,11 @@ import Observation
 @MainActor
 @Observable
 public final class PlacesModel: SectionModel {
+    /// Venues, and what is said under them.
+    public override var kinds: [ObjectKind] {
+        [.venue, .comment, .reaction]
+    }
+
     /// The categories in the order the list shows them.
     public static let categories: [VenueCategory] = [.bar, .pub, .club, .restaurant, .other]
 

@@ -7,6 +7,11 @@ import Observation
 @MainActor
 @Observable
 public final class MembersModel: SectionModel {
+    /// The members' profiles.
+    public override var kinds: [ObjectKind] {
+        [.memberProfile]
+    }
+
     /// The roles a member can have.
     public static let roles = ["admin", "member", "viewer"]
 
@@ -64,8 +69,8 @@ public final class MembersModel: SectionModel {
             devices = listed
         }
         var open: [(Uuid, String?)] = []
-        if let parent = context.parentGroupId, let inParent = try? await core.listMembers(groupId: parent) {
-            let names = GroupSnapshot(objects: await core.listObjects(groupId: parent))
+        if let parent = context.parentGroupId, let inParent = try? await core.knownMembers(groupId: parent).members {
+            let names = GroupSnapshot(objects: (try? await core.listObjectsOf(groupId: parent, objectTypes: [ObjectKind.memberProfile.typeName], parentId: nil)) ?? [])
             let here = Set(members.map(\.userId))
             open = inParent.filter { !here.contains($0.userId) }.map { ($0.userId, names.displayName(of: $0.userId)) }
         }

@@ -172,19 +172,33 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(timelineA.snapshot.all(.photo), [])
         XCTAssertEqual(timelineA.snapshot.all(.comment), [])
 
-        // A photo that cannot be uploaded takes its post back: nothing half
-        // made stays in the outbox. (B was removed and has not synced yet;
-        // the storage service refuses the upload.)
-        try await a.core.removeMember(groupId: g, userId: b.userId)
-        do {
-            _ = try await timelineB.post("never sent", photos: [image(9)])
-            XCTFail("a removed member's upload went through")
-        } catch {
-            XCTAssertEqual((error as? CoreError)?.code, "permission_denied")
-        }
-        XCTAssertNotNil(timelineB.lastError)
-        XCTAssertEqual(timelineB.posts.map(\.id), [own])
-        XCTAssertEqual(timelineB.snapshot.all(.photo), [])
+        // Without a network the post and its photo are written all the
+        // same (F55): both wait in the outbox, the phone shows the photo
+        // from its own copy, and the next sync uploads the file before the
+        // photo that names it.
+        world.server.setOffline(offline: true)
+        let onTheTrain = image(9)
+        let later = try await timelineB.post("On the train", photos: [onTheTrain])
+        XCTAssertNil(timelineB.lastError)
+        XCTAssertEqual(timelineB.posts.first?.id, later)
+        XCTAssertEqual(timelineB.posts.first?.pending, true)
+        let waiting = try XCTUnwrap(timelineB.photos(of: later).first)
+        XCTAssertEqual(waiting.pending, true)
+        XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
+        let ownCopy = try await timelineB.fullImage(of: waiting.id)
+        XCTAssertEqual(ownCopy, onTheTrain.full)
+        world.server.setOffline(offline: false)
+        await timelineB.settle()
+        XCTAssertEqual(timelineB.posts.first?.pending, false)
+        XCTAssertEqual(timelineB.photos(of: later).first?.pending, false)
+        XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
+        await timelineA.settle()
+        let arrived = try XCTUnwrap(timelineA.photos(of: later).first)
+        let downloaded = try await timelineA.fullImage(of: arrived.id)
+        XCTAssertEqual(downloaded, onTheTrain.full)
+        // The file's reference says what it is called and what kind it is.
+        XCTAssertEqual(arrived.body.photo?.full?.name, "photo.jpg")
+        XCTAssertEqual(arrived.body.photo?.full?.mediaType, "image/jpeg")
     }
 
     func testF67Chat() async throws {
@@ -450,11 +464,11 @@ final class SectionsFeatureTests: XCTestCase {
         XCTAssertEqual(stored, "bread\nmilk\neggs\n")
 
         // Nothing changed, nothing written.
-        let updates = notesA.snapshot.children(of: plan, .noteUpdate).count
+        let updates = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
         let wrote = try await editorA.commit()
         XCTAssertFalse(wrote)
-        await notesA.load()
-        XCTAssertEqual(notesA.snapshot.children(of: plan, .noteUpdate).count, updates)
+        let updatesAfter = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
+        XCTAssertEqual(updatesAfter, updates)
 
         // The app saves the open editor before every sync, so what a person
         // typed is in the outbox before another device's words are pulled.
@@ -479,7 +493,8 @@ final class SectionsFeatureTests: XCTestCase {
         try await notesA.delete(plan)
         await notesB.settle()
         XCTAssertEqual(notesB.notes.map(NotesModel.title(of:)), ["Addresses", "Zoo tickets"])
-        XCTAssertEqual(notesB.snapshot.all(.noteUpdate), [])
+        let orphans = try await b.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan)
+        XCTAssertEqual(orphans, [])
     }
 
     func testF81Calendar() async throws {

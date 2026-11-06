@@ -8,6 +8,36 @@ public enum ObjectKind: Hashable, Sendable {
     case expense, settlement, ticketShare, expensePool, event, poll, vote, message, venue
 }
 
+extension ObjectKind {
+    /// The type's name as the core's `listObjectsOf` takes it: the name
+    /// of its `ObjectBody` variant.
+    public var typeName: String {
+        switch self {
+        case .groupProfile: "GroupProfile"
+        case .memberProfile: "MemberProfile"
+        case .inviteSecret: "InviteSecret"
+        case .post: "Post"
+        case .photo: "Photo"
+        case .album: "Album"
+        case .comment: "Comment"
+        case .reaction: "Reaction"
+        case .todoList: "TodoList"
+        case .todoItem: "TodoItem"
+        case .note: "Note"
+        case .noteUpdate: "NoteUpdate"
+        case .expense: "Expense"
+        case .settlement: "Settlement"
+        case .ticketShare: "TicketShare"
+        case .expensePool: "ExpensePool"
+        case .event: "Event"
+        case .poll: "Poll"
+        case .vote: "Vote"
+        case .message: "Message"
+        case .venue: "Venue"
+        }
+    }
+}
+
 extension ObjectBody {
     /// Which type the body is.
     public var kind: ObjectKind {
