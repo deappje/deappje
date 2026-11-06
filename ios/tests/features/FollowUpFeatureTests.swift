@@ -75,6 +75,83 @@ final class FollowUpFeatureTests: XCTestCase {
         XCTAssertEqual(listsA.snapshot.all(.todoItem), [])
     }
 
+    func testF38TypedOnWhileASaveRan() async throws {
+        let (a, b, g) = try await pair("Typing")
+        let notesA = NotesModel(context: context(a, g, role: "admin"))
+        let note = try await notesA.createNote(title: "Plan")
+        let first = notesA.editor(for: note)
+        await first.open()
+        first.text = "one\n"
+        try await first.save()
+        await first.close()
+        _ = try await b.core.sync()
+
+        // The same core, under a person who goes on typing while a save
+        // is at the core: the screen takes keystrokes meanwhile.
+        let typing = TypingCore(unsafeFromHandle: a.core.uniffiCloneHandle())
+        let editor = NoteEditor(context: GroupContext(core: typing, groupId: g, userId: a.userId, role: "admin"), noteId: note)
+        await editor.open()
+        XCTAssertEqual(editor.text, "one\n")
+
+        // B writes a line and A's phone pulls it under the open editor.
+        let editorB = NotesModel(context: context(b, g)).editor(for: note)
+        await editorB.open()
+        editorB.text = "zero\none\n"
+        try await editorB.save()
+        _ = try await a.core.sync()
+
+        // A typed "two", the save goes to the core, and before it answers
+        // A has typed "three" as well.
+        editor.text = "one\ntwo\n"
+        typing.whileSaving = { editor.text = "one\ntwo\nthree\n" }
+        let wrote = try await editor.commit()
+        typing.whileSaving = nil
+        XCTAssertTrue(wrote)
+        // What was typed meanwhile is not replaced by the answer, and the
+        // editor knows it still holds words the core has not seen.
+        XCTAssertEqual(editor.text, "one\ntwo\nthree\n")
+        XCTAssertEqual(editor.saved, "one\ntwo\n")
+        XCTAssertTrue(editor.isDirty)
+
+        // The next save sends only what came after, from the editor's own
+        // session, and the screen then shows everyone's words: B's line,
+        // both of A's, nothing twice.
+        let updates = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: note).count
+        let wroteMore = try await editor.commit()
+        XCTAssertTrue(wroteMore)
+        XCTAssertEqual(editor.text, "zero\none\ntwo\nthree\n")
+        XCTAssertFalse(editor.isDirty)
+        let updatesAfter = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: note).count
+        XCTAssertEqual(updatesAfter, updates + 1)
+        let stored = try await a.core.readNote(groupId: g, noteId: note)
+        XCTAssertEqual(stored, "zero\none\ntwo\nthree\n")
+
+        // A session the core no longer holds (it keeps the newest 64): the
+        // editor opens the note again and the words still go in.
+        for _ in 0..<70 {
+            let other = try await a.core.openNote(groupId: g, noteId: note)
+            _ = other
+        }
+        editor.text += "four\n"
+        let wroteAgain = try await editor.commit()
+        XCTAssertTrue(wroteAgain)
+        XCTAssertNil(editor.lastError)
+        XCTAssertEqual(editor.text, "zero\none\ntwo\nthree\nfour\n")
+        _ = try await a.core.sync()
+        _ = try await b.core.sync()
+        await editorB.refresh()
+        XCTAssertEqual(editorB.text, "zero\none\ntwo\nthree\nfour\n")
+
+        // A note deleted under an open editor: the save says so, and the
+        // screen keeps the person's words.
+        try await notesA.delete(note)
+        editor.text += "five\n"
+        let gone = await failure { try await editor.commit() }
+        XCTAssertEqual(gone?.kind, "unknown")
+        XCTAssertNotNil(editor.lastError)
+        XCTAssertEqual(editor.text, "zero\none\ntwo\nthree\nfour\nfive\n")
+    }
+
     func testF54TheGeneralPool() async throws {
         let (a, b, g) = try await pair("Pools")
         let moneyA = MoneyModel(context: context(a, g, role: "admin"))
@@ -116,5 +193,17 @@ final class FollowUpFeatureTests: XCTestCase {
         XCTAssertEqual(viewer.pools, [])
         let refused = await failure { try await v.core.ensureGeneralPool(groupId: h) }
         XCTAssertEqual(refused?.kind, "forbidden")
+    }
+}
+
+/// A phone's core as the test world made it (the same Rust object), under
+/// a person who types while a note's save is at the core.
+private final class TypingCore: Core, @unchecked Sendable {
+    @MainActor var whileSaving: (@MainActor () -> Void)?
+
+    override func saveNoteSession(sessionId: Uuid, text: String) async throws -> NoteSession {
+        let answered = try await super.saveNoteSession(sessionId: sessionId, text: text)
+        await MainActor.run { whileSaving?() }
+        return answered
     }
 }

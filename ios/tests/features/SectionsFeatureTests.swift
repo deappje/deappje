@@ -470,21 +470,84 @@ final class SectionsFeatureTests: XCTestCase {
         let updatesAfter = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
         XCTAssertEqual(updatesAfter, updates)
 
-        // The app saves the open editor before every sync, so what a person
-        // typed is in the outbox before another device's words are pulled.
+        // Typed during a sync (F38): the app syncs under an open editor,
+        // with no save before it, and pulls a line another phone wrote.
+        // The editor's save goes through its session, so both are kept
+        // and the screen shows the merged note: nothing is replaced.
         let model = await appModel(a)
-        let hooked = NotesModel(context: model.context(for: g)).editor(for: plan)
-        await hooked.open()
-        model.beforeSync = { _ = try? await hooked.commit() }
-        hooked.text = "bread\nmilk\neggs\nbutter\n"
+        let open = NotesModel(context: model.context(for: g)).editor(for: plan)
+        await open.open()
+        XCTAssertTrue(open.isOpen)
+        open.text = "bread\nmilk\neggs\nbutter\n"
         editorB.text = "tea\nbread\nmilk\neggs\n"
         try await editorB.save()
         await model.sync()
-        await hooked.refresh()
-        XCTAssertEqual(hooked.text, "tea\nbread\nmilk\neggs\nbutter\n")
+        let held = try await a.core.readNote(groupId: g, noteId: plan)
+        XCTAssertEqual(held, "tea\nbread\nmilk\neggs\n", "the sync pulled B's line under the open editor, and saved nothing of A's")
+        XCTAssertEqual(open.text, "bread\nmilk\neggs\nbutter\n")
+        // The screen refreshes its editor after every sync: the person's
+        // unsaved line and B's are both there.
+        await open.refresh()
+        XCTAssertEqual(open.text, "tea\nbread\nmilk\neggs\nbutter\n")
+        XCTAssertFalse(open.isDirty)
+        await model.sync()
         await notesB.settle()
         await editorB.refresh()
         XCTAssertEqual(editorB.text, "tea\nbread\nmilk\neggs\nbutter\n")
+
+        // Going on from the answered session adds only what was typed
+        // since, and a refresh with nothing typed writes nothing.
+        let before = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
+        await open.refresh()
+        open.text += "jam\n"
+        let wroteOne = try await open.commit()
+        XCTAssertTrue(wroteOne)
+        await open.refresh()
+        let after = try await a.core.listObjectsOf(groupId: g, objectTypes: ["NoteUpdate"], parentId: plan).count
+        XCTAssertEqual(after, before + 1)
+        XCTAssertEqual(open.text, "tea\nbread\nmilk\neggs\nbutter\njam\n")
+
+        // Two editors that both typed without a network merge when both
+        // are back, each keeping its own line.
+        await model.sync()
+        await notesB.settle()
+        await editorB.refresh()
+        XCTAssertEqual(editorB.text, open.text)
+        world.server.setOffline(offline: true)
+        open.text = "FIRST\n" + open.text
+        editorB.text += "last\n"
+        try await open.save()
+        try await editorB.save()
+        world.server.setOffline(offline: false)
+        await model.sync()
+        await notesB.settle()
+        await model.sync()
+        await open.refresh()
+        await editorB.refresh()
+        XCTAssertEqual(open.text, "FIRST\ntea\nbread\nmilk\neggs\nbutter\njam\nlast\n")
+        XCTAssertEqual(editorB.text, open.text)
+
+        // A viewer's editor shows what a sync brought and saves nothing.
+        let (userV, _, _) = world.users()
+        let v = try await world.phone(userV)
+        try await addMember(a, v, g, role: "viewer")
+        _ = try await v.core.sync()
+        let reader = NotesModel(context: context(v, g, role: "viewer")).editor(for: plan)
+        await reader.open()
+        XCTAssertEqual(reader.text, open.text)
+        open.text += "for everyone\n"
+        try await open.save()
+        _ = try await v.core.sync()
+        await reader.refresh()
+        XCTAssertEqual(reader.text, open.text)
+        reader.text = "a viewer's words"
+        let refused = await failure { try await reader.commit() }
+        XCTAssertEqual(refused?.kind, "forbidden")
+
+        // A closed editor holds no session; closing twice is nothing.
+        await open.close()
+        await open.close()
+        XCTAssertFalse(open.isOpen)
 
         // A title is renamed beside the body; a deleted note leaves the list.
         try await notesB.rename(plan, title: "Plan B")

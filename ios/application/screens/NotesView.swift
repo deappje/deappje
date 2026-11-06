@@ -103,7 +103,6 @@ public struct NoteEditorView: View {
         }
         .task {
             await editor.open()
-            app?.beforeSync = { [editor] in _ = try? await editor.commit() }
         }
         .onChange(of: app?.revision) {
             Task { await editor.refresh() }
@@ -118,9 +117,9 @@ public struct NoteEditorView: View {
         }
         .onDisappear {
             pendingSave?.cancel()
-            app?.beforeSync = nil
             Task {
                 try? await editor.save()
+                await editor.close()
                 await notes.load()
             }
         }
