@@ -433,16 +433,14 @@ final class PeopleFeatureTests: XCTestCase {
         XCTAssertEqual(membersSub.rows.map(\.userId), [userA, userB])
         XCTAssertEqual(membersSub.rows.map(\.role), ["admin", "member"])
         XCTAssertTrue(membersSub.candidates.isEmpty)
-        // Their phone asks for the subgroup's keys at its sync, a holder
-        // approves, and they hold it.
+        // Their phone reads the group above, so it reads the subgroup at
+        // its next sync with nobody approving it (F51): trust in the
+        // parent is trust in the subgroup.
         await modelB.sync()
-        XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.waiting, true)
         XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.isSubgroup, true)
-        await modelA.refreshPending()
-        XCTAssertEqual(modelA.pending.map(\.groupId), [sub])
-        await modelA.approve(modelA.pending[0])
-        await modelB.sync()
         XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.waiting, false)
+        await modelA.refreshPending()
+        XCTAssertEqual(modelA.pending, [])
         XCTAssertEqual(modelB.groupRows.first { $0.id == sub }?.name, "The surprise")
         // A group of its own has nobody above to add from, and the core
         // refuses it; nor is anyone added as an admin.
@@ -515,12 +513,11 @@ final class PeopleFeatureTests: XCTestCase {
         let stored = await a.core.readObject(groupId: side, id: a.core.groupProfileId(groupId: side))
         XCTAssertEqual(stored?.body.groupProfile?.kind, .chat)
 
-        // B is in it once a holder approved B's device; C never sees it.
+        // B's phone, which reads the group above, reads the side chat at
+        // its next sync: nobody has to approve it (F51). C never sees it.
         await modelB.sync()
         await modelA.refreshPending()
-        XCTAssertEqual(modelA.pending.map(\.groupId), [side])
-        await modelA.approve(modelA.pending[0])
-        await modelB.sync()
+        XCTAssertEqual(modelA.pending, [])
         XCTAssertEqual(modelB.groupRows.map(\.id), [g])
         XCTAssertEqual(modelB.sideChats(of: g).map(\.name), ["A present for C"])
         await modelC.sync()
