@@ -30,7 +30,7 @@ public enum ErrorText {
         case .Pin:
             return "A known device offers another key. Compare its code before going on."
         case .NewerObject:
-            return "A newer version of deappje wrote this. Update the app to change it."
+            return "This was changed in a newer version of deappje. Update the app to edit it."
         }
     }
 

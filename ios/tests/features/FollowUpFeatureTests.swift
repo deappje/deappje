@@ -377,6 +377,28 @@ final class FollowUpFeatureTests: XCTestCase {
         XCTAssertEqual(modelA.notices, [])
     }
 
+    func testF44ARefusedNoteSaysWhatItSaid() async throws {
+        let (a, b, g) = try await pair("Camping")
+        let modelB = await appModel(b)
+        let notesB = NotesModel(context: modelB.context(for: g))
+        let note = try await notesB.createNote(title: "Packing")
+        let editor = notesB.editor(for: note)
+        await editor.open()
+
+        // Written without a network while A makes B a viewer: the note's
+        // writing is refused for good, and the notice has the note's
+        // words, which the core hands beside the bytes it alone reads.
+        world.server.setOffline(offline: true)
+        editor.text = "Tent, stove, the big pan"
+        try await editor.save()
+        world.server.setOffline(offline: false)
+        try await a.core.setMemberRole(groupId: g, userId: b.userId, role: "viewer")
+        await modelB.sync()
+        XCTAssertNil(modelB.lastError)
+        let told = try XCTUnwrap(modelB.notices.first { $0.text.hasPrefix("What you wrote in a note in Camping was not sent") }, "\(modelB.notices)")
+        XCTAssertEqual(told.words, "Tent, stove, the big pan")
+    }
+
     func testSyncFailuresInWords() throws {
         let g = "20000000-0000-4000-8000-000000000001"
         let h = "20000000-0000-4000-8000-000000000002"
@@ -412,6 +434,12 @@ final class FollowUpFeatureTests: XCTestCase {
         ])
         XCTAssertFalse(said.contains(g))
         XCTAssertFalse(said.contains(h))
+    }
+
+    func testANewerObjectInWords() {
+        let error = CoreError.NewerObject(id: "20000000-0000-4000-8000-000000000003", schemaVersion: 3, supportedVersion: 2)
+        XCTAssertEqual(ErrorText.describe(error), "This was changed in a newer version of deappje. Update the app to edit it.")
+        XCTAssertEqual(error.kind, "newer_object")
     }
 
     func testF55AFileTheStorageNeverTakes() async throws {

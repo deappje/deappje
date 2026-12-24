@@ -460,7 +460,9 @@ public final class AppModel: WakeUpTarget {
         }
         for refused in report.writesRefused {
             let name = await name(of: refused.groupId) ?? "a group"
-            notify(AppModel.sentence(for: refused, in: name), words: refused.body?.words)
+            // A note's writing is bytes only the core reads: the core
+            // hands the note's text beside it.
+            notify(AppModel.sentence(for: refused, in: name), words: refused.text ?? refused.body?.words)
         }
         // Another device asks for a file the server let go: where this
         // phone kept its own copy (a ticket its person holds), it puts the
@@ -494,6 +496,8 @@ public final class AppModel: WakeUpTarget {
     static func sentence(for refused: RefusedWrite, in group: String) -> String {
         let what: String
         switch (refused.write, refused.body) {
+        case _ where refused.text != nil, (_, .noteUpdate?):
+            what = "What you wrote in a note in \(group) was not sent, and is gone from the note on this phone."
         case let ("create", body?):
             what = "Your new \(body.noun) in \(group) was not sent, and is gone from this phone."
         case let ("edit", body?):
