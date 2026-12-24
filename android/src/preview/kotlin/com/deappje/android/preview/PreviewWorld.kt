@@ -10,15 +10,20 @@ import com.deappje.android.MemorySecrets
 import com.deappje.android.MemoryStorage
 import com.deappje.android.SeededRandom
 import com.deappje.android.calendar.ProviderCalendar
+import com.deappje.android.location.PlatformPositioning
 import com.deappje.android.media.BitmapCodec
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.EventForm
 import com.deappje.android.model.ExpenseForm
+import com.deappje.android.model.Fix
+import com.deappje.android.model.MemoryPositioning
 import com.deappje.android.model.MemoryPreferences
 import com.deappje.android.model.Picked
 import com.deappje.android.model.PollForm
+import com.deappje.android.model.Positioning
 import com.deappje.android.model.Screen
 import com.deappje.android.model.Section
+import com.deappje.android.model.ShareFor
 import com.deappje.android.model.VenueForm
 import com.deappje.android.model.addItem
 import com.deappje.android.model.addPhotos
@@ -33,6 +38,7 @@ import com.deappje.android.model.createPoll
 import com.deappje.android.model.createPool
 import com.deappje.android.model.draftNote
 import com.deappje.android.model.editItem
+import com.deappje.android.model.locationFix
 import com.deappje.android.model.openPool
 import com.deappje.android.model.post
 import com.deappje.android.model.react
@@ -43,6 +49,7 @@ import com.deappje.android.model.saveVenue
 import com.deappje.android.model.sendMessage
 import com.deappje.android.model.setCover
 import com.deappje.android.model.setRole
+import com.deappje.android.model.shareLocation
 import com.deappje.android.model.showSection
 import com.deappje.android.model.toggleItem
 import com.deappje.android.model.vote
@@ -138,10 +145,11 @@ object PreviewWorld {
 
     private fun AppModel.coreOf(): Core = cores.getValue(this)
 
-    private suspend fun model(core: Core): AppModel =
+    private suspend fun model(core: Core, positioning: Positioning? = null): AppModel =
         AppModel(
             core, ORIGIN, "preview", "software X25519 (the preview's)",
             images = BitmapCodec, preferences = MemoryPreferences(), now = clock::nowMs, phoneCalendar = ProviderCalendar(context),
+            positioning = positioning,
         ).also {
             cores[it] = core
             it.start()
@@ -149,11 +157,16 @@ object PreviewWorld {
 
     private lateinit var context: Context
 
+    /** The first phone's model, which the emulator's own positioning hands its fixes to. */
+    private lateinit var first: AppModel
+
     private suspend fun seed(): Seeded {
         val (anna, bob, carol) = Triple(user(1), user(2), user(3))
         val mine = core(anna)
-        val me = model(mine)
-        val theirs = model(core(bob))
+        // The first phone shares from the emulator's positioning, the app's own service (`adb emu geo fix` moves it);
+        // the second one's position is made up.
+        val me = model(mine, PlatformPositioning(context) { block -> run(first, block) }).also { first = it }
+        val theirs = model(core(bob), MemoryPositioning())
         val viewer = model(core(carol))
 
         // The group, and the other two joining through invites the first one approves.
@@ -317,6 +330,11 @@ object PreviewWorld {
         me.setRole(carol, "viewer")
         clock.advance(72 * HOUR)
         clock.live = true
+
+        // Bob shares his position for the next 8 hours, from a made-up place: the others' members page says so.
+        theirs.open(Screen.Group(g))
+        theirs.shareLocation(ShareFor.EightHours)
+        theirs.locationFix(Fix(52.3731, 4.8922, 12.0, clock.nowMs()))
         for (app in listOf(theirs, viewer, me)) app.refresh()
         me.open(Screen.Groups)
         viewer.open(Screen.Groups)
