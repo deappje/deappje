@@ -152,8 +152,14 @@ browser of another project being admitted to its bucket.
   non-extractable key, OPFS and a worker still wait on the core's seams.
 - Android: Compose is not rendered in tests (the model is tested, the preview APK is
   looked at); push has never met a real Firebase project.
-- iOS: no full-size photo is kept, so the phone can put back a ticket the bucket lost but
-  not a photo; push needs the entitlement a provisioning profile brings.
+- iOS: (2026-12-24) uses all of the core's new interface above: live location shared from a
+  group's menu for 15 minutes, an hour or 8 hours, with the notice and a Stop under every
+  screen, `CLLocationManager` in the background only while a share runs, and the others'
+  positions as text on the members screen until the map (F99); `failures` read by kind,
+  `unreachable` shown as offline; the sign-in service away said as such, with a retry; a
+  refused note's text; `NewerObject` in words. Left: no full-size photo is kept, so the phone
+  can put back a ticket the bucket lost but not a photo; push needs the entitlement a
+  provisioning profile brings; the background positioning was seen on the simulator only.
 - All three: a look on real phones. The camera, a scan between two devices, a real push,
   the share targets and how reactions look were seen on no hardware.
 
