@@ -28,11 +28,20 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Silent pushes (core/AGENTS.md, "Wake-ups") reach the app in the background. -->
+	<!-- Silent pushes (core/AGENTS.md, "Wake-ups") reach the app in the
+	     background; a share of the position runs on with the screen off
+	     (08-map.md, L9), and only while it runs: the app allows background
+	     updates when a share starts and takes that back when it ends. -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>location</string>
 	</array>
+	<!-- Asked the first time a person shares their position with a group.
+	     When In Use is all deappje asks for: a share started in the app
+	     goes on in the background with the system's blue indicator. -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>When you share your location with a group, for 15 minutes, an hour or 8 hours as you choose, deappje sends where this phone is to that group's members and nobody else, encrypted end to end, also while the app is in the background. It stops at the end you picked, or when you stop it.</string>
 	<!-- The camera opens only when a person chooses "Take a photo" or "Scan a
 	     device's QR". The library needs no permission: PhotosPicker hands over
 	     what was picked. -->

@@ -50,6 +50,9 @@ public final class AppModel: WakeUpTarget {
     /// The groups' calendars copied into the phone's own, where its
     /// person turned that on.
     public let calendarMirror: CalendarMirror
+    /// This phone's live location: the shares that run and the
+    /// positioning that follows them.
+    public let positions: PositionSharing
     public private(set) var state: State = .starting
     /// The groups, as the last `knownGroups` had them: from the server, or as this phone last heard them.
     public private(set) var groups: [GroupView] = []
@@ -145,13 +148,17 @@ public final class AppModel: WakeUpTarget {
     private var registered = false
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
-    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil, deviceCalendar: DeviceCalendar? = nil) {
+    /// `positionSource` is the phone's positioning (memory when none is
+    /// given), `clock` the one the core reads (the system's when none is).
+    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil, deviceCalendar: DeviceCalendar? = nil, positionSource: PositionSource? = nil, clock: Clock? = nil) {
         let preferences = preferences ?? Preferences()
         self.core = core
         self.browser = browser
         self.preferences = preferences
         self.pinned = pinned ?? MemoryFiles()
         calendarMirror = CalendarMirror(core: core, device: deviceCalendar ?? MemoryDeviceCalendar(), preferences: preferences)
+        positions = clock.map { PositionSharing(core: core, source: positionSource ?? MemoryPositionSource(), clock: $0) } ?? PositionSharing(core: core, source: positionSource ?? MemoryPositionSource())
+        positions.sync = { [weak self] in await self?.sync() }
     }
 
     // MARK: Session
@@ -248,6 +255,9 @@ public final class AppModel: WakeUpTarget {
         await register()
         registerForPush?()
         await loadGone()
+        // A share that ran when the app last stopped runs on, with the
+        // positioning, until its end.
+        await positions.refresh()
         if activate {
             await activated()
         }
@@ -297,6 +307,8 @@ public final class AppModel: WakeUpTarget {
     /// nobody is signed in, and the screens show nobody's groups.
     private func sessionEnded() async {
         deactivated()
+        // Nobody's position is sent for a session that is over.
+        await positions.stopAll()
         forget()
         lastError = ErrorText.describe(CoreError.NotSignedIn)
     }
@@ -316,11 +328,18 @@ public final class AppModel: WakeUpTarget {
         pending = []
         offline = false
         lastError = nil
+        positions.problem = nil
     }
 
-    /// Ends the session and forgets what the screens showed.
+    /// Ends the session and forgets what the screens showed. A share that
+    /// runs stops first, and its position is taken down while the session
+    /// still can (the core keeps a share across a sign-out).
     public func signOut() async {
         deactivated()
+        if !positions.shares.isEmpty {
+            await positions.stopAll()
+            await sync()
+        }
         // A signed-out phone is woken for nobody: the token is cleared
         // while the session still can (an empty token clears).
         try? await core.setPushToken(provider: "apns", token: "")
@@ -413,6 +432,9 @@ public final class AppModel: WakeUpTarget {
                 report(error)
             }
         }
+        // The shares follow whatever the sync did: one it ended at its end
+        // (`sharingEnded`), a group that is gone, a writer made a viewer.
+        await positions.refresh()
     }
 
     /// What the banner says when a sync went through for some groups and
@@ -438,6 +460,27 @@ public final class AppModel: WakeUpTarget {
         return groupsFresh
             ? "Offline. What you write is kept and sent when the connection is back."
             : "Offline. This is what the phone last heard. What you write is kept and sent when the connection is back."
+    }
+
+    /// One line of the notice every screen shows while this phone shares
+    /// its position: the group, and when the share ends.
+    public struct SharingLine: Identifiable, Equatable, Sendable {
+        public let groupId: Uuid
+        /// The group's name, where the phone knows it.
+        public let groupName: String
+        public let text: String
+
+        public var id: Uuid { groupId }
+    }
+
+    /// The notice while this phone shares its position, a line per group;
+    /// empty when it shares nowhere.
+    public var sharingLines: [SharingLine] {
+        let now = positions.nowMs
+        return positions.shares.map { share in
+            let name = groupNames[share.groupId] ?? "a group"
+            return SharingLine(groupId: share.groupId, groupName: name, text: "Sharing your location with \(name) until \(PositionSharing.endText(share.untilMs, now: now)).")
+        }
     }
 
     /// What a sync did that is not on any screen by itself: said once, in
@@ -749,6 +792,7 @@ public final class AppModel: WakeUpTarget {
             try await core.deleteGroup(groupId: groupId)
             lastError = nil
             await loadGroups()
+            await positions.refresh()
             return true
         } catch {
             report(error)
@@ -767,6 +811,8 @@ public final class AppModel: WakeUpTarget {
             return false
         }
         preferences.goneGroups = []
+        // Every group went from this phone, and every share with it.
+        await positions.refresh()
         state = .signedOut
         groups = []
         groupNames = [:]
@@ -803,6 +849,8 @@ public final class AppModel: WakeUpTarget {
             try await core.leaveGroup(groupId: groupId)
             lastError = nil
             await loadGroups()
+            // A share there ended with the group.
+            await positions.refresh()
             return true
         } catch {
             report(error)
