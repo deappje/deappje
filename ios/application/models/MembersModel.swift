@@ -53,6 +53,38 @@ public final class MembersModel: SectionModel {
 
     /// The devices that hold the group's keys, as the server lists them.
     public private(set) var devices: [DeviceView] = []
+
+    /// A member who shares their position in the group now, as the
+    /// screen says it until the map shows it: who, how long ago the
+    /// position was taken and until when. Never where.
+    public struct SharedPosition: Identifiable, Equatable, Sendable {
+        public let userId: Uuid
+        public let name: String
+        /// How old the position is, as the core counts it.
+        public let ageMs: Int64
+        /// When their sharing ends.
+        public let untilMs: Int64
+
+        public var id: Uuid { userId }
+    }
+
+    /// The positions the core has to show now (`liveLocations`): none past
+    /// its end, read again with every load.
+    public private(set) var positions: [LiveLocation] = []
+    /// When `positions` were read, on the core's clock: what "until" is
+    /// said against.
+    public private(set) var positionsReadAtMs: Int64 = 0
+
+    /// The other members who share their position here, by name. One's
+    /// own sharing is the notice's.
+    public var sharedPositions: [SharedPosition] {
+        positions.filter { !$0.mine }.map { SharedPosition(userId: $0.userId, name: name(of: $0.userId), ageMs: $0.ageMs, untilMs: $0.untilMs) }
+    }
+
+    /// What the screen says of one: how long ago, and until when.
+    public func said(_ position: SharedPosition) -> String {
+        "Position taken \(PositionSharing.ageText(position.ageMs)), shared until \(PositionSharing.endText(position.untilMs, now: positionsReadAtMs))."
+    }
     /// The members of the parent group who are not in this subgroup yet,
     /// each with the name they have in the parent: who an admin can add.
     public private(set) var candidates: [(userId: Uuid, name: String?)] = []
@@ -67,6 +99,10 @@ public final class MembersModel: SectionModel {
 
     public override func load() async {
         await super.load()
+        positions = await core.liveLocations(groupId: groupId)
+        // The positions' ages are the core's at this moment: the end is
+        // said against the same moment.
+        positionsReadAtMs = (positions.first.map { $0.recordedAtMs + $0.ageMs }) ?? 0
         await loadMembers()
         if let mine = members.first(where: { $0.userId == userId }) {
             context.role = mine.role
