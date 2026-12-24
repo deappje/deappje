@@ -178,12 +178,48 @@ public final class AppModel: WakeUpTarget {
             }
         } catch {
             state = .signedOut
-            report(error)
+            if ErrorText.isOutage(error) {
+                // A session this phone never heard the owner of, and the
+                // sign-in service away: asking it again is the retry.
+                cannotReachSignIn(retry: .session)
+            } else {
+                report(error)
+            }
         }
+    }
+
+    /// What the sign-in screen tries again after the sign-in service could
+    /// not be reached: asking about the kept session, or the sign-in.
+    public enum SignInRetry: Equatable, Sendable {
+        case session
+        case login
+    }
+
+    /// Set while the sign-in service could not be reached: the screen says
+    /// so, never as a failed sign-in, and offers to try again.
+    public private(set) var signInRetry: SignInRetry?
+
+    /// Tries again what the sign-in service did not answer.
+    public func retrySignIn() async {
+        let retry = signInRetry
+        signInRetry = nil
+        lastError = nil
+        switch retry {
+        case .session:
+            await start()
+        case .login, nil:
+            await signIn()
+        }
+    }
+
+    private func cannotReachSignIn(retry: SignInRetry) {
+        signInRetry = retry
+        lastError = ErrorText.signInUnreachable
     }
 
     /// Sign in with Basable: the browser, then the code to the core.
     public func signIn() async {
+        signInRetry = nil
         do {
             let start = try await core.startLogin(returnTo: AppCore.loginReturnUrl)
             guard let url = URL(string: start.browserUrl) else { throw LoginError.badUrl(start.browserUrl) }
@@ -196,13 +232,18 @@ public final class AppModel: WakeUpTarget {
         } catch LoginError.cancelled {
             return
         } catch {
-            report(error)
+            if ErrorText.isOutage(error) {
+                cannotReachSignIn(retry: .login)
+            } else {
+                report(error)
+            }
         }
     }
 
     private func signedIn(_ identity: Identity, fresh: Bool, activate: Bool = true) async {
         state = .signedIn(userId: identity.id)
         sessionFresh = fresh
+        signInRetry = nil
         lastError = nil
         await register()
         registerForPush?()

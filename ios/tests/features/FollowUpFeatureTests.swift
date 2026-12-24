@@ -196,7 +196,8 @@ final class FollowUpFeatureTests: XCTestCase {
         world.server.setOffline(offline: false)
 
         // A phone that never heard who its session is, and cannot ask, is
-        // nobody's: the sign-in screen, with the core's reason under it.
+        // nobody's: the sign-in screen, saying the sign-in service cannot
+        // be reached (never that a sign-in failed), with a retry.
         let (userC, _, _) = world.users()
         let c = try await world.phone(userC)
         world.server.signIn(token: "tok-never-answered", userId: userC)
@@ -205,12 +206,47 @@ final class FollowUpFeatureTests: XCTestCase {
         let unknown = await started(world.restarted(c))
         XCTAssertEqual(unknown.state, .signedOut)
         XCTAssertEqual(unknown.groupRows, [])
-        XCTAssertNotNil(unknown.lastError)
-        // Asked again with the server there, the same session signs in.
+        XCTAssertEqual(unknown.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(unknown.signInRetry, .session)
+        // Tried again while nobody answers: the same.
+        await unknown.retrySignIn()
+        XCTAssertEqual(unknown.state, .signedOut)
+        XCTAssertEqual(unknown.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(unknown.signInRetry, .session)
+        // Tried again with the server there, the same session signs in.
         world.server.setOffline(offline: false)
-        let known = await started(world.restarted(c))
-        XCTAssertEqual(known.state, .signedIn(userId: userC))
-        XCTAssertNil(known.lastError)
+        await unknown.retrySignIn()
+        unknown.deactivated()
+        XCTAssertEqual(unknown.state, .signedIn(userId: userC))
+        XCTAssertNil(unknown.lastError)
+        XCTAssertNil(unknown.signInRetry)
+    }
+
+    func testTheSignInServiceAwayIsNoFailedSignIn() async throws {
+        // Signed out, the sign-in service away: the screen says it cannot
+        // be reached and offers to try again; nothing says signing in failed.
+        let nobody = await started(world.anonymous())
+        XCTAssertEqual(nobody.screen, .signIn)
+        world.server.setOutageOf(part: .kratos, outage: true)
+        await nobody.signIn()
+        XCTAssertEqual(nobody.state, .signedOut)
+        XCTAssertEqual(nobody.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(nobody.signInRetry, .login)
+        XCTAssertFalse(nobody.lastError?.contains("failed") ?? true)
+        // The same with no network at all.
+        world.server.setOutageOf(part: .kratos, outage: false)
+        world.server.setOffline(offline: true)
+        await nobody.retrySignIn()
+        XCTAssertEqual(nobody.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(nobody.signInRetry, .login)
+        // Back: the retry starts the sign-in again. The model server has no
+        // login flow, so this one fails as a sign-in, said as one, and no
+        // retry is offered for it.
+        world.server.setOffline(offline: false)
+        await nobody.retrySignIn()
+        XCTAssertNil(nobody.signInRetry)
+        let said = try XCTUnwrap(nobody.lastError)
+        XCTAssertTrue(said.hasPrefix("Signing in failed"), said)
     }
 
     func testF19AsLastHeard() async throws {

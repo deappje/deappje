@@ -34,6 +34,11 @@ public enum ErrorText {
         }
     }
 
+    /// What the sign-in screen says when the sign-in service cannot be
+    /// reached (`Api` with `unavailable` from the sign-in calls): nobody
+    /// answered, so nothing about the sign-in itself failed.
+    public static let signInUnreachable = "The sign-in service cannot be reached. Check that this phone is online, then try again."
+
     /// One part of a sync that did not go, in words, for the group it was
     /// in (nil when it was for no group). Nil for an unreachable server:
     /// that is the offline state, which the footer says, not an error.
