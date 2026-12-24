@@ -24,11 +24,12 @@ export function mediaType(type: string): string {
  * needs no network: the next sync uploads it, and until then the photo
  * shows as waiting. The reference carries the file's name and type, so
  * whoever shows it reads them instead of guessing from the bytes. A photo
- * whose file could not be attached is taken back.
+ * whose file could not be attached is taken back. When the camera wrote
+ * when it was taken, the value says it (`taken_at`); otherwise it is unset.
  */
 export async function addPhoto(core: Core, groupId: string, parentId: string, file: Blob, quality: Quality, raster: Raster, caption = ""): Promise<string> {
-  const { full, width, height, thumbnail } = await prepare(file, quality, raster);
-  const fields: Fields["Photo"] = { width, height, caption, thumbnail: Array.from(thumbnail) };
+  const { full, width, height, thumbnail, takenAtMs } = await prepare(file, quality, raster);
+  const fields: Fields["Photo"] = { width, height, caption, thumbnail: Array.from(thumbnail), ...(takenAtMs === undefined ? {} : { taken_at: takenAtMs }) };
   const id = await core.createObject(groupId, parentId, body("Photo", fields));
   try {
     const picked = file instanceof File ? file.name : "";

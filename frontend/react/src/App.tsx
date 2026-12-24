@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Auth } from "./Auth";
-import { type Client, COOKIE_SESSION, type CoreModule, describeError, type Identity, isRemembered, openClient, setRemembered, SIGN_OUT_URL } from "./core";
+import { type Client, COOKIE_SESSION, type CoreModule, describeError, type Identity, isRemembered, isUnreachable, openClient, setRemembered, SIGN_OUT_URL } from "./core";
 import { useLinkClick, useLocation, navigate } from "./router";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
@@ -41,8 +41,14 @@ const PENDING_JOIN = "deappje.pending-join";
  */
 async function openBrowser(module: CoreModule, remember: boolean): Promise<Session> {
   const client = await openClient(module, { remember, origin: window.location.origin });
-  await client.core.setSessionToken(COOKIE_SESSION);
-  return sessionOf(client);
+  try {
+    await client.core.setSessionToken(COOKIE_SESSION);
+    return await sessionOf(client);
+  } catch (e) {
+    // Nobody holds this client: a retry opens another over the same store.
+    client.dispose();
+    throw e;
+  }
 }
 
 /**
@@ -53,7 +59,9 @@ async function openBrowser(module: CoreModule, remember: boolean): Promise<Sessi
 export function App({ module, open = openBrowser, leave = (url) => window.location.assign(url) }: { module: CoreModule; open?: (module: CoreModule, remember: boolean) => Promise<Session>; leave?: (url: string) => void }) {
   const [remember, setRemember] = useState(isRemembered);
   const [session, setSession] = useState<Session | undefined>();
-  const [failure, setFailure] = useState<string | undefined>();
+  const [failure, setFailure] = useState<unknown>();
+  // Bumped by "Try again": the core is opened once more.
+  const [attempt, setAttempt] = useState(0);
   const location = useLocation();
   const onLink = useLinkClick();
 
@@ -61,6 +69,7 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
     let cancelled = false;
     let opened: Client | undefined;
     setSession(undefined);
+    setFailure(undefined);
     open(module, remember).then(
       (s) => {
         if (cancelled) {
@@ -76,13 +85,13 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
           navigate(pending, true);
         }
       },
-      (e: unknown) => !cancelled && setFailure(describeError(e)),
+      (e: unknown) => !cancelled && setFailure(e ?? "The app did not open."),
     );
     return () => {
       cancelled = true;
       opened?.dispose();
     };
-  }, [module, remember, open]);
+  }, [module, remember, open, attempt]);
 
   const signedIn = session?.identity !== undefined;
   const sync = useSync(session?.client, signedIn);
@@ -150,11 +159,22 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
       </Shell>
     );
   }
-  if (failure) {
+  if (failure !== undefined) {
+    // Nobody answered for the sign-in (the network, or the service behind the proxy): no login failed, so none is said to.
+    const unreachable = isUnreachable(failure);
     return (
       <Shell signedIn={false} onLink={onLink}>
         <h1>deappje</h1>
-        <p className="notice-error">{failure}</p>
+        <p className="notice-error" role="alert">
+          {unreachable ? "The sign-in service cannot be reached, so this browser cannot tell who is signed in. Check the connection and try again." : describeError(failure)}
+        </p>
+        {unreachable && (
+          <p>
+            <button type="button" onClick={() => setAttempt((n) => n + 1)}>
+              Try again
+            </button>
+          </p>
+        )}
       </Shell>
     );
   }
@@ -199,6 +219,9 @@ export function Screens({ client, identity, sync, remember, onRemember, onSignOu
   return <Groups client={client} sync={sync} />;
 }
 
+/** What being offline means, where the indicator says it. */
+export const OFFLINE = "The server could not be reached. What is written here waits and goes with the next sync that gets through.";
+
 /** The frame of every screen: the brand, the navigation and, signed in, the sync indicator. */
 export function Shell({ children, signedIn, onLink, syncing, syncError, offline, notices }: { children: React.ReactNode; signedIn: boolean; onLink: ReturnType<typeof useLinkClick>; syncing?: boolean; syncError?: string; offline?: boolean; notices?: React.ReactNode }) {
   return (
@@ -219,7 +242,7 @@ export function Shell({ children, signedIn, onLink, syncing, syncError, offline,
               <a href="/browser" onClick={onLink}>
                 This browser
               </a>
-              <span className="sync" title={syncError}>
+              <span className="sync" title={[offline && OFFLINE, syncError].filter(Boolean).join(" ") || undefined}>
                 {syncing ? "syncing…" : offline ? "offline" : syncError ? "sync failed" : ""}
               </span>
             </>

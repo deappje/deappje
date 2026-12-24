@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { OFFLINE } from "./App";
 import { body, type Fields } from "./core/objects";
 import { addMember, fields, HOUR_MS, newGroup, ofType, syncAll, World } from "./core/testing";
 import { createWithPhotos } from "./media/attach";
 import { QUALITIES, THUMBNAIL_MAX_BYTES } from "./media/image";
 import { setDeviceQuality, setGroupQuality } from "./media/quality";
-import { fixedImage, readEncoded, sampleAt, testRaster } from "./media/testing";
+import { fixedImage, jpegWithExif, PLAIN_JPEG, readEncoded, sampleAt, testRaster } from "./media/testing";
 import { supplyWanted } from "./report";
-import { focus, indicator, leave, open, PNG } from "./screens/testing";
+import { when } from "./screens/group/parts";
+import { focus, go, indicator, leave, open, PNG } from "./screens/testing";
 
 // Feature suite, F88 (docs/01-deappje/03-testing.md): media. The picker
 // is the platform's and is not driven: the scenario starts where it ends,
@@ -137,9 +139,9 @@ describe("media", () => {
     fireEvent.change(screen.getByLabelText("Photos"), { target: { files: [fixedImage(50, 50)] } });
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
     const stuck = within((await screen.findByText("while the bucket is down", { selector: "p.text" })).closest("li") as HTMLElement);
-    // The sync says what did not go, and why; the photo is on the screen all the same, waiting.
-    await waitFor(() => expect(indicator().textContent).toBe("sync failed"));
-    expect(indicator().getAttribute("title")).toMatch(/unavailable/);
+    // The bucket could not be reached, which is being offline and no failure; the photo is on the screen all the same, waiting.
+    await waitFor(() => expect(indicator().textContent).toBe("offline"));
+    expect(indicator().getAttribute("title")).toBe(OFFLINE);
     expect(stuck.getByRole("img", { name: "Photo" })).toBeDefined();
     const held = (await ofType(a, g, "Photo")).find((p) => p.pending)!;
     expect(world.server.hasBlob(`g/${g}/o/${held.id}/full`)).toBe(false);
@@ -155,6 +157,45 @@ describe("media", () => {
     expect(readEncoded(await b.core.downloadFile(g, waiting.id, theirs.full!))).toMatchObject({ width: 100, height: 100 });
     expect((await ofType(b, g, "Post")).map((p) => (p.body.fields as Fields["Post"]).text).sort()).toEqual(["as it is", "not a picture", "the harbour", "two more", "while the bucket is down"]);
     expect(await ofType(b, g, "Photo")).toHaveLength(6);
+    a.dispose();
+    b.dispose();
+  });
+
+  it("F88 when a photo was taken: read from what the camera wrote into the picked JPEG before it is resized, at its offset, and unset for a file that does not say; every member reads it", async () => {
+    const { A, B } = world.users();
+    const a = await world.browser(A);
+    const b = await world.browser(B);
+    const g = await newGroup(a, "Taken");
+    await addMember(a, b, g);
+    const album = await a.core.createObject(g, undefined, body("Album", { title: "Trip" }));
+    await syncAll(a, b);
+    open(a, `/g/${g}/photos/${album}`, testRaster());
+    await screen.findByText("No photos in this album yet.");
+
+    // Two real JPEGs, at the default quality (re-encoded, which drops what the camera wrote): one says when, the other nothing.
+    const camera = new File([jpegWithExif({ taken: "2026:07:14 18:05:09", offset: "+02:00" })], "harbour.jpg", { type: "image/jpeg" });
+    const plain = new File([PLAIN_JPEG], "plain.jpg", { type: "image/jpeg" });
+    fireEvent.change(screen.getByLabelText("Add photos"), { target: { files: [camera, plain] } });
+    await waitFor(() => expect(screen.getAllByRole("img", { name: "Photo" })).toHaveLength(2));
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    await waitFor(async () => expect((await ofType(a, g, "Photo")).every((p) => !p.pending)).toBe(true));
+    const byName = async (x: typeof a, name: string) => fields<Fields["Photo"]>((await ofType(x, g, "Photo")).find((p) => fields<Fields["Photo"]>(p).full?.name === name));
+    const taken = Date.UTC(2026, 6, 14, 16, 5, 9);
+    expect(await byName(a, "harbour.jpg")).toMatchObject({ width: 8, height: 6, taken_at: taken });
+    expect((await byName(a, "plain.jpg")).taken_at).toBeUndefined();
+    // The value carries it to the others: the file they get no longer says.
+    await b.core.sync();
+    expect((await byName(b, "harbour.jpg")).taken_at).toBe(taken);
+    expect((await byName(b, "plain.jpg")).taken_at).toBeUndefined();
+
+    // At full size the photo says when it was taken; the other says nothing of it.
+    const photos = await ofType(a, g, "Photo");
+    const id = (name: string) => photos.find((p) => fields<Fields["Photo"]>(p).full?.name === name)!.id;
+    go(`/g/${g}/photos/${album}/${id("harbour.jpg")}`);
+    await screen.findByText(`Taken ${when(taken)}`);
+    go(`/g/${g}/photos/${album}/${id("plain.jpg")}`);
+    await screen.findByRole("button", { name: "Add a caption" });
+    expect(screen.queryByText(/^Taken /)).toBeNull();
     a.dispose();
     b.dispose();
   });

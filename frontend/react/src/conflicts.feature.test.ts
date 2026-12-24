@@ -86,7 +86,7 @@ describe("conflicts", () => {
     expect(report.edits_dropped).toEqual([{ group_id: g, object_id: p }]);
     expect(report.changed).toContain(g);
     expect(report.invalid).toEqual([]);
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
     expect(await b.core.readObject(g, p)).toBeUndefined();
     expect((await b.core.listObjects(g)).map((o) => o.id)).not.toContain(p);
     // Nothing of it comes back: a further sync on either side changes nothing.
@@ -109,11 +109,11 @@ describe("conflicts", () => {
     await a.core.sync();
     const parked = await b.core.sync();
     expect(parked.invalid).toEqual([{ group_id: g, object_id: ev, reason: "the event ends before it starts" }]);
-    expect(parked.failed).toEqual([]);
+    expect(parked.failures).toEqual([]);
     // Parked: B shows the merged result as pending; a further sync pushes
     // nothing of it (the report names it once, at the rebase).
     expect(await b.core.readObject(g, ev)).toMatchObject({ pending: true, body: event({ ...base, starts: 1500, ends: 1200 }) });
-    expect((await b.core.sync()).failed).toEqual([]);
+    expect((await b.core.sync()).failures).toEqual([]);
     expect((await b.core.readObject(g, ev))?.pending).toBe(true);
     await a.core.sync();
     expect(fields<Event>(await a.core.readObject(g, ev))).toEqual({ ...base, starts: 1500 });

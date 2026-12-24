@@ -70,7 +70,7 @@ describe("session and device", () => {
     expect((await again.core.listGroups()).find((x) => x.id === g)).toEqual({ id: g, holds_keys: true, phase: "holder", role: "admin" });
     // And it goes on as that device: a sync changes nothing, a post lands.
     const report = await again.core.sync();
-    expect(report).toMatchObject({ keys_received: [], started_over: [], failed: [] });
+    expect(report).toMatchObject({ keys_received: [], started_over: [], failures: [] });
     await post(again, g, "after the reopen");
     await again.core.sync();
     expect(await again.core.listObjects(g)).toHaveLength(3);
@@ -110,7 +110,7 @@ describe("session and device", () => {
     world.server.setOutage(false);
     const report = await a.core.sync();
     expect(report.changed).toEqual([g]);
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
     const landed = await a.core.readObject(g, p);
     expect(landed).toMatchObject({ pending: false, body: { type: "Post", fields: { text: "written offline" } } });
     expect(landed!.seq).toBeGreaterThan(0);

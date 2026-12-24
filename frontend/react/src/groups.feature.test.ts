@@ -24,7 +24,7 @@ describe("groups and membership", () => {
     expect(await a.core.readObject(g, profileId)).toMatchObject({ pending: true, seq: 0, author: A, body: profile("Us", "the three of us") });
     const report = await a.core.sync();
     expect(report.changed).toContain(g);
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
     expect((await a.core.listGroups()).find((x) => x.id === g)).toEqual({ id: g, holds_keys: true, phase: "holder", role: "admin" });
     // The creator is an admin, holding key 1.
     const members = await a.core.listMembers(g);
@@ -76,7 +76,7 @@ describe("groups and membership", () => {
     const report = await b.core.sync();
     expect(report.keys_received).toEqual([g]);
     expect(report.changed).toContain(g);
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
     expect((await b.core.listGroups()).find((x) => x.id === g)).toEqual({ id: g, holds_keys: true, phase: "holder", role: "member" });
     const seen = await b.core.readObject(g, p);
     expect(seen).toMatchObject({ id: p, author: A, pending: false, body: { type: "Post", fields: { text: "hello" } } });
@@ -113,7 +113,7 @@ describe("groups and membership", () => {
     expect(before.every((o) => !o.pending)).toBe(true);
     const idle = await b.core.sync();
     expect(idle.changed).not.toContain(g);
-    expect(idle.failed).toEqual([]);
+    expect(idle.failures).toEqual([]);
     await a.core.sync();
     expect(await ofType(a, g, "Post")).toEqual([]);
 
@@ -126,7 +126,7 @@ describe("groups and membership", () => {
     const p = await post(b, g, "a viewer's post");
     expect((await b.core.readObject(g, p))?.pending).toBe(true);
     const landed = await b.core.sync();
-    expect(landed.failed).toEqual([]);
+    expect(landed.failures).toEqual([]);
     expect(landed.changed).toContain(g);
     expect((await b.core.readObject(g, p))?.pending).toBe(false);
     await a.core.sync();
@@ -166,7 +166,7 @@ describe("groups and membership", () => {
     // A2 receives the new generation and reads what A wrote under it.
     const rotated = await a2.core.sync();
     expect(rotated.keys_received).toEqual([g]);
-    expect(rotated.failed).toEqual([]);
+    expect(rotated.failures).toEqual([]);
     expect(a2.storage.keys(`k/${g}/`)).toEqual([`k/${g}/1`, `k/${g}/2`]);
     expect(await a2.core.readObject(g, after)).toMatchObject({ author: A, body: { type: "Post", fields: { text: "after" } } });
     expect(await a2.core.listObjects(g)).toEqual(await a.core.listObjects(g));
@@ -191,7 +191,7 @@ describe("groups and membership", () => {
     expect((await a.core.listMembers(g)).map((m) => m.user_id)).toEqual([A]);
     const report = await b.core.sync();
     expect(report.changed).not.toContain(g);
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
     // What B wrote stays with the group.
     await a.core.sync();
     expect(await a.core.readObject(g, bp)).toMatchObject({ author: B });
@@ -247,7 +247,7 @@ describe("groups and membership", () => {
     await a.core.sync();
     const rebased = await b.core.sync();
     expect(rebased.invalid).toEqual([]);
-    expect(rebased.failed).toEqual([]);
+    expect(rebased.failures).toEqual([]);
     await a.core.sync();
     const merged = profile("Us two", "a description");
     expect((await a.core.readObject(g, pid))?.body).toEqual(merged);

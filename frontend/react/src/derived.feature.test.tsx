@@ -677,28 +677,33 @@ describe("derivations on the screens", () => {
     done();
   });
 
-  it("F44 refused for good: a write the server does not take is told with the person's words, and is undone here", async () => {
+  it("F44 refused for good: a write the server does not take is told with the person's words, a note's writing with the note's text, and is undone here", async () => {
     const { a, b, g, B, done } = await pair("Refused");
     const list = await b.core.createObject(g, undefined, body("TodoList", { title: "Shopping" }));
     const mine = await post(b, g, "a post of Bob's");
-    await syncAll(b, a);
+    const note = await a.core.createObject(g, undefined, body("Note", { title: "Packing" }));
+    await a.core.saveNote(g, note, "tent");
+    await syncAll(a, b, a);
     open(b, `/g/${g}`);
     await screen.findByText("a post of Bob's");
-    // Written while still a member, not sent yet: a new post, a change of the list's title, a delete of his own post.
+    // Written while still a member, not sent yet: a new post, a change of the list's title, a delete of his own post, writing in Anna's note.
     await post(b, g, "written just before");
     await b.core.editObject(g, list, body("TodoList", { title: "Groceries" }));
     await b.core.deleteObject(g, mine);
+    expect(await b.core.saveNote(g, note, "tent\nstove and two mugs")).toBe(true);
     await a.core.setMemberRole(g, B, "viewer");
     focus();
-    await waitFor(() => expect(notices()).toHaveLength(3));
-    // Each is told with what it was and, where there were any, the words that did not go.
-    expect(notices().sort()).toEqual(
-      [
+    await waitFor(() => expect(notices()).toHaveLength(4));
+    // Each is told with what it was and, where there were any, the words that did not go: for the note, its text as Bob had it.
+    expect(notices()).toEqual(
+      expect.arrayContaining([
         expect.stringMatching(/^What you wrote in Refused was not accepted \(.+\), and is not there any more: “written just before”$/),
+        expect.stringMatching(/^What you wrote in Refused was not accepted \(.+\), and is not there any more: “tent\nstove and two mugs”$/),
         expect.stringMatching(/^Your change in Refused was not accepted \(.+\), and is not there any more: “Groceries”$/),
         expect.stringMatching(/^Your delete in Refused was not accepted \(.+\): it is back\.$/),
-      ].sort(),
+      ]),
     );
+    expect(await b.core.readNote(g, note)).toBe("tent");
     // What the browser holds is what the server has: nothing waits, the post is back, the new one is gone.
     await waitFor(() => expect(screen.getByText("a post of Bob's")).toBeDefined());
     expect(screen.queryByText("written just before")).toBeNull();

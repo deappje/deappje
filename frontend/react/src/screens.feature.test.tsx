@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { Shell } from "./App";
+import { App, OFFLINE, sessionOf, Shell } from "./App";
 import type { ObjectBody } from "./core";
 import { body } from "./core/objects";
 import { addMember, failure, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
@@ -170,7 +170,34 @@ describe("screens", () => {
     b.dispose();
   });
 
-  it("F64 sync indicator: an outage shows the offline state and clears when the server is back", async () => {
+  it("F60 sign-in with nobody answering for it: said as the service out of reach with a retry, never as a failed login", async () => {
+    const { A } = world.users();
+    // A browser with a session the device never heard the identity of: only the sign-in service can say who it is.
+    const a = world.anonymous();
+    world.server.signIn("tok-unanswered", A);
+    await a.core.setSessionToken("tok-unanswered");
+    world.server.setOutageOf("kratos", true);
+    expect(await failure(a.core.knownSession())).toMatchObject({ kind: "api", code: "unavailable" });
+    window.history.replaceState(null, "", "/");
+    render(<App module={world.module} open={async () => sessionOf(a.client)} leave={() => {}} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("The sign-in service cannot be reached, so this browser cannot tell who is signed in. Check the connection and try again.");
+    expect(alert.textContent).not.toMatch(/sign-in failed|login|unavailable/i);
+    expect(screen.queryByRole("link", { name: "Sign in with Basable" })).toBeNull();
+    // Still out of reach: the same words again.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/^The sign-in service cannot be reached/));
+    // Back: the retry signs in, and the groups screen is there.
+    world.server.setOutageOf("kratos", false);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("No groups yet. Create one, or paste an invite link.");
+    expect(screen.getByRole("link", { name: "Approvals" })).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((await a.core.knownSession())?.identity.id).toBe(A);
+    a.dispose();
+  });
+
+  it("F64 sync indicator: an outage shows the offline state and clears when the server is back; a part of the server out of reach is offline too, not a failure", async () => {
     const { A } = world.users();
     const a = await world.browser(A);
     await newGroup(a, "Flaky");
@@ -181,11 +208,23 @@ describe("screens", () => {
     world.server.setOutage(true);
     focus();
     await waitFor(() => expect(indicator().textContent).toBe("offline"));
-    expect(indicator().getAttribute("title")).toMatch(/unavailable/);
+    expect(indicator().getAttribute("title")).toBe(OFFLINE);
     // What the browser holds stays on the screen.
     expect(screen.getByRole("link", { name: "Flaky" })).toBeDefined();
 
     world.server.setOutage(false);
+    focus();
+    await waitFor(() => expect(indicator().textContent).toBe(""));
+    expect(indicator().getAttribute("title")).toBeNull();
+
+    // Only the relay is down: the groups are listed, the group's log is not reached. The core says unreachable, which is offline.
+    world.server.setOutageOf("relay", true);
+    const report = await a.core.sync();
+    expect(report.failures.map((f) => f.kind)).toContain("unreachable");
+    focus();
+    await waitFor(() => expect(indicator().textContent).toBe("offline"));
+    expect(indicator().getAttribute("title")).toBe(OFFLINE);
+    world.server.setOutageOf("relay", false);
     focus();
     await waitFor(() => expect(indicator().textContent).toBe(""));
     expect(indicator().getAttribute("title")).toBeNull();
@@ -439,7 +478,7 @@ describe("screens", () => {
     expect(await failure(b.core.attachFile(g, photo, "full", Uint8Array.of(1, 2, 3)))).toMatchObject({ kind: "forbidden" });
     // Nothing of theirs waits to be sent, and the group goes on syncing.
     expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
-    expect((await b.core.sync()).failed).toEqual([]);
+    expect((await b.core.sync()).failures).toEqual([]);
 
     // Made a member, the same screens offer what a member may do.
     await a.core.setMemberRole(g, B, "member");

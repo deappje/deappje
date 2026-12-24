@@ -1,4 +1,4 @@
-import type { Client, GoneGroup, ObjectBody, SyncReport } from "./core";
+import type { Client, GoneGroup, ObjectBody, SyncFailure, SyncReport } from "./core";
 import { isClientClosed } from "./core";
 import { keptFile } from "./media/kept";
 
@@ -38,7 +38,8 @@ export function tell(report: SyncReport, nameOf: (groupId: string) => string, st
     add(`swept/${r.group_id}`, `${r.messages === 1 ? "A chat message" : `${r.messages} chat messages`} in ${nameOf(r.group_id)} had been there longer than the group keeps them, and ${r.messages === 1 ? "was" : "were"} deleted.`);
   }
   for (const w of report.writes_refused) {
-    const words = wordsOf(w.body);
+    // A note's writing is bytes in its body: the core gives the note's text with it.
+    const words = w.text?.trim() || wordsOf(w.body);
     // The write left the outbox and what the browser holds is what the server has: the words are kept here to be written again.
     add(`refused/${w.object_id}/${w.write}`, `${WRITES[w.write]} in ${nameOf(w.group_id)} was not accepted (${w.reason})${w.write === "delete" ? ": it is back." : words ? `, and is not there any more: “${words}”` : "."}`);
   }
@@ -48,9 +49,45 @@ export function tell(report: SyncReport, nameOf: (groupId: string) => string, st
   return notices;
 }
 
+/** Whether a sync could not reach the server for some part: that is being offline, not a failure, and the next sync tries again. */
+export function unreachable(report: SyncReport): boolean {
+  return report.failures.some((f) => f.kind === "unreachable");
+}
+
+/**
+ * What a sync could not do, in words, one sentence a failure; nothing for
+ * the parts the server could not be reached for, which the screen shows
+ * as being offline. `nameOf` is what a group is called here.
+ */
+export function failureWords(report: SyncReport, nameOf: (groupId: string) => string): string | undefined {
+  const words = report.failures.flatMap((f) => (f.kind === "unreachable" ? [] : [failureWord(f, nameOf)]));
+  return words.length > 0 ? [...new Set(words)].join(" ") : undefined;
+}
+
+/** One failure in words: what happened, and what comes of it. */
+function failureWord(f: SyncFailure, nameOf: (groupId: string) => string): string {
+  const of = f.group_id ? ` ${nameOf(f.group_id)}` : "";
+  const detail = f.detail ? ` (${f.detail})` : "";
+  switch (f.kind) {
+    case "unreachable":
+      return `The server could not be reached for${of || " the sync"}; the next sync tries again.`;
+    case "server_failed":
+      return `The server failed while syncing${of}; the next sync tries again.`;
+    case "refused":
+      if (f.code === "permission_denied") return `The server did not let this browser sync${of}: you may no longer be in it, or you were signed out.`;
+      if (f.code === "not_found") return `The server does not know${of || " what this browser asked for"} any more.`;
+      return `The server refused part of the sync${of ? ` of${of}` : ""}${detail}.`;
+    case "no_key":
+      return `This browser holds no key of${of || " a group"} yet; a device that holds one approves it.`;
+    case "other":
+      return `Part of the sync${of ? ` of${of}` : ""} did not go${detail}.`;
+  }
+}
+
 /** A group's name as this browser can read it, for a notice. */
 export async function groupNames(client: Client, report: SyncReport): Promise<Map<string, string>> {
-  const ids = new Set([...report.groups_gone, ...report.retention_swept, ...report.writes_refused, ...report.edits_dropped, ...report.invalid].map((x) => x.group_id));
+  const failed = report.failures.flatMap((f) => (f.group_id ? [{ group_id: f.group_id }] : []));
+  const ids = new Set([...report.groups_gone, ...report.retention_swept, ...report.writes_refused, ...report.edits_dropped, ...report.invalid, ...failed].map((x) => x.group_id));
   const names = new Map<string, string>();
   await Promise.all(
     [...ids].map(async (id) => {

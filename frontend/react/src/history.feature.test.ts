@@ -32,7 +32,7 @@ describe("a second device, history and the window", () => {
     const a2 = await world.browser(A);
     const asked = await a2.core.sync();
     expect(asked.keys_received).toEqual([]);
-    expect(asked.failed).toEqual([]);
+    expect(asked.failures).toEqual([]);
     expect((await a2.core.listGroups()).find((x) => x.id === g)).toEqual({ id: g, holds_keys: false, phase: "new", role: "admin" });
     expect(await a2.core.listObjects(g)).toEqual([]);
 
@@ -76,16 +76,16 @@ describe("a second device, history and the window", () => {
     expect(await phase(b, g)).toBe("catching_up");
     expect((await b.core.listObjects(g)).map((o) => o.body.type)).toEqual(["InviteSecret"]);
     const waiting = await b.core.sync();
-    expect(waiting.failed).toEqual([]);
+    expect(waiting.failures).toEqual([]);
     expect(await phase(b, g)).toBe("catching_up");
 
     // A syncs: it serves the history; B's next sync makes it a holder.
     const served = await a.core.sync();
-    expect(served.failed).toEqual([]);
+    expect(served.failures).toEqual([]);
     const done = await b.core.sync();
     expect(done.changed).toContain(g);
     expect(done.started_over).toEqual([]);
-    expect(done.failed).toEqual([]);
+    expect(done.failures).toEqual([]);
     expect(await phase(b, g)).toBe("holder");
     const seen = await b.core.listObjects(g);
     for (const p of posts) {
@@ -151,7 +151,7 @@ describe("a second device, history and the window", () => {
     // One sync of A serves both: the second request is covered by the
     // first, so one upload is one request served.
     const served = await a.core.sync();
-    expect(served.failed).toEqual([]);
+    expect(served.failures).toEqual([]);
     expect(served.history_served).toBe(1);
     for (const joiner of [b, c]) {
       const done = await joiner.core.sync();
@@ -189,7 +189,7 @@ describe("a second device, history and the window", () => {
 
     const report = await b.core.sync();
     expect(report.started_over).toEqual([g]);
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
     expect(await phase(b, g)).toBe("catching_up");
     // The window holds only the fresh row; the edit waits in the outbox.
     expect((await b.core.listObjects(g)).map((o) => o.id)).toEqual([p3]);
