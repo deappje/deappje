@@ -236,3 +236,32 @@ fn f98_a_viewer_shares_nothing_and_another_phone_of_the_member_does_not_write() 
     let reopened = a.reopened(&server);
     assert_eq!(block_on(reopened.sharing()), vec![LocationSharing { group_id: g, until_ms: NOON + HOUR }]);
 }
+
+#[test]
+fn f98_signing_out_ends_every_share_and_takes_the_positions_down() {
+    let (server, a, b, g) = two_in_a_group();
+    let anna = ids::location(g, ANNA);
+    block_on(a.core.share_location(g, NOON + HOUR)).unwrap();
+    fix(&a, 0.0, NOON);
+    a.sync();
+    b.sync();
+    assert_eq!(shown(&b, g).len(), 1);
+
+    // Signed out without a sync: the share is forgotten at once, here and
+    // after a restart, and the position's tombstone waits for this person.
+    block_on(a.core.logout()).unwrap();
+    assert!(block_on(a.core.sharing()).is_empty());
+    assert!(a.storage.keys("l/".to_owned()).is_empty(), "no share kept on the device");
+    assert_eq!(pending(&a, g), 1, "the delete waits in the outbox");
+    assert!(on_server(&server, g, anna).is_some_and(|(_, deleted)| !deleted));
+
+    // Signed in again: the first sync takes it down for everyone.
+    server.session("tok-again", ANNA);
+    a.secrets.set_secret(SECRET_SESSION_TOKEN.to_owned(), "tok-again".to_owned());
+    let again = a.reopened(&server);
+    assert!(block_on(again.sharing()).is_empty());
+    block_on(again.sync()).unwrap();
+    assert!(on_server(&server, g, anna).is_some_and(|(_, deleted)| deleted));
+    b.sync();
+    assert!(shown(&b, g).is_empty());
+}

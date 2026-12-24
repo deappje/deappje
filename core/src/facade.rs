@@ -550,8 +550,10 @@ pub struct SyncReport {
     /// Known devices offering other keys.
     pub pin_alerts: Vec<PinAlert>,
     /// Groups where a sync failed, with why, as text; the rest went on.
-    /// The same failures as `failures`, which a shell reads instead: this
-    /// list goes once the shells have moved.
+    /// The same failures as `failures`, with the step that failed (which
+    /// file, which push) and the error's own words: a line for a log and
+    /// for the tests that pin a failure to its object. A shell words what
+    /// it shows from `failures`, never from this.
     pub failed: Vec<String>,
     /// What did not go, by group and kind: one per line of `failed`.
     pub failures: Vec<SyncFailure>,
@@ -1183,6 +1185,17 @@ impl Core {
         if let Some(token) = inner.secrets.get_secret(SECRET_SESSION_TOKEN.to_owned()) {
             let kratos = Kratos::new(inner.connect.transport(), inner.connect.base_url());
             let _ = kratos.logout(&token).await;
+        }
+        // A share never outlives the session it was started in: the device
+        // forgets every share, and each position it wrote is deleted as
+        // Stop deletes it, its tombstone waiting in the outbox for this
+        // person's next sync. A tombstone that cannot be queued does not
+        // keep anyone signed in: the share is forgotten all the same, and
+        // the other devices' sweep takes the position down an hour past
+        // its end (L5).
+        let shared: Vec<Uuid> = inner.sharing.keys().copied().collect();
+        for group_id in shared {
+            let _ = inner.end_sharing(group_id);
         }
         inner.forget_identity();
         inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
