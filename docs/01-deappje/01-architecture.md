@@ -109,7 +109,8 @@ server keeps a row, tombstones included, until every device has acked it, 672 ho
   tombstone is a row like any other: here until every device has acked it, kept by a device
   until the minimum ack passes it. There is no pull-to-head check before a push and no rule
   about editing a tombstone: a stale base conflicts on the seq, and a deliberate un-delete is
-  the client's call. Commit, then `GroupHeadAdvanced` and, per tombstone, `ObjectDeleted` so
+  the client's call. Commit, then `GroupHeadAdvanced` (none for a push marked `quiet`: a
+  shared position, `08-map.md`, L6) and, per tombstone, `ObjectDeleted` so
   `storage` drops the object's files (invariant 7).
 - **Pull and ack**: `PullChangesRequest` returns entries with `seq > cursor`, tombstones included,
   with the eviction floor and the minimum ack. The ack is the one number per device: a device

@@ -538,13 +538,17 @@ pub struct PushEntry {
 
 /// `PushObjectsRequest` — answered with `PushResult`: one batch, one
 /// transaction, from a device that holds the group (its ack at or above
-/// the eviction floor); the caller must be an admin or member.
+/// the eviction floor); the caller must be an admin or member. A `quiet`
+/// push wakes nobody: the head advances without `GroupHeadAdvanced`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushObjectsRequest {
     pub caller: Uuid,
     pub device_id: Uuid,
     pub group_id: Uuid,
     pub objects: Vec<PushEntry>,
+    /// Absent from a replica that predates it: a push that wakes.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// An accepted push: the object's new seq.

@@ -39,10 +39,14 @@ message PushEntry {
 
 // One batch, one transaction, from a device that holds the group; the
 // caller must be an admin or member. A value over 1 MiB refuses the batch.
+// A quiet push advances the head like any other but wakes no device: what
+// a phone writes every minute while its person shares a position
+// (docs/01-deappje/08-map.md, L6). The server cannot tell what it holds.
 message PushObjectsRequest {
   string device_id = 1;
   string group_id = 2;
   repeated PushEntry objects = 3;
+  bool quiet = 4;
 }
 
 message Accepted {

@@ -121,6 +121,14 @@ pub fn ack_allowed(seq: i64, current: Option<i64>, head_seq: i64) -> Result<(), 
     }
 }
 
+/// Whether a push wakes the group's other devices: when it wrote
+/// something and was not marked `quiet`. A quiet push (a position written
+/// every minute, `08-map.md`, L6) advances the head all the same, and the
+/// next pull finds its rows.
+pub fn announces_head(accepted: usize, quiet: bool) -> bool {
+    accepted > 0 && !quiet
+}
+
 /// The validation of a push batch before anything is locked.
 fn validate_push(objects: &[PushEntry]) -> Result<(), AppError> {
     if objects.is_empty() {
@@ -251,7 +259,7 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
             repo::set_head_seq(&mut *tx, msg.group_id, head_seq).await.map_err(db("set head"))?;
         }
         tx.commit().await.map_err(db("commit"))?;
-        if !accepted.is_empty() {
+        if announces_head(accepted.len(), msg.quiet) {
             s.send_group_head_advanced(ctx, GroupHeadAdvanced { group_id: msg.group_id, head_seq, writer_device: msg.device_id })
                 .await;
         }
@@ -548,6 +556,14 @@ mod tests {
         assert!(ack_allowed(9, Some(5), 9).is_ok(), "the head");
         assert_eq!(ack_allowed(10, Some(5), 9).unwrap_err().code(), Code::FailedPrecondition, "above the head");
         assert_eq!(ack_allowed(-1, None, 9).unwrap_err().code(), Code::InvalidArgument);
+    }
+
+    #[test]
+    fn a_quiet_push_wakes_nobody() {
+        assert!(announces_head(1, false), "a write wakes the other devices");
+        assert!(!announces_head(1, true), "a quiet write does not");
+        assert!(!announces_head(0, false), "nothing written, nothing to say");
+        assert!(!announces_head(0, true));
     }
 
     #[test]
