@@ -11,6 +11,7 @@ export type {
   GroupUnread,
   GroupView,
   Identity,
+  LiveLocation,
   Membership,
   NoteSession,
   ObjectBody,

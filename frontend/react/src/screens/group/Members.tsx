@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { body, type Fields, isType } from "../../core/objects";
 import { thumbnail } from "../../media/image";
 import { useRaster } from "../../media/platform";
@@ -6,6 +6,7 @@ import { inlineImage } from "../../media/show";
 import { navigate } from "../../router";
 import { useDerived } from "../use";
 import type { SectionProps } from "./data";
+import { answeredAt, firstEndIn, sharedUntil, takenAgo } from "./positions";
 
 const ROLES = ["admin", "member", "viewer"] as const;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -14,7 +15,8 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
  * A group's members with their roles. An admin changes a role and removes
  * a member, after which the keys are rotated so what is written from then
  * on is beyond the one removed. Everyone edits their own profile, and
- * only their own, and can leave.
+ * only their own, and can leave. Who shares their position now is listed
+ * beside them, in words.
  */
 export function Members(ctx: SectionProps) {
   const { client, groupId, userId, data, write, reads } = ctx;
@@ -88,6 +90,7 @@ export function Members(ctx: SectionProps) {
           })}
         </ul>
       )}
+      <Positions {...ctx} />
       <Devices {...ctx} />
       {data.group?.parent_group_id && !reads && <FromParent ctx={ctx} parent={data.group.parent_group_id} />}
       {/* Keyed by the profile as it stands: one that arrives from another device fills the form. */}
@@ -109,6 +112,56 @@ export function Members(ctx: SectionProps) {
         )}
       </p>
     </>
+  );
+}
+
+/** After a position's end, how long the screen waits before it asks again: the core may answer a moment before its own clock has passed it. */
+const END_SLACK_MS = 250;
+
+/**
+ * Who shares their position in the group now, how long ago it was taken
+ * and until when, as the core answers (`liveLocations`), asked again
+ * whenever the group was read again (every sync) and when the first of
+ * them ends. Never where, and no way to share: phones share, the browser
+ * shows (docs/01-deappje/08-map.md, L8). The pins come with the map.
+ */
+function Positions({ client, groupId, data }: SectionProps) {
+  const [round, setRound] = useState(0);
+  const positions = useDerived(() => client.core.liveLocations(groupId), [client, groupId, data, round]);
+  const shown = positions.value;
+  useEffect(() => {
+    const left = firstEndIn(shown ?? []);
+    if (left === undefined) return;
+    const timer = setTimeout(() => setRound((r) => r + 1), left + END_SLACK_MS);
+    return () => clearTimeout(timer);
+  }, [shown]);
+  return (
+    <section className="positions" aria-label="Positions">
+      <h3>Sharing their position</h3>
+      {positions.error && <p className="notice-error">{positions.error}</p>}
+      {shown !== undefined && shown.length === 0 && <p className="meta">Nobody shares their position here now. Sharing is started on a phone, for a set time.</p>}
+      {shown !== undefined && shown.length > 0 && (
+        <>
+          <ul className="list" aria-label="Shared positions">
+            {[...shown]
+              .sort((a, b) => Number(b.mine) - Number(a.mine) || data.nameOf(a.user_id).localeCompare(data.nameOf(b.user_id)))
+              .map((p) => (
+                <li key={p.user_id}>
+                  <span>
+                    <strong>{p.mine ? "You" : data.nameOf(p.user_id)}</strong>
+                    {p.mine && ", from another of your devices"}
+                    <br />
+                    <span className="meta">
+                      {takenAgo(p.age_ms)} · {sharedUntil(p.until_ms, answeredAt(p))}
+                    </span>
+                  </span>
+                </li>
+              ))}
+          </ul>
+          <p className="meta">A phone that stays where it is sends nothing new, so a position taken a while ago may still be where they are.</p>
+        </>
+      )}
+    </section>
   );
 }
 

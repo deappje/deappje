@@ -2,13 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { App, sessionOf } from "./App";
-import { SIGN_OUT_URL } from "./core";
+import { type Client, type LiveLocation, SIGN_OUT_URL } from "./core";
 import { body, type Fields } from "./core/objects";
-import { addMember, addOwnDevice, failure, fields, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { addMember, addOwnDevice, type Browser, failure, fields, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { THUMBNAIL_MAX_BYTES } from "./media/image";
 import { deviceQuality, uploadQuality } from "./media/quality";
 import { fixedImage, readEncoded, scanQr } from "./media/testing";
-import { go, indicator, leave, open } from "./screens/testing";
+import { sharedUntil } from "./screens/group/positions";
+import { focus, go, indicator, leave, open } from "./screens/testing";
 
 // Feature suite, "Screens", what a group has beside its sections and the
 // device's own page (F85-F87 of docs/01-deappje/03-testing.md).
@@ -19,6 +20,50 @@ beforeAll(async () => {
 });
 afterAll(() => world?.free());
 afterEach(leave);
+
+/** A member's phone sharing its position: when its last fix was taken, and until when it shares. */
+interface Share {
+  user_id: string;
+  recorded_at_ms: number;
+  until_ms: number;
+}
+
+/**
+ * The browser `b`, its core answering `liveLocations` for `g` with what the
+ * phones of `shares` make the core answer, beside what it holds itself:
+ * each up to its end, its age on the world's clock. The browser's core has
+ * no sharing calls (08-map.md, L8) and the world has no phone, so this
+ * stands in for one; the core's own rules are its F98. Its syncs are counted.
+ */
+function withPhones(b: Browser, g: string, shares: Map<string, Share>): { browser: Browser; syncs: () => number } {
+  let syncs = 0;
+  const real = b.client.core;
+  const core = new Proxy(real, {
+    get(target, name) {
+      if (name === "sync")
+        return () => {
+          syncs += 1;
+          return target.sync();
+        };
+      if (name === "liveLocations")
+        return async (groupId: string): Promise<LiveLocation[]> => {
+          const held = await target.liveLocations(groupId);
+          const now = world.clock.nowMs();
+          const phones = groupId !== g ? [] : [...shares.values()].filter((s) => s.until_ms > now);
+          return [...held, ...phones.map((s) => ({ ...s, geo: { lat: 52.370216, lng: 4.895168 }, accuracy_m: 12, age_ms: now - s.recorded_at_ms, mine: s.user_id === b.userId }))];
+        };
+      return Reflect.get(target, name);
+    },
+  });
+  const client: Client = {
+    ...b.client,
+    core,
+    get closed() {
+      return b.client.closed;
+    },
+  };
+  return { browser: { ...b, client, core }, syncs: () => syncs };
+}
 
 /** The screen's own sync is done and nothing waits to be sent. */
 async function settled() {
@@ -477,6 +522,71 @@ describe("a group's members, invites and settings", () => {
     expect(await c.core.listObjects(alone)).toEqual([]);
     expect(await failure(c.core.listGroups())).toBeDefined();
     for (const x of [a, b]) x.dispose();
+  });
+
+  it("live positions (08-map.md, L8): the members screen says who shares their position, how long ago it was taken and until when, never where; it is read again at every sync, and one past its end is gone, between two syncs too", async () => {
+    const { A, B, C } = world.users();
+    const [a, b, c] = [await world.browser(A), await world.browser(B), await world.browser(C)];
+    const g = await newGroup(a, "Positions");
+    await addMember(a, b, g);
+    await addMember(a, c, g);
+    await a.core.createObject(g, undefined, body("MemberProfile", { display_name: "Anna", avatar: [] }));
+    await b.core.createObject(g, undefined, body("MemberProfile", { display_name: "Bob", avatar: [] }));
+    await c.core.createObject(g, undefined, body("MemberProfile", { display_name: "Cleo", avatar: [] }));
+    await syncAll(a, b, c, a);
+    // Nobody's phone shares: the core answers none, and the screen says how sharing starts.
+    expect(await a.core.liveLocations(g)).toEqual([]);
+    const shares = new Map<string, Share>();
+    const { browser, syncs } = withPhones(a, g, shares);
+    open(browser, `/g/${g}/members`);
+    const section = () => within(screen.getByRole("region", { name: "Positions" }));
+    await screen.findByText("Nobody shares their position here now. Sharing is started on a phone, for a set time.");
+    await settled();
+
+    // Bob's and Cleo's phones share, and so does one of Anna's own: the next sync shows them.
+    const MINUTE = 60_000;
+    const now = world.clock.nowMs();
+    shares.set(B, { user_id: B, recorded_at_ms: now - 3 * MINUTE, until_ms: now + 60 * MINUTE });
+    shares.set(C, { user_id: C, recorded_at_ms: now - 30_000, until_ms: now + 15 * MINUTE });
+    shares.set(A, { user_id: A, recorded_at_ms: now - 2 * 60 * MINUTE, until_ms: now + 6 * 60 * MINUTE });
+    focus();
+    const rows = () => within(screen.getByRole("list", { name: "Shared positions" })).getAllByRole("listitem").map((li) => [li.querySelector("strong")!.textContent, li.querySelector(".meta")!.textContent]);
+    const until = (who: string) => sharedUntil(shares.get(who)!.until_ms, world.clock.nowMs());
+    await waitFor(() =>
+      expect(rows()).toEqual([
+        ["You", `taken 2 hours ago · ${until(A)}`],
+        ["Bob", `taken 3 minutes ago · ${until(B)}`],
+        ["Cleo", `taken just now · ${until(C)}`],
+      ]),
+    );
+    expect(section().getByText(/, from another of your devices/)).toBeDefined();
+    // Never where: no coordinates, no link to a map, and no way to share from here.
+    expect(document.body.textContent).not.toMatch(/52\.37|4\.89|accuracy|metres/);
+    expect([...document.querySelectorAll("a")].map((l) => l.getAttribute("href") ?? "").filter((href) => /geo:|map/i.test(href))).toEqual([]);
+    expect(section().queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("button", { name: /share|stop/i })).toBeNull();
+
+    // Bob's phone moved: read again at the next sync, his position is new.
+    shares.set(B, { ...shares.get(B)!, recorded_at_ms: world.clock.nowMs() });
+    focus();
+    await waitFor(() => expect(rows()[1]).toEqual(["Bob", `taken just now · ${until(B)}`]));
+
+    // A quarter of an hour on, Cleo's share has ended: at the next sync she is gone, and Bob's fix is as old as that.
+    world.clock.advance(16 * MINUTE);
+    focus();
+    await waitFor(() => expect(rows().map((r) => r[0])).toEqual(["You", "Bob"]));
+    expect(rows()[1]).toEqual(["Bob", `taken 16 minutes ago · ${until(B)}`]);
+
+    // Bob's share ends in a few seconds. The screen asks the core again when it does, with no sync in between.
+    shares.set(B, { ...shares.get(B)!, until_ms: world.clock.nowMs() + 3000 });
+    focus();
+    await waitFor(() => expect(rows()[1]).toEqual(["Bob", `taken 16 minutes ago · ${until(B)}`]));
+    await settled();
+    const before = syncs();
+    world.clock.advance(10_000);
+    await waitFor(() => expect(rows().map((r) => r[0])).toEqual(["You"]));
+    expect(syncs()).toBe(before);
+    for (const x of [a, b, c]) x.dispose();
   });
 
   it("F52 offline start: the app opens on what the browser holds and says it is not fresh; a viewer is a viewer without a network (F19)", async () => {
