@@ -1055,6 +1055,28 @@ fn a_reaction_taken_back_and_given_again_is_there() {
     let before = server.relay.log(g);
     b.sync();
     assert_eq!(server.relay.log(g), before);
+
+    // Refused for good (Bob is a viewer by the time it goes), an un-delete
+    // leaves the tombstone, as the server has it.
+    b.create(g, Some(sunset), reaction("again"));
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    assert_eq!(report.writes_refused.iter().map(|w| (w.object_id, w.write.as_str())).collect::<Vec<_>>(), vec![(r, "edit")], "{report:?}");
+    assert!(block_on(b.core.read_object(g, r)).is_none());
+    assert!(block_on(b.core.inner.lock()).store.row(g, r).is_some_and(|row| row.deleted && row.seq != 0));
+
+    // Taken back and given again before a sync withdraws the delete: the
+    // write is an edit of the row the server has, which a refusal leaves.
+    block_on(a.core.set_member_role(g, BOB, "member".into())).unwrap();
+    b.sync();
+    b.create(g, Some(sunset), reaction("+1"));
+    b.sync();
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.create(g, Some(sunset), reaction("changed my mind"));
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    assert_eq!(report.writes_refused.len(), 1, "{report:?}");
+    assert_eq!(block_on(b.core.read_object(g, r)).map(|v| v.body), Some(reaction("+1")), "the server's row");
 }
 
 // ---- What a sync could not do, typed ----

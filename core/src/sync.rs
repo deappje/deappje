@@ -259,12 +259,23 @@ impl Syncer<'_> {
     /// sharing stopped). The write goes on the seq the server deleted it
     /// at, which the relay takes as the client's call; on 0 it would meet
     /// the tombstone and be dropped. A delete of it still in the outbox is
-    /// withdrawn the same way, on the seq it was made from.
+    /// withdrawn instead: the write is an edit of the row the server still
+    /// has, as if the delete had never been made.
     pub fn create(&mut self, group_id: Uuid, id: Uuid, object_type: ObjectType, plain: Vec<u8>) -> Result<(), SyncError> {
         let sealed = self.seal(group_id, id, object_type, &plain)?;
         let parent_id = Meta::decode(&plain).ok().and_then(|m| m.parent_id);
         self.store.ensure(group_id);
+        if let Some(Pending { op: Op::Delete { base_seq, was: Some(was) }, .. }) = self.store.pending(group_id, id).cloned()
+            && let Some(row) = self.store.row(group_id, id).cloned()
+            && let Ok((_, base_plain)) = self.open(group_id, id, &was)
+        {
+            self.store.put_row(group_id, id, Row { seq: base_seq, deleted: false, value: Some(was), ..row });
+            self.store.put_pending(group_id, id, Pending { op: Op::Edit { object_type, base_seq, base_plain, plain, sealed }, attempts: 0, invalid: None });
+            return Ok(());
+        }
         let deleted_at = match (self.store.pending(group_id, id).map(|p| &p.op), self.store.row(group_id, id)) {
+            // A delete the engine derived, of a child whose parent is gone:
+            // its row is a mark of this device's, and the server's is live.
             (Some(Op::Delete { base_seq, .. }), _) => Some(*base_seq),
             (None, Some(Row { deleted: true, seq, .. })) if *seq != 0 => Some(*seq),
             _ => None,
@@ -904,8 +915,8 @@ impl Syncer<'_> {
     /// Takes a write the server refused for good out of the outbox and
     /// leaves the row as the server has it: a create's row goes (and the
     /// creates under it with it: their parent never existed), an edit's
-    /// row was the server's all along, a person's delete gets its envelope
-    /// back. A delete the engine derived stays a tombstone on this device
+    /// row was the server's all along but an un-delete's, which gets its
+    /// tombstone back, a person's delete gets its envelope back. A delete the engine derived stays a tombstone on this device
     /// and is not reported: it was nobody's write, and the object is dead
     /// whoever pushes its tombstone.
     pub(crate) fn refuse(&mut self, group_id: Uuid, id: Uuid, reason: &str, events: &mut Vec<Event>) {
@@ -922,7 +933,14 @@ impl Syncer<'_> {
                     }
                 }
             }
-            Op::Edit { .. } => events.push(Event::Refused { id, reason: reason.to_owned(), op: pending.op }),
+            Op::Edit { base_seq, .. } => {
+                // An un-delete's row was its own (seq 0): the server's is the
+                // tombstone it was made on.
+                if let Some(row) = self.store.row(group_id, id).filter(|r| r.seq == 0).cloned() {
+                    self.store.put_row(group_id, id, Row { seq: *base_seq, deleted: true, value: None, ..row });
+                }
+                events.push(Event::Refused { id, reason: reason.to_owned(), op: pending.op })
+            }
             Op::Delete { base_seq, was: Some(value) } => {
                 let (object_type, parent_id) = self.store.row(group_id, id).map_or((None, None), |r| (r.object_type, r.parent_id));
                 self.store.put_row(group_id, id, Row { seq: *base_seq, deleted: false, value: Some(value.clone()), object_type, parent_id });
