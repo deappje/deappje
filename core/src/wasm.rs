@@ -23,7 +23,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::Membership;
-use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, NoteSession, PendingRequestView, SyncReport};
+use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, NoteSession, PendingRequestView, SyncFailure, SyncReport};
 use crate::harness::{ModelServer, ServerPart};
 use crate::kratos::{Identity, LoginStart};
 use crate::shell::{Clock, DeviceKey, Random, Secrets, SoftwareDeviceKey, Storage};
@@ -212,8 +212,10 @@ export interface SyncReport {
     started_over: string[];
     invalid: InvalidWrite[];
     pin_alerts: PinAlert[];
-    /** Groups where a sync failed, with why; the rest went on. */
+    /** Groups where a sync failed, with why, as text; the rest went on. Read `failures` instead: this goes once the shells have moved. */
     failed: string[];
+    /** What did not go, by group and kind: one per line of `failed`. */
+    failures: SyncFailure[];
     /** History requests this device served, one upload each. */
     history_served: number;
     /** Edits dropped because their object was deleted meanwhile. */
@@ -232,6 +234,21 @@ export interface SyncReport {
     keys_rotated: string[];
     /** How many files attached with `attachFile` this sync put into the bucket. */
     files_uploaded: number;
+}
+
+/**
+ * A part of a sync that did not go. `unreachable`: the server could not be reached, nothing was decided (offline);
+ * `server_failed`: it was reached and failed; `refused`: it answered no, with its `code`; `no_key`: the device holds
+ * no key the step needed; `other`: anything else, in `detail`.
+ */
+export interface SyncFailure {
+    /** The group it was for, when it was for one. */
+    group_id?: string;
+    kind: "unreachable" | "server_failed" | "refused" | "no_key" | "other";
+    /** `refused` only: the code, lowercase as the protocol names it. */
+    code?: string;
+    /** `server_failed`, `refused` and `other`: the words. */
+    detail?: string;
 }
 
 /** An object another device misses the file of (the bucket keeps a file for 28 days). */
@@ -823,6 +840,7 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         wanted.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("file", serialize(&w.file)?).done());
     }
     let answered: Array = r.files_answered.iter().map(|a| Obj::new().id("group_id", a.group_id).id("object_id", a.object_id).set("restored", a.restored).done()).collect();
+    let failures: Array = r.failures.iter().map(failure_to_js).collect();
     Ok(Obj::new()
         .ids("changed", &r.changed)
         .ids("keys_received", &r.keys_received)
@@ -830,6 +848,7 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .set("invalid", invalid)
         .set("pin_alerts", pins)
         .strings("failed", &r.failed)
+        .set("failures", failures)
         .set("history_served", f64::from(r.history_served))
         .set("edits_dropped", dropped)
         .set("retention_swept", swept)
@@ -840,6 +859,19 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .ids("keys_rotated", &r.keys_rotated)
         .set("files_uploaded", f64::from(r.files_uploaded))
         .done())
+}
+
+fn failure_to_js(f: &SyncFailure) -> JsValue {
+    use crate::facade::SyncFailureKind;
+    let o = Obj::new().opt_id("group_id", f.group_id);
+    match &f.kind {
+        SyncFailureKind::Unreachable => o.set("kind", "unreachable"),
+        SyncFailureKind::ServerFailed { detail } => o.set("kind", "server_failed").set("detail", detail.as_str()),
+        SyncFailureKind::Refused { code, detail } => o.set("kind", "refused").set("code", code.as_str()).set("detail", detail.as_str()),
+        SyncFailureKind::NoKey => o.set("kind", "no_key"),
+        SyncFailureKind::Other { detail } => o.set("kind", "other").set("detail", detail.as_str()),
+    }
+    .done()
 }
 
 fn note_session_to_js(n: &NoteSession) -> JsValue {

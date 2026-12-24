@@ -65,11 +65,16 @@ fn f18_each_part_of_the_server_can_be_down_by_itself() {
     server.set_outage_of(ServerPart::Relay, true);
     let report = block_on(a.core.sync()).unwrap();
     assert!(!report.failed.is_empty() && report.failed.iter().all(|f| f.contains("Unavailable")), "{report:?}");
+    // The same failures, typed: an outage, for the group, one per line.
+    assert_eq!(report.failures.len(), report.failed.len(), "{report:?}");
+    assert!(report.failures.iter().all(|f| f.group_id == Some(g) && f.kind == SyncFailureKind::Unreachable), "{report:?}");
     server.set_outage_of(ServerPart::Relay, false);
 
-    // Kratos down: the session cannot be asked about; it is not ended.
+    // Kratos down: the session cannot be asked about; it is not ended, and
+    // nobody answering is not a failed login.
     server.set_outage_of(ServerPart::Kratos, true);
-    assert!(matches!(block_on(a.core.restore_session()), Err(CoreError::Login { .. })));
+    assert_eq!(api_code(block_on(a.core.restore_session())), "unavailable");
+    assert_eq!(api_code(block_on(a.core.start_login("deappje://auth".into()))), "unavailable");
     server.set_outage_of(ServerPart::Kratos, false);
     assert!(block_on(a.core.restore_session()).unwrap().is_some());
 
@@ -339,7 +344,7 @@ fn f52_an_app_started_without_a_network_opens_on_what_the_device_holds() {
     server.set_offline(true);
     let offline = Device::open(&server, b.seed, &b.storage, &b.secrets, &b.key, &b.clock);
     assert_eq!(block_on(offline.user_id()), None);
-    assert!(matches!(block_on(offline.restore_session()), Err(CoreError::Login { .. })), "as it was: the server is asked and cannot be");
+    assert_eq!(api_code(block_on(offline.restore_session())), "unavailable", "as it was: the server is asked and cannot be, which is no failed login");
     assert_eq!(block_on(offline.known_session()).unwrap(), Some(KnownSession { identity: bob.clone(), fresh: false }));
     assert_eq!(block_on(offline.user_id()), Some(BOB));
     let known = block_on(offline.known_groups()).unwrap();
@@ -378,7 +383,7 @@ fn f52_an_app_started_without_a_network_opens_on_what_the_device_holds() {
     server.session("tok-new", BOB);
     block_on(offline.set_session_token(Some("tok-new".into())));
     server.set_offline(true);
-    assert!(matches!(block_on(offline.known_session()), Err(CoreError::Login { .. })), "never heard who this session is");
+    assert_eq!(api_code(block_on(offline.known_session())), "unavailable", "never heard who this session is");
     server.set_offline(false);
     assert!(block_on(offline.restore_session()).unwrap().is_some());
     server.set_offline(true);
@@ -1049,4 +1054,34 @@ fn a_reaction_taken_back_and_given_again_is_there() {
     let before = server.relay.log(g);
     b.sync();
     assert_eq!(server.relay.log(g), before);
+}
+
+// ---- What a sync could not do, typed ----
+
+#[test]
+fn a_sync_says_what_kind_of_failure_stopped_each_part() {
+    let (server, a, _b, g) = two_in_a_group();
+    let photo = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    let photo = a.create(g, Some(photo), ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() }));
+    let file = block_on(a.core.attach_file(g, photo, "full".into(), vec![3; 64])).unwrap();
+    a.edit(g, photo, ObjectBody::Photo(Photo { width: 4, height: 3, full: Some(file), ..Default::default() }));
+
+    // The storage down: the file waits, said as an outage for the group;
+    // the text says the same as before.
+    server.set_outage_of(ServerPart::Storage, true);
+    let report = block_on(a.core.sync()).unwrap();
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].starts_with(&format!("{g}: file of {photo}: ")), "{report:?}");
+    assert_eq!(report.failures, vec![SyncFailure { group_id: Some(g), kind: SyncFailureKind::Unreachable }]);
+    server.set_outage_of(ServerPart::Storage, false);
+    let report = a.sync();
+    assert!(report.failures.is_empty() && report.files_uploaded == 1, "{report:?}");
+
+    // How each error the core has is told.
+    let kind = |e: CoreError| SyncFailureKind::of(&e);
+    assert_eq!(kind(CoreError::Api { code: "unavailable".into(), detail: "down".into() }), SyncFailureKind::Unreachable);
+    assert_eq!(kind(CoreError::Api { code: "internal".into(), detail: "boom".into() }), SyncFailureKind::ServerFailed { detail: "boom".into() });
+    assert_eq!(kind(CoreError::Api { code: "permission_denied".into(), detail: "not a member".into() }), SyncFailureKind::Refused { code: "permission_denied".into(), detail: "not a member".into() });
+    assert_eq!(kind(CoreError::NoKey { group_id: g }), SyncFailureKind::NoKey);
+    assert_eq!(kind(CoreError::Crypto { detail: "did not open".into() }), SyncFailureKind::Other { detail: "did not open".into() });
 }

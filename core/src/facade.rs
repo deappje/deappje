@@ -156,6 +156,10 @@ impl From<KratosError> for CoreError {
     fn from(e: KratosError) -> Self {
         match e {
             KratosError::Unauthenticated => CoreError::NotSignedIn,
+            // Nobody answered for the sign-in service: the network or the
+            // service is down, which is no failed login and is said the
+            // way every other part of the server says it.
+            KratosError::Unreachable { detail } => CoreError::Api { code: code_name(Code::Unavailable).to_owned(), detail },
             other => CoreError::Login { detail: other.to_string() },
         }
     }
@@ -446,6 +450,66 @@ pub struct GoneGroup {
     pub deleted: bool,
 }
 
+/// What kind of failure stopped part of a sync: what a shell words, and
+/// how it tells an outage, which it shows as offline, from an answer.
+/// The kinds are the ones the core tells apart by the server's code; a
+/// session that ended fails the whole `sync` before any group (an `Api`
+/// error with `permission_denied`, as now), so a report seldom holds one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum SyncFailureKind {
+    /// The server could not be reached (`unavailable`): nothing was
+    /// decided, what waits stays in the outbox, and the next sync tries
+    /// again.
+    Unreachable,
+    /// The server was reached and failed (`internal`): nothing was
+    /// decided either, and the next sync tries again.
+    ServerFailed {
+        /// What it said.
+        detail: String,
+    },
+    /// The server answered no: `permission_denied` (the caller is not, or
+    /// no longer, a member, or the session ended meanwhile), `not_found`,
+    /// `invalid_argument`, `failed_precondition`.
+    Refused {
+        /// The code, lowercase as the protocol names it.
+        code: String,
+        /// The server's words.
+        detail: String,
+    },
+    /// The device holds no key the step needed (it waits for a holder).
+    NoKey,
+    /// Anything else (a value that did not open, a changed device key),
+    /// with its words.
+    Other {
+        /// What failed.
+        detail: String,
+    },
+}
+
+impl SyncFailureKind {
+    /// The kind of a failure as the core's error says it.
+    fn of(e: &CoreError) -> SyncFailureKind {
+        match e {
+            CoreError::Api { code, .. } if code == "unavailable" => SyncFailureKind::Unreachable,
+            CoreError::Api { code, detail } if code == "internal" => SyncFailureKind::ServerFailed { detail: detail.clone() },
+            CoreError::Api { code, detail } => SyncFailureKind::Refused { code: code.clone(), detail: detail.clone() },
+            CoreError::NoKey { .. } => SyncFailureKind::NoKey,
+            other => SyncFailureKind::Other { detail: other.to_string() },
+        }
+    }
+}
+
+/// A part of a sync that did not go; the rest went on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct SyncFailure {
+    /// The group it was for, when it was for one.
+    pub group_id: Option<Uuid>,
+    /// What kind of failure.
+    pub kind: SyncFailureKind,
+}
+
 /// What a sync did.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -460,8 +524,12 @@ pub struct SyncReport {
     pub invalid: Vec<InvalidWrite>,
     /// Known devices offering other keys.
     pub pin_alerts: Vec<PinAlert>,
-    /// Groups where a sync failed, with why; the rest went on.
+    /// Groups where a sync failed, with why, as text; the rest went on.
+    /// The same failures as `failures`, which a shell reads instead: this
+    /// list goes once the shells have moved.
     pub failed: Vec<String>,
+    /// What did not go, by group and kind: one per line of `failed`.
+    pub failures: Vec<SyncFailure>,
     /// History requests this device served, one upload each.
     pub history_served: u32,
     /// Edits dropped because their object was deleted meanwhile.
@@ -497,6 +565,15 @@ pub struct SyncReport {
     /// How many files attached with `attach_file` this sync put into the
     /// bucket; the writes that name them went with it.
     pub files_uploaded: u32,
+}
+
+impl SyncReport {
+    /// A part of the sync that failed: its line in `failed` (the group, the
+    /// step when it has a name, the error) and its kind in `failures`.
+    fn fail(&mut self, group_id: Uuid, step: &str, e: impl Into<CoreError> + fmt::Display) {
+        self.failed.push(if step.is_empty() { format!("{group_id}: {e}") } else { format!("{group_id}: {step}: {e}") });
+        self.failures.push(SyncFailure { group_id: Some(group_id), kind: SyncFailureKind::of(&e.into()) });
+    }
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -1376,7 +1453,7 @@ impl Core {
             if !inner.keyring.holds(g.id) || !wrapped.contains(&g.id) {
                 let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
                 if let Err(e) = kx.request_keys(&inner.connect, g.id, None).await {
-                    report.failed.push(format!("{}: keys: {e}", g.id));
+                    report.fail(g.id, "keys", e);
                 }
                 continue;
             }
@@ -1386,7 +1463,7 @@ impl Core {
             match inner.rotate_if_due(g.id).await {
                 Ok(true) => report.keys_rotated.push(g.id),
                 Ok(false) => {}
-                Err(e) => report.failed.push(format!("{}: rotation: {e}", g.id)),
+                Err(e) => report.fail(g.id, "rotation", e),
             }
             // The files that wait for the bucket go before the log, so a
             // write is pushed once the file it names can be fetched; a
@@ -1394,7 +1471,9 @@ impl Core {
             let mut changed = false;
             let (uploaded, failures, refused) = inner.upload_queued(g.id).await;
             report.files_uploaded += uploaded;
-            report.failed.extend(failures);
+            for (object_id, e) in failures {
+                report.fail(g.id, &format!("file of {object_id}"), e);
+            }
             if !refused.is_empty() {
                 let mut events = Vec::new();
                 for (object_id, reason) in refused {
@@ -1409,7 +1488,7 @@ impl Core {
                 match syncer.sync_group(&inner.connect, g.id).await {
                     Ok(events) => changed |= inner.fold_events(g.id, events, &mut report),
                     Err(e) => {
-                        report.failed.push(format!("{}: {e}", g.id));
+                        report.fail(g.id, "", e);
                         break;
                     }
                 }
@@ -1423,7 +1502,7 @@ impl Core {
                         changed = true;
                     }
                     Err(e) => {
-                        report.failed.push(format!("{}: retention: {e}", g.id));
+                        report.fail(g.id, "retention", e);
                         break;
                     }
                 }
@@ -1439,7 +1518,7 @@ impl Core {
                     let wanted: Vec<Uuid> = events.iter().filter_map(|e| if let SyncEvent::FileWanted { object_id, .. } = e { Some(*object_id) } else { None }).collect();
                     report.files_wanted.extend(inner.wanted_files(g.id, &wanted));
                 }
-                Err(e) => report.failed.push(format!("{}: history: {e}", g.id)),
+                Err(e) => report.fail(g.id, "history", e),
             }
             inner.follow_file_requests(g.id, &mut report.files_answered).await;
         }

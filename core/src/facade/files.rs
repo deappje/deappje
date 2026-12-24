@@ -134,7 +134,7 @@ impl Inner {
     /// run. It is dropped when its object is gone or names another file
     /// in the slot. A viewer uploads nothing and holds nothing back: the
     /// relay refuses the writes, and the files go with their objects.
-    pub(super) async fn upload_queued(&mut self, group_id: Uuid) -> (u32, Vec<String>, Vec<(Uuid, String)>) {
+    pub(super) async fn upload_queued(&mut self, group_id: Uuid) -> (u32, Vec<(Uuid, CoreError)>, Vec<(Uuid, String)>) {
         let (mut uploaded, mut failed, mut refused) = (0, Vec::new(), Vec::new());
         let mut held = std::collections::BTreeSet::new();
         let viewer = self.may_write(group_id).is_err();
@@ -166,7 +166,7 @@ impl Inner {
                 }
                 Err(e) => {
                     held.insert(object_id);
-                    failed.push(format!("{group_id}: file of {object_id}: {e}"));
+                    failed.push((object_id, e));
                 }
             }
         }
