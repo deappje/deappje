@@ -199,6 +199,9 @@ export function Screens({ client, identity, sync, remember, onRemember, onSignOu
   return <Groups client={client} sync={sync} />;
 }
 
+/** What being offline means, where the indicator says it. */
+export const OFFLINE = "The server could not be reached. What is written here waits and goes with the next sync that gets through.";
+
 /** The frame of every screen: the brand, the navigation and, signed in, the sync indicator. */
 export function Shell({ children, signedIn, onLink, syncing, syncError, offline, notices }: { children: React.ReactNode; signedIn: boolean; onLink: ReturnType<typeof useLinkClick>; syncing?: boolean; syncError?: string; offline?: boolean; notices?: React.ReactNode }) {
   return (
@@ -219,7 +222,7 @@ export function Shell({ children, signedIn, onLink, syncing, syncError, offline,
               <a href="/browser" onClick={onLink}>
                 This browser
               </a>
-              <span className="sync" title={syncError}>
+              <span className="sync" title={[offline && OFFLINE, syncError].filter(Boolean).join(" ") || undefined}>
                 {syncing ? "syncing…" : offline ? "offline" : syncError ? "sync failed" : ""}
               </span>
             </>

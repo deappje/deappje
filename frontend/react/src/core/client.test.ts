@@ -54,7 +54,7 @@ describe("the client's lifetime", () => {
     expect(freed).toBe(false);
     // Refused from here on, while the two before it run to their end.
     expect(await failure(a.core.readObject(g, p))).toBeInstanceOf(ClientClosed);
-    expect((await sync).failed).toEqual([]);
+    expect((await sync).failures).toEqual([]);
     expect((await groups).map((x) => x.id)).toEqual([g]);
     await a.client.freed();
     expect(freed).toBe(true);

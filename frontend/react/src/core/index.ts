@@ -21,6 +21,7 @@ export type {
   PollTally,
   PoolBalances,
   ReactionCount,
+  SyncFailure,
   SyncReport,
   TimelineEntry,
   TimelineKind,
@@ -36,6 +37,12 @@ export { hasWebCryptoX25519 } from "./seams/deviceKey";
 /** The core's failure, if that is what was thrown. */
 export function asCoreError(e: unknown): import("../wasm/deappje_core.js").CoreError | undefined {
   return e instanceof Error && "kind" in e ? (e as import("../wasm/deappje_core.js").CoreError) : undefined;
+}
+
+/** Whether a failure is the server not answering at all (the network, or a proxy with nobody behind it): nothing was decided. */
+export function isUnreachable(e: unknown): boolean {
+  const core = asCoreError(e);
+  return core?.kind === "api" && core.code === "unavailable";
 }
 
 /** What to show for a failure. */

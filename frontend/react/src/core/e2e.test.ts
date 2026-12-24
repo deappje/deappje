@@ -44,7 +44,7 @@ describe("two browsers share a group through the wasm core", () => {
     expect((await a.readObject(g, post))?.pending).toBe(true);
     let report = await a.sync();
     expect(report.changed).toContain(g);
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
     expect((await a.readObject(g, post))?.pending).toBe(false);
     const link = await a.createInvite(g, "member", 0, 0);
     expect(link).toMatch(/^\/join\/[a-z0-9]+#/);

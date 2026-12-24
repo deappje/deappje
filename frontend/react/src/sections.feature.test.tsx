@@ -467,7 +467,7 @@ describe("sections", () => {
     // nothing waits to be sent, and the group goes on syncing.
     expect(await failure(b.core.saveNote(g, n, "milk\neggs\n"))).toMatchObject({ kind: "forbidden" });
     expect((await b.core.listObjects(g)).some((o) => o.pending)).toBe(false);
-    expect((await b.core.sync()).failed).toEqual([]);
+    expect((await b.core.sync()).failures).toEqual([]);
     expect(await b.core.readNote(g, n)).toBe("milk\n");
     // What a member writes still reaches the viewer's screen.
     await a.core.saveNote(g, n, "milk\nbread\n");

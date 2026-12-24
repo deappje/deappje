@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { OFFLINE } from "./App";
 import { body, type Fields } from "./core/objects";
 import { addMember, fields, HOUR_MS, newGroup, ofType, syncAll, World } from "./core/testing";
 import { createWithPhotos } from "./media/attach";
@@ -137,9 +138,9 @@ describe("media", () => {
     fireEvent.change(screen.getByLabelText("Photos"), { target: { files: [fixedImage(50, 50)] } });
     fireEvent.click(screen.getByRole("button", { name: "Post" }));
     const stuck = within((await screen.findByText("while the bucket is down", { selector: "p.text" })).closest("li") as HTMLElement);
-    // The sync says what did not go, and why; the photo is on the screen all the same, waiting.
-    await waitFor(() => expect(indicator().textContent).toBe("sync failed"));
-    expect(indicator().getAttribute("title")).toMatch(/unavailable/);
+    // The bucket could not be reached, which is being offline and no failure; the photo is on the screen all the same, waiting.
+    await waitFor(() => expect(indicator().textContent).toBe("offline"));
+    expect(indicator().getAttribute("title")).toBe(OFFLINE);
     expect(stuck.getByRole("img", { name: "Photo" })).toBeDefined();
     const held = (await ofType(a, g, "Photo")).find((p) => p.pending)!;
     expect(world.server.hasBlob(`g/${g}/o/${held.id}/full`)).toBe(false);

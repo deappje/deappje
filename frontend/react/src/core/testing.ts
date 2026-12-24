@@ -174,7 +174,7 @@ export async function newGroup(a: Browser, name: string): Promise<string> {
   const g = await a.core.createGroup();
   await a.core.createObject(g, undefined, profile(name));
   const report = await a.core.sync();
-  expect(report.failed).toEqual([]);
+  expect(report.failures).toEqual([]);
   return g;
 }
 
@@ -212,7 +212,7 @@ export async function addMember(a: Browser, b: Browser, g: string, role = "membe
 /** `a2`, another device of `a`'s user, asks on its sync and `a` approves it. */
 export async function addOwnDevice(a: Browser, a2: Browser, g: string): Promise<void> {
   const asked = await a2.core.sync();
-  expect(asked.failed).toEqual([]);
+  expect(asked.failures).toEqual([]);
   await approve(a, a2);
   const report = await a2.core.sync();
   expect(report.keys_received).toContain(g);
@@ -221,7 +221,7 @@ export async function addOwnDevice(a: Browser, a2: Browser, g: string): Promise<
 export async function syncAll(...browsers: Browser[]): Promise<void> {
   for (const b of browsers) {
     const report = await b.core.sync();
-    expect(report.failed).toEqual([]);
+    expect(report.failures).toEqual([]);
   }
 }
 

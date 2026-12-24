@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { asCoreError, type Client, describeError, type GoneGroup, isClientClosed, type SyncReport } from "./core";
-import { groupNames, type Notice, supplyWanted, tell } from "./report";
+import { type Client, describeError, type GoneGroup, isClientClosed, isUnreachable, type SyncReport } from "./core";
+import { failureWords, groupNames, type Notice, supplyWanted, tell, unreachable } from "./report";
 
 /** What the periodic sync tells the screens. */
 export interface SyncState {
@@ -8,8 +8,13 @@ export interface SyncState {
   tick: number;
   syncing: boolean;
   last: SyncReport | undefined;
+  /** What the last sync could not do, in words; never that the server could not be reached, which is `offline`. */
   error: string | undefined;
-  /** The last sync could not reach the server at all: the browser is offline, or the server is down. */
+  /**
+   * The last sync could not reach the server, for all of it or a part: the
+   * browser is offline, or the server or a part of it is down. Nothing was
+   * decided, what is written waits, and the next sync tries again.
+   */
   offline: boolean;
   /**
    * One sync now (after a write, after an approval), done when it resolves.
@@ -74,16 +79,18 @@ export function useSync(client: Client | undefined, enabled: boolean, periodMs =
         const names = await groupNames(client, report);
         if (!shown()) return;
         setLast(report);
-        setError(report.failed.length > 0 ? report.failed.join("; ") : undefined);
-        setOffline(false);
-        const told = tell(report, (id) => names.get(id) ?? "a group", Date.now());
+        const nameOf = (id: string) => names.get(id) ?? "a group";
+        setError(failureWords(report, nameOf));
+        setOffline(unreachable(report));
+        const told = tell(report, nameOf, Date.now());
         if (told.length > 0) setNotices((all) => [...all, ...told]);
         if (report.files_answered.length > 0) setAnswered((all) => new Map([...all, ...report.files_answered.map((f) => [f.object_id, f.restored] as const)]));
       } catch (e) {
         if (isClientClosed(e) || !shown()) return;
-        setError(describeError(e));
-        const core = asCoreError(e);
-        setOffline(core?.kind === "api" && core.code === "unavailable");
+        // No part of the server answered: that is being offline, not a failure.
+        const offline = isUnreachable(e);
+        setError(offline ? undefined : describeError(e));
+        setOffline(offline);
       } finally {
         running.current = undefined;
         if (shown()) {
