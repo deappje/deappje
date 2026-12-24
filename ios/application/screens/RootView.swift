@@ -66,15 +66,30 @@ struct SharingNotice: View {
             .padding(10)
             .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
             .padding(.horizontal)
-            .padding(.bottom, 4)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(.bar, ignoresSafeAreaEdges: .bottom)
         }
     }
 }
 
 extension View {
-    /// The sharing notice under every screen of a navigation stack.
+    /// The sharing notice under every screen of a navigation stack. Below
+    /// the stack, not inset into it: a stack does not hand an inset from
+    /// outside to its screens, and a composer at a screen's foot would end
+    /// up under the notice.
     public func sharingNotice(_ model: AppModel) -> some View {
-        safeAreaInset(edge: .bottom) {
+        modifier(SharingNoticeBelow(model: model))
+    }
+}
+
+/// The screens, then the notice under them.
+private struct SharingNoticeBelow: ViewModifier {
+    let model: AppModel
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            content
             SharingNotice(model: model)
         }
     }
