@@ -148,7 +148,15 @@ browser of another project being admitted to its bucket.
 - Web: a photo's `taken_at`; a kept file lives only as long as the tab; the
   non-extractable key, OPFS and a worker still wait on the core's seams.
 - Android: Compose is not rendered in tests (the model is tested, the preview APK is
-  looked at); push has never met a real Firebase project.
+  looked at); push has never met a real Firebase project. Live location is built without
+  the map (2026-12-24, F99 passes): sharing for 15 minutes, an hour or 8 hours from a
+  group's Members page, the platform's `LocationManager` in a foreground service of type
+  location with its notification and Stop, the notice on every screen, and the others'
+  positions as words on Members (who, how long ago, until when, never where); the pins
+  wait for the map. It reads `failures`, no longer `failed`; words an unreachable sign-in
+  service as such, with a retry, and stays signed in while it cannot check a session; and
+  shows a refused note's text and `NewerObject` in plain words. A share the system ends
+  with the app behind the screen takes no fixes until the app is in view again.
 - iOS: no full-size photo is kept, so the phone can put back a ticket the bucket lost but
   not a photo; push needs the entitlement a provisioning profile brings.
 - All three: a look on real phones. The camera, a scan between two devices, a real push,

@@ -6,11 +6,13 @@ core and its seams; `docs/01-deappje/07-shells.md` for what every shell
 shows and writes the same). The shell renders what the core answers and
 does what only the platform can: the browser for the sign-in, the Keystore
 for the keys, files for the store, OkHttp for the network, the photo picker
-and the camera, the phone's calendar, the share sheet, push. It never
+and the camera, the phone's calendar, the share sheet, push, the phone's
+positioning. It never
 parses an object value, never holds a group key, never calls the server
 itself, and never derives: balances, tallies, the calendar with its
 birthdays, the timeline's activity, what is unread, an export and what a
-pairing QR says are the core's answers, drawn as they come.
+pairing QR says are the core's answers, drawn as they come, and so are
+which fixes of the phone's position are written and when a share ends.
 
 ## What the app does
 
@@ -29,8 +31,8 @@ The screens of the screen map (`07-shells.md`), by the same names:
 | Calendar | The month as the core derives it (`calendar`): events, members' birthdays, a yearly event in every year; create and edit in a form that refuses an end before its start, with a position as typed coordinates; a switch that mirrors the group's calendar into the phone's own. |
 | Polls | A choice poll and a dates poll with the tally and the lead as the core counts them (`pollTally`), who answered and who has not; one's own answer, and changing it. |
 | Money | The pools, the general pool first (the core writes it, `ensureGeneralPool`); a pool's balances and who pays whom (`poolBalances`), "Settle up" recording the transfers the core proposes; an expense in the three splits with each one's share as the core splits it (`splitExpense`, live in the form); settlements (deleted, never edited); a ticket expense's shares, each with its file, handed over to another member; archive a pool that is even. |
-| Map | The ninth section. Until the map itself (step 4 of the plan) it holds the list headed Recommendations: venues by category with comments and reactions, a position as typed coordinates. |
-| Members | Members with roles; an admin changes a role and removes a member, after which the keys are rotated; one's own profile; the devices that hold the group's keys, with removing another device of one's own; in a subgroup, adding a member of the parent; leave; an admin deletes the group. |
+| Map | The ninth section. Until the map itself (step 4 of the plan) it holds the list headed Recommendations: venues by category with comments and reactions, a position as typed coordinates. The members' live positions are on Members meanwhile. |
+| Members | Members with roles; an admin changes a role and removes a member, after which the keys are rotated; one's own profile; who shares their position, how long ago it was taken and until when (never where); sharing one's own for 15 minutes, an hour or 8 hours, moving its end and stopping it; the devices that hold the group's keys, with removing another device of one's own; in a subgroup, adding a member of the parent; leave; an admin deletes the group. |
 | Invite | An admin's: role, expiry, uses; the link, its QR, the share sheet or the clipboard. |
 | Approvals | Pending key requests, each saying whose device asks, its code and whether the invite vouches for it; approve. A device of one's own is approved by scanning the square on its This device page with the camera, or by pasting its code (`approvePairing`). |
 | Group settings | Name, description, picture, message retention, a subgroup's kind; the upload quality for this group on this phone; export this group; a new subgroup. |
@@ -46,6 +48,19 @@ when it cannot (`knownSession`, `knownGroups`, `knownMembers`). The sync
 indicator then says that what is shown is not fresh; writes go into the
 outbox and show as sending. A viewer is a viewer offline too. The device
 registers before the first sync that reaches the server, once per run.
+A sync's failures are read by kind (`SyncReport.failures`): a part of the
+server out of reach (the relay, the device service, the bucket) is the
+same offline state and no error; a server that failed, a refusal, a key
+this phone does not hold yet and anything else are said in plain words
+with the group they were for.
+
+**Signing in.** A sign-in service nobody answers for (`Api` with
+`unavailable` from `startLogin`, `finishLogin`, `knownSession`) is no
+failed login: the sign-in screen says it cannot be reached and offers to
+try that step again. A sync the server refuses as unauthenticated asks the
+sign-in service whether the session ended; while that service cannot be
+reached nobody can say so, and the phone stays signed in on what it holds,
+offline, until it answers.
 
 **Media** is not a screen: wherever a photo is attached the system photo
 picker or the camera hands over the file, the shell resizes it to the
@@ -82,8 +97,37 @@ device wrote is deleted.
 
 **Refused writes.** What a sync says the server refused for good
 (`writesRefused`) is undone on the phone and told once, in a dialog: what
-it was, the words that did not go (to select and copy), and the server's
-reason. The phone keeps the list until it is seen.
+it was, the words that did not go (to select and copy; for a note's
+writing the note's text, `RefusedWrite.text`), and the server's reason.
+The phone keeps the list until it is seen. An edit of an object a newer
+version of the app wrote is refused by the core before the outbox and
+said as that, with the app to update.
+
+**Live location** (`docs/01-deappje/08-map.md`, "Live location"). From a
+group's Members page the person shares their position for 15 minutes, an
+hour or 8 hours, told first what goes to whom for how long; then the
+phone asks for its location (and, on Android 13 and later, for the
+notification that says sharing is on). Without the location nothing is
+shared, and the notice says why and where to change it; with the location
+switched off, it says that. While anything is shared every screen has a
+notice naming the group or groups and the end, each with a Stop. The
+positions come from the platform's `LocationManager`, its GPS and network
+providers, in a foreground service of type location (`location/`) with a
+notification of its own and a Stop; not Google's fused provider, and
+nothing of Play services (L9). The service is started while the app is in
+view, so the while-in-use permission is all it takes, and it goes on
+behind the screen. Every fix goes to `locationFix`: the minute and the 50
+metres are the core's, so the platform is asked for no interval or
+distance of its own, and what the core wrote or ended is synced at once.
+The service stops when `sharing()` is empty: after a Stop, when a fix or a
+sync says a share ended (`ended`, `sharingEnded`, said once), at the first
+end among the shares (its own timer asks the model to refresh), and on
+signing out, which stops every share. Until the map the others'
+positions are words on the Members page from `liveLocations`: who shares,
+how long ago their position was taken and until when; never the
+coordinates and never a link to another maps app. Sharing is this
+phone's: another device of the same person neither shows the notice nor
+writes.
 
 **After a sync.** A group that is gone (deleted, or the person removed) is
 said, stays on the groups list with what the phone holds, and can be
@@ -106,8 +150,13 @@ token source is Firebase's when the build was given a Firebase project,
 
 ## What it does not do yet
 
-- **The map** of the Map section, and **live location**: step 4 of the
-  plan. A position is typed as coordinates meanwhile.
+- **The map** of the Map section and **the pins** of live positions:
+  step 4 of the plan, waiting on the tiles. A venue's position is typed as
+  coordinates meanwhile, and live positions are words on Members.
+- **A share that outlives the process**: the system may end the app
+  behind the screen while it shares; the core keeps the share, and the
+  service starts again the next time the app is in view. Meanwhile no fix
+  is taken. The core ends the share at its end either way.
 - **Push with a real Firebase project**: the code path is there and is
   off without the four build flags.
 - **Who ticked or edited** something is not said where the core does not
@@ -133,9 +182,11 @@ token source is Firebase's when the build was given a Firebase project,
   pasted into the app.
 - **An icon** and a launcher theme of the app's own.
 - **A walk on a real phone**: the scan between two phones, the camera for
-  a photo, the mirror as the phone's own calendar app shows it. The
-  emulator has the preview's screens, a made-up camera and no second
-  device.
+  a photo, the mirror as the phone's own calendar app shows it, and a
+  position shared for hours in a pocket (the battery, the system ending
+  the app behind the screen, a phone with only the network provider). The
+  emulator has the preview's screens, a made-up camera, a GPS moved by
+  hand and no second device.
 
 ## What is where
 
@@ -147,12 +198,13 @@ token source is Firebase's when the build was given a Firebase project,
 | `firebase.bzl` | `FirebaseConfig.kt`, generated from the four `--//android:firebase_*` flags. |
 | `maven_app_install.json`, `maven_host_install.json` | The pinned Maven graphs of the app and of the host tests (`MODULE.bazel`, the `# --- android/ ---` block). |
 | `src/main/kotlin/com/deappje/android/shell/` | The six seams in plain Kotlin, no Android API: `SecureRandomSource`, `SystemClock`, `FileStorage`, `EncryptedFileSecrets`, `SoftwareDeviceKey` with `X25519`, `OkHttpTransport`; and the shell's own two: `FilePreferences`, its settings file, and `DirectoryFiles`, the files the phone keeps. The same sources are compiled for the host tests. |
-| `src/main/kotlin/com/deappje/android/model/` | `AppModel`: the screens' state and every call into the core, in plain Kotlin with no Android and no Compose in it. One file per section holds its rows, how they are read from what the core answers, and its writes; `Files` (attaching, fetching, expired files), `Refused`, `Gone`, `Export`, `Pairing` and `Invite` (the QR, drawn and read with ZXing) the rest. `WakeUps` is the push dispatcher, `Media` the resize arithmetic and the thumbnail's budget. The same sources are compiled for the host tests. |
+| `src/main/kotlin/com/deappje/android/model/` | `AppModel`: the screens' state and every call into the core, in plain Kotlin with no Android and no Compose in it. One file per section holds its rows, how they are read from what the core answers, and its writes; `Files` (attaching, fetching, expired files), `Refused`, `Gone`, `Export`, `Pairing`, `Invite` (the QR, drawn and read with ZXing) and `Sharing` (live location, with the `Positioning` seam and its memory stand-in) the rest. `WakeUps` is the push dispatcher, `Media` the resize arithmetic and the thumbnail's budget. The same sources are compiled for the host tests. |
 | `src/main/kotlin/com/deappje/android/ui/` | `MainActivity` (the Custom Tab, the `deappje://auth` return, an opened invite link, the foreground sync loop) and the Compose screens, which draw the model's state and turn a tap into one of its calls. |
 | `src/main/kotlin/com/deappje/android/media/` | The platform's side of media: `BitmapCodec` (decode, orient, scale, JPEG, when a photo was taken), the photo picker and the camera, the document picker, handing a file to a viewer or the share sheet, and `QrScanner` (Camera2 frames into the model's QR reader; no ML Kit, no Play Services). |
 | `src/main/kotlin/com/deappje/android/calendar/` | `ProviderCalendar`: the phone's calendar provider behind the model's `PhoneCalendar` seam, for the mirror. |
 | `src/main/kotlin/com/deappje/android/keystore/` | The Android Keystore parts: the AES key the secrets file is sealed under, the X25519 key inside the Keystore (API 33+), and `DeviceKeys`, which decides between them. |
 | `src/main/kotlin/com/deappje/android/push/` | The push-token seam, `FirebasePush` and `PushService`. |
+| `src/main/kotlin/com/deappje/android/location/` | `PlatformPositioning`, the platform's side of the model's `Positioning` seam, and `LocationService`, the foreground service that takes the fixes while a position is shared. |
 | `src/preview/` | The preview APK (`//android:preview`): the app's screens over the core's in-memory server with a seeded group, for looking at them on a device (below). Test only; nothing of it is in the app. |
 | `src/test/kotlin/com/deappje/android/` | One `kt_jvm_test` per seam, `EndToEndTest` over the in-memory server, and the feature suite (below). |
 
@@ -199,7 +251,7 @@ mocked in the core:
 |---|---|
 | `CoreFeatureSuite` | F01-F05 session and device, F06-F12 groups, F13-F17 history and the window, F40-F43 conflicts |
 | `ObjectsFeatureTest` | F20-F34 every object type (F35 is skipped by the document's own rule) |
-| `ShellFeatureSuite` (`screens/`) | F50 the wake-up dispatcher; F60-F69 and F80-F88 the screens and media; F70-F79 and F89 what the core derives, on the screens (timeline, calendar and its mirror, balances, tallies, unread, retention, export, pairing, devices, groups that are gone); F18, F19, F36-F39, F44, F51-F55 the follow-ups (parts of the server down, offline start, files and expired files, note sessions, one section's objects, refused writes, subgroup trust, rotation, the general pool, a file attached offline) |
+| `ShellFeatureSuite` (`screens/`) | F50 the wake-up dispatcher; F60-F69 and F80-F88 the screens and media; F70-F79 and F89 what the core derives, on the screens (timeline, calendar and its mirror, balances, tallies, unread, retention, export, pairing, devices, groups that are gone); F18, F19, F36-F39, F44, F51-F55 the follow-ups (parts of the server down, offline start, files and expired files, note sessions, one section's objects, refused writes, subgroup trust, rotation, the general pool, a file attached offline); F99 live location, with the positioning in memory |
 
 **How a screen is tested.** The screen scenarios drive the screen's state
 holder, `AppModel`, and assert what it holds: Compose is not rendered in a
@@ -221,7 +273,9 @@ fixed image with `javax.imageio` where the phone has `BitmapFactory`
 (`screens/ImageIoCodec.kt`); the picker and the camera are the platform's
 and are not driven. The invite's QR and a device's pairing QR are read back
 by ZXing's decoder, through the function the scanner hands its frames to.
-The phone's calendar and the kept files are seams with a memory stand-in.
+The phone's calendar, the kept files and the positioning are seams with a
+memory stand-in; a fix is what the test hands over while the positioning is
+on, as the service does on a phone.
 A part of the server down, or no network at all, is the model server's own
 to play (`setOutageOf`, `setOffline`); a phone reopened with nobody asked
 is `World.reopened`, one straight from its first sign-in `World.fresh`.
@@ -248,6 +302,12 @@ true` takes the network away (`false` gives it back), and `--es show
 refused` puts up the refused-writes dialog. It is the app from there on:
 every tap and every form works, against the three phones in memory. A
 screenshot is `adb exec-out screencap -p > shot.png`.
+
+Bob shares his position for 8 hours from a made-up place, so Members says
+so. The first phone shares from the emulator's own positioning, through
+the app's service: `adb emu geo fix <lng> <lat>` moves it, and the
+viewer's Members page (`--es as viewer --es page Members --ez offline
+false`, which syncs) shows how long ago it was taken.
 
 ## Building
 
@@ -304,8 +364,9 @@ and `PushService` gives every data message to the dispatcher. With any of
 them empty the source is `NoPush` and Firebase is never started: its init
 provider is removed from the manifest and messaging's auto-init is off.
 Wake-ups are then the foreground and the 30-second timer, which the core is
-designed for (`core/AGENTS.md`, "Wake-ups"). No notification is ever shown:
-a push is a hurry-up, and the app asks for no notification permission.
+designed for (`core/AGENTS.md`, "Wake-ups"). A push shows no notification:
+it is a hurry-up. The one notification the app shows is the location
+service's, while a position is shared.
 
 ## Running on an emulator
 

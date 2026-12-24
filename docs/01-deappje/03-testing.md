@@ -338,6 +338,8 @@ grows: a manifest and cells a test makes from a few fixture tiles)
 - F99 live location (a phone, with a memory position seam): sharing for a set time shows
   the notice with its end and a stop; the fixes reach the core while it runs and stop with
   it; the other members' positions are pins with their age, and one past its end is gone.
+  Passes on Android (2026-12-24) with the positions as words on the members page until
+  the map brings the pins.
 
 **Screens** (where the shell has the screen; rendered against a client over `ModelServer`)
 - F60 sign-in shows the one button and, signed in, the groups list.
