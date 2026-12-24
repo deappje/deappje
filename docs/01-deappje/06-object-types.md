@@ -37,7 +37,7 @@ are spaced by tens per feature area; a breaking change takes the next free numbe
 | 61 | `vote` | poll | answers (repeated { option_id, answer }) | | one per user: id = UUIDv5(poll_id, user_id) |
 | 70 | `message` | none, or a message (thread) | text, reply_to | | photos as children; an edit is a new seq, deletion a tombstone |
 | 80 | `venue` | none | name, category (`bar` / `pub` / `club` / `restaurant` / `other`), address, geo, url, notes | | recommendations; comments and reactions are children |
-| 81 | `location` | none | geo, accuracy_m, recorded_at, until | | a member's position while they share it: one per user per group, id = UUIDv5(group_id, "location/" + user_id), written by that user's phone at most once a minute and only after moving 50 metres, deleted at `until` (`08-map.md`, "Live location"); never in the timeline, the unread counts or the export |
+| 81 | `location` | none | geo (10), accuracy_m (11, metres, double), recorded_at (12, ms), until (13, ms) | | a member's position while they share it: one per user per group, id = UUIDv5(group_id, "location/" ‖ the user id's 16 bytes), written only by that user's phone that shares (the core's `share_location` and `location_fix`; another member's write is `forbidden`), at most once a minute and only after moving 50 metres, deleted at `until` by its phone and more than an hour after it by any device that holds it (`08-map.md`, "Live location"); pushed `quiet`, in pushes of its own; no `ObjectBody`, so never in a list, the timeline, the unread counts or the export: `live_locations` answers what to show (built 2026-12-24, schema version 1) |
 
 Derived on the client, never stored: balances per pool, poll tallies, the calendar (events plus member
 birthdays), unread counts, sort orders, and the timeline. Deleting a parent is the client's
@@ -101,4 +101,8 @@ Three strategies, none on the server (`01-architecture.md`, "Values and conflict
 | location | per-user singleton | the user's own devices; a later position replaces the earlier whole |
 
 A concurrent create of the same singleton id is a conflict on `base_seq = 0`: the second device
-rebases its fields onto the row that got there first.
+rebases its fields onto the row that got there first. A singleton made again after it was
+deleted (a reaction taken back and given again, a position after its sharing stopped) is an
+un-delete: the device writes it on the tombstone's seq, which the relay takes as the client's
+call. A device that holds the tombstone does so at once; a per-user singleton whose write meets
+a tombstone it did not hold goes again on that seq, the later push winning it whole.

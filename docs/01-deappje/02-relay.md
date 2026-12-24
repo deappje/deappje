@@ -115,8 +115,11 @@ was `quiet` (round 26, `08-map.md`, L6: a phone that writes its position every m
 the push quiet, so no member's device is woken for it; the head advances all the same and
 the next pull finds the row; the server cannot tell what a quiet push holds, and a client
 that marks other writes quiet only delays its own group); `ObjectDeleted
-{ group_id, object_id }` per tombstone, so `storage` can delete the object's files; the server
-does not know which objects have any.
+{ group_id, object_id }` per tombstone, quiet or not, so `storage` can delete the object's
+files; the server does not know which objects have any. `quiet` is field 4 of
+`PushObjectsRequest`, absent (false) from a client that predates it. The core pushes the
+writes of a quiet type (`location`) in batches of their own, after the rest of the outbox,
+and never marks another write quiet.
 
 Response: `PushResult { accepted: [{ id, seq }], conflicts: [{ id, current }], head_seq }`, or
 `behind_floor`. The objects themselves come back on the next pull with everyone else's; the
