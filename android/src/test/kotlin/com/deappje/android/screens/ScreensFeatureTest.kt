@@ -15,6 +15,7 @@ import com.deappje.android.profile
 import com.deappje.android.syncAll
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
+import com.deappje.android.model.SignInStep
 import com.deappje.android.model.Stage
 import com.deappje.android.model.deletePost
 import com.deappje.android.model.editPost
@@ -27,6 +28,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.deappje_core.GroupView
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.ServerPart
 import uniffi.deappje_core.SyncFailure
 import uniffi.deappje_core.SyncFailureKind
 
@@ -74,6 +76,70 @@ class ScreensFeatureTest : HostCoreTest() {
         signedIn.dismissNotice()
         signedIn.refresh()
         assertNull(signedIn.state.value.notice)
+    }
+
+    @Test
+    fun `F60 the sign-in service out of reach - said as such with a way to try again, never as a failed login`() = runBlocking {
+        // Starting the sign-in: nothing about the account is decided, so nothing is said to have failed.
+        val nobody = app(world.anonymous())
+        world.server.setOutageOf(ServerPart.KRATOS, true)
+        assertNull(nobody.signIn())
+        assertEquals(SignInStep.Start, nobody.state.value.signInUnreachable)
+        assertNull(nobody.state.value.notice)
+        // The phone's own network gone is the same.
+        world.server.setOutageOf(ServerPart.KRATOS, false)
+        world.server.setOffline(true)
+        assertNull(nobody.retrySignIn())
+        assertEquals(SignInStep.Start, nobody.state.value.signInUnreachable)
+        assertNull(nobody.state.value.notice)
+        // Reached, the service answers for itself, and the offer to try again goes. (The model server has no
+        // sign-in flow, so its answer is a failed sign-in, worded as one.)
+        world.server.setOffline(false)
+        assertNull(nobody.retrySignIn())
+        assertNull(nobody.state.value.signInUnreachable)
+        assertTrue(nobody.state.value.notice, nobody.state.value.notice!!.startsWith("Sign-in failed"))
+
+        // A session the sign-in service never answered for, asked at the start while it is out of reach: the
+        // sign-in screen says so and asks again when told to, and then the phone is in.
+        val (userA) = world.users()
+        val fresh = world.fresh(userA)
+        world.server.setOutageOf(ServerPart.KRATOS, true)
+        val cold = app(fresh)
+        assertEquals(Stage.SignIn, cold.state.value.stage)
+        assertEquals(SignInStep.Restore, cold.state.value.signInUnreachable)
+        assertNull(cold.state.value.notice)
+        world.server.setOutageOf(ServerPart.KRATOS, false)
+        cold.retrySignIn()
+        assertEquals(Stage.SignedIn, cold.state.value.stage)
+        assertEquals(userA, cold.state.value.userId)
+        assertNull(cold.state.value.signInUnreachable)
+    }
+
+    @Test
+    fun `F60 a session refused while the sign-in service is out of reach - the phone stays signed in on what it holds until the service says the session is over`() = runBlocking {
+        val (userA) = world.users()
+        val a = world.phone(userA)
+        val g = newGroup(a, "Kept")
+        val appA = app(a)
+        appA.open(Screen.Group(g))
+        appA.post("before the session ended")
+
+        // The server ends the session; the sync is refused, and the sign-in service, asked about it, cannot be
+        // reached. Nobody can say the session ended: what the phone holds stays, offline, and nothing is said.
+        world.server.signOut(a.secrets.getSecret("session_token")!!)
+        world.server.setOutageOf(ServerPart.KRATOS, true)
+        appA.refresh()
+        assertEquals(Stage.SignedIn, appA.state.value.stage)
+        assertTrue(appA.state.value.offline)
+        assertNull(appA.state.value.notice)
+        assertEquals(listOf("Kept"), appA.state.value.groups.map { it.name })
+        assertEquals(listOf("before the session ended"), appA.state.value.group!!.posts.map { it.text })
+
+        // At the next sync the service answers: the session is over, said once, and the sign-in is back.
+        world.server.setOutageOf(ServerPart.KRATOS, false)
+        appA.refresh()
+        assertEquals(Stage.SignIn, appA.state.value.stage)
+        assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("Your session has ended."))
     }
 
     @Test

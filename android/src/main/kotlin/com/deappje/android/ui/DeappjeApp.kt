@@ -34,7 +34,7 @@ val LocalModel = staticCompositionLocalOf<AppModel> { error("no model in this co
 
 /** The screens, one at a time by the model's state; notices as snackbars. */
 @Composable
-fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLocalProvider(LocalModel provides model) {
+fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit, onRetrySignIn: () -> Unit = {}) = CompositionLocalProvider(LocalModel provides model) {
     val state by model.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     // An export the model made goes to the share sheet, once.
@@ -54,7 +54,7 @@ fun DeappjeApp(model: AppModel, run: Run, onSignIn: () -> Unit) = CompositionLoc
     Box(Modifier.fillMaxSize().imePadding()) {
         when (state.stage) {
             Stage.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            Stage.SignIn -> SignInScreen(state, onSignIn, snackbar)
+            Stage.SignIn -> SignInScreen(state, onSignIn, onRetrySignIn, snackbar)
             Stage.SignedIn -> {
                 val screen = state.screen
                 BackHandler(enabled = screen != Screen.Groups) { run { back() } }

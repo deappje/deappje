@@ -62,6 +62,22 @@ internal class Refusal(val reason: String) : Exception(reason)
 /** Which of the three the app shows: the wait for the kept session, the sign-in, or the screens. */
 enum class Stage { Restoring, SignIn, SignedIn }
 
+/**
+ * A step of signing in that could not reach the sign-in service: nothing
+ * about the account was decided, and the same step can go again. The
+ * sign-in screen says so and offers to try it again.
+ */
+enum class SignInStep {
+    /** Starting the sign-in, before the browser. */
+    Start,
+
+    /** Taking the browser's code back to the service. */
+    Finish,
+
+    /** Asking who the kept session is, at the start. */
+    Restore,
+}
+
 /** Everything the screens draw. */
 data class UiState(
     val environment: String,
@@ -75,6 +91,8 @@ data class UiState(
     /** What this device's pairing QR says, as the core gives it; a holder scans it to approve this device. */
     val pairingCode: String = "",
     val pairingQr: QrCode? = null,
+    /** A step of the sign-in the sign-in service could not be reached for, until it goes. */
+    val signInUnreachable: SignInStep? = null,
     val screen: Screen = Screen.Groups,
     val groups: List<GroupRow> = emptyList(),
     val pending: List<PendingRow> = emptyList(),
@@ -160,6 +178,9 @@ class AppModel(
     /** The sign-in the browser is out on, kept until it returns with the code. */
     private var loginStart: LoginStart? = null
 
+    /** The browser's code, kept while the sign-in service cannot be reached to take it. */
+    private var loginCode: String? = null
+
     /** The push token the platform handed over before the device was registered. */
     private var pushToken: Pair<String, String>? = null
 
@@ -219,10 +240,12 @@ class AppModel(
             core.knownSession()
         } catch (e: CoreException) {
             awaitingSession = true
-            mutable.update { it.copy(restoring = false, offline = true, syncError = describe(e)) }
+            val step = if (unreachable(e)) SignInStep.Restore else null
+            mutable.update { it.copy(restoring = false, offline = true, syncError = describe(e), signInUnreachable = step) }
             return
         }
         awaitingSession = false
+        mutable.update { it.copy(signInUnreachable = null) }
         try {
             if (known != null) signedIn(known.identity.email, known.fresh) else mutable.update { it.copy(offline = false, syncError = null) }
         } finally {
@@ -234,7 +257,7 @@ class AppModel(
     suspend fun signIn(): String? {
         var url: String? = null
         act {
-            val start = core.startLogin(RETURN_TO)
+            val start = signingIn(SignInStep.Start) { core.startLogin(RETURN_TO) } ?: return@act
             loginStart = start
             url = start.browserUrl
         }
@@ -248,9 +271,42 @@ class AppModel(
             notice("The sign-in did not start in this app; try again.")
             return@act
         }
-        val identity = core.finishLogin(start, code)
+        loginCode = code
+        val identity = signingIn(SignInStep.Finish) { core.finishLogin(start, code) } ?: return@act
         loginStart = null
+        loginCode = null
         signedIn(identity.email, fresh = true)
+    }
+
+    /**
+     * Tries again the step of the sign-in the sign-in service could not be
+     * reached for: the start (the answer is the URL to open, as from
+     * [signIn]), the browser's code, or the kept session.
+     */
+    suspend fun retrySignIn(): String? {
+        when (mutable.value.signInUnreachable) {
+            SignInStep.Finish -> loginCode?.let { finishLogin(it) }
+            SignInStep.Restore -> refresh()
+            SignInStep.Start, null -> return signIn()
+        }
+        return null
+    }
+
+    /**
+     * One step of the sign-in. A sign-in service nobody answers for is no
+     * failed login: nothing about the account was decided, so it is said
+     * as out of reach, with the step kept to try again, and the answer is
+     * none. Anything else it says is the failure it is.
+     */
+    private suspend fun <T> signingIn(step: SignInStep, call: suspend () -> T): T? {
+        mutable.update { it.copy(signInUnreachable = null) }
+        return try {
+            call()
+        } catch (e: CoreException.Api) {
+            if (!unreachable(e)) throw e
+            mutable.update { it.copy(signInUnreachable = step) }
+            null
+        }
     }
 
     /** Ends the session; the device, its key and its store stay. */
@@ -301,21 +357,39 @@ class AppModel(
         }
     }
 
+    /** What a sync the server refused as unauthenticated says of the session, once the sign-in service is asked. */
+    private enum class Session {
+        /** The service no longer knows the token: the app is back at the sign-in. */
+        Ended,
+
+        /** The service still knows it, or answered in a way that says nothing of it: the refusal stands as it is. */
+        Known,
+
+        /** The service cannot be reached: nobody can say the session ended. */
+        Unknown,
+    }
+
     /**
      * Whether the session is gone: the server refused a call as
-     * unauthenticated and, asked, no longer knows the token. Then the app
-     * is back at the sign-in and says why, instead of failing every sync.
+     * unauthenticated and, asked, the sign-in service no longer knows the
+     * token. Then the app is back at the sign-in and says why, instead of
+     * failing every sync. While the sign-in service cannot be reached the
+     * phone stays signed in on what it holds, offline, and asks again at
+     * the next sync.
      */
-    private suspend fun sessionEnded(): Boolean {
+    private suspend fun session(): Session {
         val identity = try {
             core.restoreSession()
+        } catch (e: CoreException.Api) {
+            if (unreachable(e)) return Session.Unknown
+            return Session.Known
         } catch (e: CoreException.Login) {
-            return false
+            return Session.Known
         }
-        if (identity != null) return false
+        if (identity != null) return Session.Known
         signedOut()
         notice("Your session has ended. Sign in again; this device and what it holds stay.")
-        return true
+        return Session.Ended
     }
 
     private suspend fun signedIn(email: String?, fresh: Boolean) {
@@ -378,7 +452,17 @@ class AppModel(
                 report = core.sync()
             }
         } catch (e: CoreException.Api) {
-            if (e.code == PERMISSION_DENIED && sessionEnded()) return
+            if (e.code == PERMISSION_DENIED) {
+                when (session()) {
+                    Session.Ended -> return
+                    Session.Unknown -> {
+                        // What is on the screen stays as it is: nothing else answers while the session is in doubt.
+                        mutable.update { it.copy(offline = true, syncError = "The sign-in service cannot be reached.") }
+                        return
+                    }
+                    Session.Known -> {}
+                }
+            }
             throw e
         }
         if (reached) {
@@ -581,6 +665,9 @@ class AppModel(
 
         private const val UNAVAILABLE = "unavailable"
         private const val PERMISSION_DENIED = "permission_denied"
+
+        /** A server nobody answers for: the network, or a part of the server down. */
+        private fun unreachable(e: CoreException): Boolean = e is CoreException.Api && e.code == UNAVAILABLE
 
         fun describe(e: CoreException): String = when (e) {
             is CoreException.Api -> if (e.code == UNAVAILABLE) "The server cannot be reached." else "The server said ${e.code}: ${e.detail}"

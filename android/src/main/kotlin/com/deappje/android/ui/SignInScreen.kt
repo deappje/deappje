@@ -12,6 +12,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,15 +22,27 @@ import com.deappje.android.model.UiState
 
 /** One button: Sign in with Basable, in the system browser. */
 @Composable
-fun SignInScreen(state: UiState, onSignIn: () -> Unit, snackbar: SnackbarHostState) {
+fun SignInScreen(state: UiState, onSignIn: () -> Unit, onRetry: () -> Unit, snackbar: SnackbarHostState) {
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // A session the server never answered for cannot be known without it: said here, and asked again by itself.
-            if (state.offline) Text("The server cannot be reached.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            if (state.signInUnreachable != null) {
+                // The sign-in service out of reach is no failed sign-in: said as it is, with the step to try again.
+                Text(
+                    "The sign-in service cannot be reached. Nothing about your account changed; check the network and try again.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+                TextButton(onClick = onRetry, enabled = !state.busy) { Text("Try again") }
+                Spacer(Modifier.height(16.dp))
+            } else if (state.offline) {
+                // A session the server never answered for cannot be known without it: said here, and asked again by itself.
+                Text("The server cannot be reached.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             Text("deappje", style = MaterialTheme.typography.displaySmall)
             Spacer(Modifier.height(8.dp))
             Text("Your family's groups, end to end encrypted.", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
