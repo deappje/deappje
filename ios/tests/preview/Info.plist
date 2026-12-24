@@ -16,6 +16,14 @@
 	     simulator's own through EventKit and takes it away again. -->
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>The preview copies the seeded group's calendar into this simulator's calendar to try the mirror, and removes it again.</string>
+	<!-- The preview shares with the simulator's simulated location
+	     (`xcrun simctl location`), asked and run as the app does. -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>The preview shares the simulator's location with its seeded group, for the time you pick, to try live location.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>

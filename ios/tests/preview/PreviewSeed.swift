@@ -51,6 +51,37 @@ enum PreviewSeed {
         await model.sync()
     }
 
+    /// From the seed on, the world's clock is the simulator's: the seed
+    /// is written hours in the past, and a share, its end and a position's
+    /// age (CoreLocation stamps its positions with the real time) need the
+    /// time it is.
+    static func followRealTime(_ world: World) {
+        func behind() -> Int64 {
+            Int64(Date().timeIntervalSince1970 * 1000) - world.clock.nowMs()
+        }
+        world.clock.advance(ms: max(0, behind()))
+        Task.detached {
+            while true {
+                try? await Task.sleep(for: .milliseconds(500))
+                let late = behind()
+                if late > 0 {
+                    world.clock.advance(ms: late)
+                }
+            }
+        }
+    }
+
+    /// What `-state sharing` shows: Bob shares his position for an hour,
+    /// taken four minutes ago, and the signed-in member's phone has it.
+    @MainActor
+    static func share(_ world: World, _ seeded: Seeded, _ model: AppModel) async throws {
+        let g = seeded.group
+        try await seeded.other.core.shareLocation(groupId: g, untilMs: world.clock.nowMs() + hourMs)
+        _ = try await seeded.other.core.locationFix(lat: 52.3731, lng: 4.8922, accuracyM: 12, atMs: world.clock.nowMs() - 4 * 60 * 1000)
+        _ = try await seeded.other.core.sync()
+        await model.sync()
+    }
+
     @MainActor
     static func make(_ world: World) async throws -> Seeded {
         let (userA, userB, userC) = world.users()

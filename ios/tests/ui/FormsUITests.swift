@@ -347,6 +347,85 @@ final class FormsUITests: XCTestCase {
         }
     }
 
+    /// Live location with the simulator's own positioning. Move the
+    /// simulated location meanwhile (`xcrun simctl location <device> set`
+    /// or `start`) to see the positions arrive: the line on top says what
+    /// Bob's phone has (`-watch yes`).
+    func testSharingTheLocation() {
+        app.resetAuthorizationStatus(for: .location)
+        launch("-section", "timeline", "-watch", "yes")
+        wait(app.staticTexts["Weekend crew"], "the group's title")
+        app.buttons["Group"].tap()
+        app.buttons["Share my location"].tap()
+        wait(app.buttons["For 15 minutes"], "the lengths to share for")
+        shot("location-lengths")
+        app.buttons["For 15 minutes"].tap()
+        // The system asks, in the words of the usage description.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow While Using App"]
+        if allow.waitForExistence(timeout: 10) {
+            shot("location-permission")
+            allow.tap()
+        }
+        let notice = text(containing: "Sharing your location with Weekend crew until")
+        wait(notice, "the sharing notice")
+        shot("location-notice")
+        // The first position reaches Bob's phone.
+        let arrived = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Bob has yours")).firstMatch
+        wait(arrived, "the first position on Bob's phone")
+        // A minute and some on, with the simulated location moving, a newer one.
+        sleep(75)
+        shot("location-after-a-minute")
+        // Every screen shows the notice: another section, the members.
+        app.buttons["Chat"].tap()
+        wait(notice, "the notice on the chat")
+        app.buttons["Group"].tap()
+        app.buttons["Members"].tap()
+        wait(app.navigationBars["Members"], "the members screen")
+        wait(notice, "the notice on the members screen")
+        shot("location-notice-members")
+        // In the background the system's indicator says the position is
+        // used, and the positions go on: the count on top has grown.
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        shot("location-in-the-background")
+        sleep(12)
+        app.activate()
+        wait(notice, "the notice after coming back")
+        sleep(4)
+        shot("location-back-from-the-background")
+        // Stop: the notice goes.
+        app.buttons["Stop sharing your location with Weekend crew"].tap()
+        let stopped = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: notice)
+        wait(for: [stopped], timeout: 20)
+        shot("location-stopped")
+    }
+
+    func testARefusedLocationPermission() {
+        app.resetAuthorizationStatus(for: .location)
+        launch("-section", "timeline")
+        wait(app.staticTexts["Weekend crew"], "the group's title")
+        app.buttons["Group"].tap()
+        app.buttons["Share my location"].tap()
+        wait(app.buttons["For an hour"], "the lengths to share for")
+        app.buttons["For an hour"].tap()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let refuse = springboard.buttons["Don\u{2019}t Allow"]
+        if refuse.waitForExistence(timeout: 10) {
+            refuse.tap()
+        }
+        wait(text(containing: "Your location is not shared: deappje may not use it."), "why nothing is shared")
+        XCTAssertFalse(text(containing: "Sharing your location with").exists)
+        shot("location-refused")
+    }
+
+    func testOthersPositionsOnTheMembersScreen() {
+        launch("-screen", "members", "-state", "sharing")
+        wait(text(containing: "Position taken 4 minutes ago, shared until"), "Bob's position, in words")
+        wait(app.staticTexts["Sharing their location"], "the section's header")
+        shot("members-sharing")
+    }
+
     func testTheCalendarMirrorOnTheRealCalendar() {
         launch("-screen", "mirror")
         // The system asks whether the app may use the calendar.
