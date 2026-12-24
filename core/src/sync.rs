@@ -722,9 +722,16 @@ impl Syncer<'_> {
     /// them, with the envelope each entry carries. Parked writes stay
     /// out, and so do the writes that are held back (`Store::set_held`: a
     /// file not yet in the bucket) with the creates under them, whose
-    /// parent the server would not have.
-    fn batch(&self, group_id: Uuid) -> Vec<PushEntry> {
+    /// parent the server would not have. `quiet` picks the writes of the
+    /// types that wake nobody (`ObjectType::quiet`: positions), and
+    /// otherwise every other write: the two never share a push.
+    fn batch(&self, group_id: Uuid, quiet: bool) -> Vec<PushEntry> {
         let Some(group) = self.store.group(group_id) else { return Vec::new() };
+        // A delete names no type; the row it was made from does.
+        let quiet_write = |id: &Uuid, p: &Pending| match &p.op {
+            Op::Create { object_type, .. } | Op::Edit { object_type, .. } => object_type.quiet(),
+            Op::Delete { .. } => group.rows.get(id).and_then(|r| r.object_type).is_some_and(ObjectType::quiet),
+        };
         // How many creates stand between an entry and the first ancestor
         // the server already has; none when the entry or one of those
         // creates is held back.
@@ -746,7 +753,7 @@ impl Syncer<'_> {
         let mut batch: Vec<(usize, PushEntry)> = group
             .outbox
             .iter()
-            .filter(|(_, p)| p.invalid.is_none())
+            .filter(|(id, p)| p.invalid.is_none() && quiet_write(id, p) == quiet)
             .filter_map(|(id, p)| {
                 let (value, deleted) = match &p.op {
                     Op::Create { sealed, .. } | Op::Edit { sealed, .. } => (Some(sealed.clone()), false),
@@ -759,21 +766,36 @@ impl Syncer<'_> {
         batch.into_iter().map(|(_, entry)| entry).collect()
     }
 
-    /// Pushes the outbox, rebasing conflicts a few times. A batch refused
-    /// as behind the floor means the device is no holder: it starts over
-    /// and the outbox waits for the next sync. A write the server refuses
-    /// for good leaves the outbox and is said so ([`Event::Refused`]);
-    /// which refusals those are is [`Syncer::push`]'s to say.
+    /// Pushes the outbox, rebasing conflicts a few times: the writes that
+    /// wake the group's devices, then the quiet ones in pushes of their
+    /// own (`02-relay.md`, "Push": a quiet push wakes nobody, so a write
+    /// in one would wait for everyone's next sync). A batch refused as
+    /// behind the floor means the device is no holder: it starts over and
+    /// the outbox waits for the next sync. A write the server refuses for
+    /// good leaves the outbox and is said so ([`Event::Refused`]); which
+    /// refusals those are is [`Syncer::push`]'s to say.
     async fn push_outbox<R: Relay>(&mut self, relay: &R, group_id: Uuid, events: &mut Vec<Event>) -> Result<(), SyncError> {
-        for _ in 0..REBASE_ATTEMPTS {
-            let batch = self.batch(group_id);
-            if batch.is_empty() {
-                return Ok(());
+        for quiet in [false, true] {
+            if self.push_writes(relay, group_id, quiet, events).await? {
+                return self.join(relay, group_id, events).await;
             }
-            match self.push(relay, group_id, batch.clone(), events).await? {
-                Pushed::Settled => return Ok(()),
+        }
+        Ok(())
+    }
+
+    /// The writes of one kind (`quiet` or not), rebasing conflicts a few
+    /// times; whether the device was found no holder and threw the group
+    /// away.
+    async fn push_writes<R: Relay>(&mut self, relay: &R, group_id: Uuid, quiet: bool, events: &mut Vec<Event>) -> Result<bool, SyncError> {
+        for _ in 0..REBASE_ATTEMPTS {
+            let batch = self.batch(group_id, quiet);
+            if batch.is_empty() {
+                return Ok(false);
+            }
+            match self.push(relay, group_id, batch.clone(), quiet, events).await? {
+                Pushed::Settled => return Ok(false),
                 Pushed::Rebased => {}
-                Pushed::StartedOver => return self.join(relay, group_id, events).await,
+                Pushed::StartedOver => return Ok(true),
                 Pushed::Refused(e) if batch.len() == 1 => self.refuse(group_id, batch[0].id, &e.message, events),
                 Pushed::Refused(_) => {
                     // The batch was refused whole and the code does not say
@@ -786,16 +808,16 @@ impl Syncer<'_> {
                             // Went with its parent a moment ago.
                             continue;
                         }
-                        match self.push(relay, group_id, vec![entry], events).await? {
+                        match self.push(relay, group_id, vec![entry], quiet, events).await? {
                             Pushed::Settled | Pushed::Rebased => {}
-                            Pushed::StartedOver => return self.join(relay, group_id, events).await,
+                            Pushed::StartedOver => return Ok(true),
                             Pushed::Refused(e) => self.refuse(group_id, id, &e.message, events),
                         }
                     }
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// One push of one batch. Accepted writes become rows and leave the
@@ -820,9 +842,9 @@ impl Syncer<'_> {
     ///   session gone (the facade tells a group that is gone, and its
     ///   outbox stays with what the device holds of it), `not_found`.
     ///   Those come back as the error they are.
-    async fn push<R: Relay>(&mut self, relay: &R, group_id: Uuid, batch: Vec<PushEntry>, events: &mut Vec<Event>) -> Result<Pushed, SyncError> {
+    async fn push<R: Relay>(&mut self, relay: &R, group_id: Uuid, batch: Vec<PushEntry>, quiet: bool, events: &mut Vec<Event>) -> Result<Pushed, SyncError> {
         let mut sealed_by_id: BTreeMap<Uuid, Option<Vec<u8>>> = batch.iter().map(|e| (e.id, e.value.clone())).collect();
-        let (accepted, conflicts, head_seq) = match relay.push_objects(self.device_id, group_id, batch, false).await {
+        let (accepted, conflicts, head_seq) = match relay.push_objects(self.device_id, group_id, batch, quiet).await {
             Ok(PushResult::Accepted { accepted, conflicts, head_seq }) => (accepted, conflicts, head_seq),
             Ok(PushResult::BehindFloor { .. }) => {
                 self.store.start_over(group_id);

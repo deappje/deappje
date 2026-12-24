@@ -201,7 +201,7 @@ impl From<CryptoError> for CoreError {
 }
 
 macro_rules! object_bodies {
-    ($( $variant:ident ),* $(,)?) => {
+    ($( $variant:ident ),* $(,)? ; without $( $hidden:ident ),* $(,)?) => {
         /// The typed body of an object: one variant per type.
         #[derive(Debug, Clone, PartialEq)]
         #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -233,19 +233,26 @@ macro_rules! object_bodies {
                 }
             }
 
-            /// A body of the type from decoded fields.
-            fn from_fields(object_type: ObjectType, fields: &[crate::wire::Field]) -> Result<ObjectBody, SchemaError> {
-                Ok(match object_type {
-                    $( ObjectType::$variant => ObjectBody::$variant(<$variant as crate::schema::Message>::from_fields(fields)?), )*
-                })
+            /// A body of the type from decoded fields; none for fields that
+            /// are not a value of the type, and for a type no screen gets as
+            /// a body (a position, which only `live_locations` answers).
+            fn from_fields(object_type: ObjectType, fields: &[crate::wire::Field]) -> Option<ObjectBody> {
+                match object_type {
+                    $( ObjectType::$variant => <$variant as crate::schema::Message>::from_fields(fields).ok().map(ObjectBody::$variant), )*
+                    $( ObjectType::$hidden => None, )*
+                }
             }
         }
     };
 }
 
+// A type left out of `ObjectBody` is in no `ObjectView`, so in no list,
+// timeline, unread count or export: a position (`08-map.md`, L7). It is
+// also a variant no shell has to match.
 object_bodies! {
     GroupProfile, MemberProfile, InviteSecret, Post, Photo, Album, Comment, Reaction, TodoList, TodoItem, Note, NoteUpdate,
-    Expense, Settlement, TicketShare, ExpensePool, Event, Poll, Vote, Message, Venue,
+    Expense, Settlement, TicketShare, ExpensePool, Event, Poll, Vote, Message, Venue;
+    without Location,
 }
 
 /// An object as a screen shows it.
@@ -565,6 +572,9 @@ pub struct SyncReport {
     /// How many files attached with `attach_file` this sync put into the
     /// bucket; the writes that name them went with it.
     pub files_uploaded: u32,
+    /// Groups where this device's sharing of its position reached its end
+    /// in this sync: the position was taken down, and the notice goes.
+    pub sharing_ended: Vec<Uuid>,
 }
 
 impl SyncReport {
@@ -586,7 +596,7 @@ fn blob_aad(group_id: Uuid, object_id: Uuid, slot: &str) -> Vec<u8> {
 
 /// A body out of an object's plaintext, when it parses.
 fn body_of(object_type: ObjectType, plain: &[u8]) -> Option<ObjectBody> {
-    ObjectBody::from_fields(object_type, &crate::wire::decode(plain).ok()?).ok()
+    ObjectBody::from_fields(object_type, &crate::wire::decode(plain).ok()?)
 }
 
 /// The nonce a file is sealed under: the first 24 bytes of SHA-256 over
@@ -656,6 +666,9 @@ struct Inner {
     /// The files attached and not yet in the bucket, by group, object and
     /// slot; their sealed bytes are in the storage.
     file_queue: std::collections::BTreeSet<(Uuid, Uuid, String)>,
+    /// The groups this device shares its position in, and until when,
+    /// kept in the storage and never synced (`facade/location.rs`).
+    sharing: std::collections::BTreeMap<Uuid, i64>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -823,6 +836,7 @@ impl Inner {
             self.storage.delete(parent_path(group_id));
         }
         self.forget_seen(group_id);
+        self.forget_sharing(group_id);
     }
 
     /// The group and the subgroups under it that the device holds, the
@@ -853,6 +867,13 @@ impl Inner {
                     changed = true;
                 }
                 SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id, object_id: id, reason }),
+                // A position the relay will not take is no write the person
+                // made: this device stops sharing there (a member made a
+                // viewer meanwhile), and nothing is reported.
+                SyncEvent::Refused { id, .. } if self.user_id.is_some_and(|u| id == ids::location(group_id, u)) => {
+                    self.forget_sharing(group_id);
+                    changed = true;
+                }
                 SyncEvent::Refused { id, reason, op } => {
                     let (write, body) = match &op {
                         Op::Create { object_type, plain, .. } => ("create", body_of(*object_type, plain)),
@@ -993,7 +1014,7 @@ impl Inner {
         })?;
         let fields = crate::wire::decode(&plain).ok()?;
         let meta = Meta::from_fields(&fields).ok()?;
-        let body = ObjectBody::from_fields(object_type, &fields).ok()?;
+        let body = ObjectBody::from_fields(object_type, &fields)?;
         Some(ObjectView { id, parent_id: meta.parent_id, author: meta.author, authored_at_ms: meta.authored_at, edited_at_ms: meta.edited_at, seq: row.seq, pending: pending.is_some(), body })
     }
 }
@@ -1031,7 +1052,8 @@ impl Core {
         let file_requests = Inner::load_file_requests(&*storage);
         let file_queue = Inner::load_file_queue(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue };
+        let sharing = Inner::load_sharing(&*storage);
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue, sharing };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -1465,6 +1487,13 @@ impl Core {
                 Ok(false) => {}
                 Err(e) => report.fail(g.id, "rotation", e),
             }
+            // This device's sharing of its position, once its end has come,
+            // ends before the log, so the tombstone goes in this sync.
+            match inner.end_sharing_if_due(g.id) {
+                Ok(true) => report.sharing_ended.push(g.id),
+                Ok(false) => {}
+                Err(e) => report.fail(g.id, "location", e),
+            }
             // The files that wait for the bucket go before the log, so a
             // write is pushed once the file it names can be fetched; a
             // file the storage service will never take refuses its write.
@@ -1481,8 +1510,9 @@ impl Core {
                 }
                 changed |= inner.fold_events(g.id, events, &mut report);
             }
-            // The group's sync, and once more when the retention sweep that
-            // follows it found messages to delete, so they go in this sync.
+            // The group's sync, and once more when the sweeps that follow it
+            // (messages past the group's retention, positions an hour past
+            // their end) found something to delete, so it goes in this sync.
             for pass in 0..2 {
                 let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
                 match syncer.sync_group(&inner.connect, g.id).await {
@@ -1495,17 +1525,24 @@ impl Core {
                 if pass > 0 {
                     break;
                 }
+                let mut swept = false;
                 match inner.sweep_retention(g.id) {
-                    Ok(0) => break,
+                    Ok(0) => {}
                     Ok(messages) => {
                         report.retention_swept.push(RetentionSweep { group_id: g.id, messages });
-                        changed = true;
+                        swept = true;
                     }
-                    Err(e) => {
-                        report.fail(g.id, "retention", e);
-                        break;
-                    }
+                    Err(e) => report.fail(g.id, "retention", e),
                 }
+                match inner.sweep_positions(g.id) {
+                    Ok(0) => {}
+                    Ok(_) => swept = true,
+                    Err(e) => report.fail(g.id, "location", e),
+                }
+                if !swept {
+                    break;
+                }
+                changed = true;
             }
             inner.settle_seen(g.id);
             if changed {
@@ -1633,10 +1670,20 @@ impl Core {
     }
 
     /// Deletes an object and the children this device holds. Refused for a
-    /// viewer; any member may delete (moderation is the group's).
+    /// viewer; any member may delete (moderation is the group's), but a
+    /// position only its member: deleting one's own stops sharing it
+    /// (`stop_sharing`), another member's is `Forbidden`.
     pub async fn delete_object(&self, group_id: Uuid, id: Uuid) -> Result<(), CoreError> {
         let mut inner = self.inner.lock().await;
         inner.may_write(group_id)?;
+        if inner.is_position(group_id, id) {
+            let user = inner.user()?;
+            if id != ids::location(group_id, user) {
+                return Err(CoreError::Forbidden { reason: "only its member takes a position down".into() });
+            }
+            inner.end_sharing(group_id)?;
+            return Ok(());
+        }
         Ok(inner.syncer().delete(group_id, id)?)
     }
 
@@ -1812,6 +1859,9 @@ impl Core {
 impl Core {
     fn create_with_id(&self, inner: &mut Inner, group_id: Uuid, id: Uuid, parent_id: Option<Uuid>, body: ObjectBody) -> Result<(), CoreError> {
         let user = inner.user()?;
+        if inner.is_position(group_id, id) {
+            return Err(CoreError::Forbidden { reason: "a position is written by its member's sharing only".into() });
+        }
         let object_type = body.object_type();
         body.validate().map_err(|e| CoreError::Invalid { reason: e.to_string() })?;
         let now = inner.now();
@@ -1832,6 +1882,9 @@ impl Core {
     fn edit_in(inner: &mut Inner, group_id: Uuid, id: Uuid, body: ObjectBody) -> Result<(), CoreError> {
         let user = inner.user()?;
         inner.may_write(group_id)?;
+        if inner.is_position(group_id, id) {
+            return Err(CoreError::Forbidden { reason: "a position is written by its member's sharing only".into() });
+        }
         let current = inner.view(group_id, id).ok_or(CoreError::Unknown { id })?;
         let object_type = current.body.object_type();
         if object_type != body.object_type() {
@@ -1864,9 +1917,13 @@ mod derived;
 #[cfg(test)]
 mod derived_tests;
 mod files;
+mod location;
+#[cfg(test)]
+mod location_tests;
 mod offline;
 mod rotation;
 pub use files::{FileAnswer, FileWanted};
+pub use location::{LocationFixReport, LocationSharing};
 pub use offline::{KnownGroups, KnownMembers, KnownSession, SECRET_IDENTITY};
 #[cfg(test)]
 mod followup_tests;

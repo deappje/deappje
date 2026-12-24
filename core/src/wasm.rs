@@ -234,6 +234,8 @@ export interface SyncReport {
     keys_rotated: string[];
     /** How many files attached with `attachFile` this sync put into the bucket. */
     files_uploaded: number;
+    /** Groups where this device's sharing of its position reached its end in this sync (the browser never shares). */
+    sharing_ended: string[];
 }
 
 /**
@@ -249,6 +251,22 @@ export interface SyncFailure {
     code?: string;
     /** `server_failed`, `refused` and `other`: the words. */
     detail?: string;
+}
+
+/** A position to show on a group's map now (`liveLocations`): never one past its end. */
+export interface LiveLocation {
+    user_id: string;
+    geo: Geo;
+    /** How far off the fix may be, in metres. */
+    accuracy_m: number;
+    /** When the fix was taken. */
+    recorded_at_ms: number;
+    /** How old it is now: a still phone writes nothing, so an old fix may be a phone that has not moved. */
+    age_ms: number;
+    /** When their sharing ends. */
+    until_ms: number;
+    /** The signed-in user's own. */
+    mine: boolean;
 }
 
 /** An object another device misses the file of (the bucket keeps a file for 28 days). */
@@ -858,6 +876,7 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .set("files_answered", answered)
         .ids("keys_rotated", &r.keys_rotated)
         .set("files_uploaded", f64::from(r.files_uploaded))
+        .ids("sharing_ended", &r.sharing_ended)
         .done())
 }
 
@@ -1413,6 +1432,15 @@ impl WasmCore {
     #[wasm_bindgen(js_name = exportAll, unchecked_return_type = "ExportBundle")]
     pub async fn export_all(&self) -> Result<JsValue, JsValue> {
         Ok(export_to_js(&self.inner.export_all().await))
+    }
+
+    /// The positions to show on a group's map now: whose, where, how old
+    /// and until when; never one past its end. The browser shows the
+    /// members' positions and shares none (`08-map.md`, L8: a tab does not
+    /// run in the background), so the sharing calls are the phones' only.
+    #[wasm_bindgen(js_name = liveLocations, unchecked_return_type = "LiveLocation[]")]
+    pub async fn live_locations(&self, group_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.live_locations(id(&group_id, "groupId")?).await)
     }
 
     // ---- Pairing ----

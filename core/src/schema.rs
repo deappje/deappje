@@ -142,6 +142,8 @@ object_types! {
     Message = 70, "message", Rebase, Optional;
     /// A venue recommendation.
     Venue = 80, "venue", Rebase, Never;
+    /// A member's position while they share it; one per member per group.
+    Location = 81, "location", PerUserSingleton, Never;
 }
 
 impl ObjectType {
@@ -150,6 +152,14 @@ impl ObjectType {
     /// own, so a re-serialise drops no field.
     pub fn may_write(self, row_version: u32) -> bool {
         row_version <= self.schema().version
+    }
+
+    /// Whether a write of the type wakes nobody: it is pushed `quiet`, in
+    /// a batch of its own (`08-map.md`, L6). A position is written every
+    /// minute while its member shares it; a silent push to every phone of
+    /// the group each time is what the phones' systems throttle.
+    pub fn quiet(self) -> bool {
+        matches!(self, ObjectType::Location)
     }
 }
 
@@ -893,7 +903,7 @@ mod tests {
 
     #[test]
     fn types_are_numbered_as_the_plan_has_them() {
-        assert_eq!(ObjectType::ALL.len(), 21);
+        assert_eq!(ObjectType::ALL.len(), 22);
         assert_eq!(ObjectType::from_number(42), Some(ObjectType::TicketShare));
         assert_eq!(ObjectType::from_number(4), None);
         assert_eq!(ObjectType::Vote.strategy(), Strategy::PerUserSingleton);

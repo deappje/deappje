@@ -37,6 +37,15 @@ pub fn vote(poll_id: Uuid, user_id: Uuid) -> Uuid {
     Uuid::new_v5(&poll_id, user_id.as_bytes())
 }
 
+/// A member's position in a group: `UUIDv5(group_id, "location/" ‖ the
+/// user id's 16 bytes)`. The prefix keeps it apart from the member's
+/// profile, which is `UUIDv5(group_id, user_id)`.
+pub fn location(group_id: Uuid, user_id: Uuid) -> Uuid {
+    let mut name = b"location/".to_vec();
+    name.extend_from_slice(user_id.as_bytes());
+    Uuid::new_v5(&group_id, &name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +70,11 @@ mod tests {
         assert_ne!(member_profile(g, u), member_profile(g, Uuid::from_u128(3)));
         assert_eq!(reaction(g, u), member_profile(g, u), "the same derivation: parent and user");
         assert_eq!(vote(g, u).get_version_num(), 5);
+        assert_eq!(location(g, u), location(g, u));
+        assert_ne!(location(g, u), member_profile(g, u), "the prefix keeps a position apart from the profile");
+        assert_ne!(location(g, u), location(g, Uuid::from_u128(3)));
+        let mut name = b"location/".to_vec();
+        name.extend_from_slice(u.as_bytes());
+        assert_eq!(location(g, u), Uuid::new_v5(&g, &name), "the plan's rule, written out");
     }
 }

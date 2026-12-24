@@ -24,7 +24,8 @@
 //! (dates), [`timeline`], [`calendar`], [`money`] (shares, balances,
 //! settle up), [`polls`] (tallies), [`unread`] (counts against this
 //! device's markers), [`export`] (the bundle a person reads without the
-//! app, a [`zip`] written by hand), [`pairing`] (what a device's QR says).
+//! app, a [`zip`] written by hand), [`pairing`] (what a device's QR says),
+//! [`location`] (when a fix is written, which positions show).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -43,6 +44,7 @@ pub mod invite;
 pub mod keyring;
 pub mod keys;
 pub mod kratos;
+pub mod location;
 pub mod money;
 pub mod notes;
 pub mod pairing;
