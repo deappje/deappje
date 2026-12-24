@@ -21,5 +21,6 @@ import org.junit.runners.Suite
     MembersFeatureTest::class,
     DerivedFeatureTest::class,
     FollowupsFeatureTest::class,
+    LiveLocationFeatureTest::class,
 )
 class ShellFeatureSuite

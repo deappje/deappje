@@ -20,11 +20,13 @@ class MemberRow(
     val avatar: ByteArray? = null,
     /** Whether the member has written a profile here: until then [name] is the start of their id. */
     val hasProfile: Boolean = false,
+    /** The member's position while they share it, as the core answers it: how old and until when. */
+    val position: MemberPosition? = null,
 ) {
-    /** The row with what the member's profile says. */
-    internal fun with(people: People): MemberRow {
+    /** The row with what the member's profile says, and their position as it is now. */
+    internal fun with(people: People, position: MemberPosition? = this.position): MemberRow {
         val profile = people.profiles[userId]
-        return MemberRow(userId, role, joinedAtMs, people.name(userId), me, profile?.birthday, profile?.avatar?.takeIf { it.isNotEmpty() }, profile != null)
+        return MemberRow(userId, role, joinedAtMs, people.name(userId), me, profile?.birthday, profile?.avatar?.takeIf { it.isNotEmpty() }, profile != null, position)
     }
 }
 

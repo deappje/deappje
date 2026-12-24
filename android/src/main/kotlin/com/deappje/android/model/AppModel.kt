@@ -107,6 +107,10 @@ data class UiState(
     val outgoing: Outgoing? = null,
     /** Whether this phone has a calendar of its own the app may mirror a group's into. */
     val canMirror: Boolean = false,
+    /** Whether this phone has positioning the app may share a position from. */
+    val canShare: Boolean = false,
+    /** The groups this phone shares its position in, and until when: the notice every screen shows while there are any. */
+    val sharing: List<SharingRow> = emptyList(),
     val busy: Boolean = false,
     /** The last sync could not reach the server: what the phone holds stays on the screen. */
     val offline: Boolean = false,
@@ -159,6 +163,8 @@ class AppModel(
     /** A fresh id for what gets one inside an object (a poll's option). */
     internal val newId: () -> Uuid = { java.util.UUID.randomUUID().toString() },
     internal val log: (String) -> Unit = {},
+    /** The phone's positioning, for sharing a position; without it none is offered. */
+    internal val positioning: Positioning? = null,
 ) : WakeUpTarget {
     internal val mutable = MutableStateFlow(
         UiState(
@@ -166,6 +172,7 @@ class AppModel(
             deviceKeyBackend = deviceKeyBackend,
             uploadQuality = UploadQuality.named(preferences.get(PREF_UPLOAD_QUALITY)) ?: UploadQuality.DEFAULT,
             canMirror = phoneCalendar != null,
+            canShare = positioning != null,
         ),
     )
     val state: StateFlow<UiState> get() = mutable
@@ -311,6 +318,17 @@ class AppModel(
 
     /** Ends the session; the device, its key and its store stay. */
     suspend fun logout() = act {
+        // Signing out stops sharing: the position is taken down for everyone, at once when the server answers,
+        // and otherwise at the next sync of whoever signs in here.
+        val sharing = core.sharing()
+        if (sharing.isNotEmpty()) {
+            for (share in sharing) core.stopSharing(share.groupId)
+            try {
+                core.sync()
+            } catch (e: CoreException) {
+                log("the sync before signing out did not go: ${describe(e)}")
+            }
+        }
         core.logout()
         signedOut()
     }
@@ -333,8 +351,9 @@ class AppModel(
         notice("Your account is deleted. This phone holds nothing of it any more.")
     }
 
-    /** Back to the sign-in: nothing of the session stays on the screen. */
+    /** Back to the sign-in: nothing of the session stays on the screen, and no position is taken. */
     private fun signedOut() {
+        if (positioning?.on == true) positioning.stop()
         synchronized(noteLock) {
             noteSession = null
             noteHeld = null
@@ -352,6 +371,7 @@ class AppModel(
                 pairingQr = it.pairingQr,
                 uploadQuality = it.uploadQuality,
                 canMirror = it.canMirror,
+                canShare = it.canShare,
                 gone = it.gone,
             )
         }
@@ -436,7 +456,15 @@ class AppModel(
         false
     }
 
-    internal suspend fun refreshNow() {
+    internal suspend fun refreshNow() = try {
+        refreshing()
+    } finally {
+        // Whatever the sync did: a share past its end is not in what the core says is shared, so the notice
+        // and the positioning follow even when the server cannot be reached.
+        reloadSharing()
+    }
+
+    private suspend fun refreshing() {
         // What is being written in the note editor is saved first, so it goes out with this sync.
         flushNote()
         var report: SyncReport? = null
@@ -490,6 +518,7 @@ class AppModel(
         mirrorCalendars()
         report?.let { answerFiles(it) }
         report?.let(::tell)
+        report?.sharingEnded?.takeIf { it.isNotEmpty() }?.let(::tellSharingEnded)
     }
 
     /** What a sync found that a person must know. */

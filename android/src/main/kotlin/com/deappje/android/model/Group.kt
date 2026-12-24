@@ -205,6 +205,8 @@ internal suspend fun AppModel.reloadGroup() {
     val people = People(about)
     val profile = about.firstNotNullOfOrNull { it.body as? ObjectBody.GroupProfile }
     val held = if (open.page == GroupPage.Sections) Held(core.listObjectsOf(id, open.section.types, null), mutable.value.userId, role != "viewer", people) else null
+    // The members' positions are on the members page until the map: read when it is shown.
+    val positions = if (open.page == GroupPage.Members) core.liveLocations(id).associate { it.userId to it.row() } else null
     val shown: (GroupState) -> GroupState = when {
         held == null -> { g -> g }
         else -> when (open.section) {
@@ -233,7 +235,7 @@ internal suspend fun AppModel.reloadGroup() {
                 role = row?.view?.role ?: group.role,
                 parentGroupId = row?.view?.parentGroupId ?: group.parentGroupId,
                 settings = profile?.v1?.let { GroupSettings(it.name, it.description, it.avatar, it.messageRetentionMonths?.toInt() ?: DEFAULT_RETENTION_MONTHS, it.kind) },
-                members = group.members.map { it.with(people) },
+                members = group.members.map { m -> m.with(people, if (positions != null) positions[m.userId] else m.position) },
                 devices = group.devices.map { it.copy(userName = people.name(it.userId)) },
                 mirror = mirrored(id),
                 note = note,
