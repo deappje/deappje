@@ -16,12 +16,16 @@ import com.deappje.android.model.Stage
 import com.deappje.android.model.UploadQuality
 import com.deappje.android.model.addMember
 import com.deappje.android.model.addPhotos
+import com.deappje.android.model.closeNote
 import com.deappje.android.model.comment
 import com.deappje.android.model.createInvite
 import com.deappje.android.model.createList
+import com.deappje.android.model.createNote
 import com.deappje.android.model.deletePost
 import com.deappje.android.model.dismissRefused
+import com.deappje.android.model.draftNote
 import com.deappje.android.model.leaveGroup
+import com.deappje.android.model.openNote
 import com.deappje.android.model.openPhoto
 import com.deappje.android.model.post
 import com.deappje.android.model.removeMember
@@ -41,6 +45,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.ServerPart
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -65,17 +70,26 @@ class FollowupsFeatureTest : HostCoreTest() {
         for (app in listOf(appA, appB)) app.open(Screen.Group(g))
         fun groupB() = appB.state.value.group!!
 
-        // B, a member, has a post with a comment under it, and a list.
+        // B, a member, has a post with a comment under it, a list and a note.
         appB.post("mine to delete")
         val mine = groupB().posts.single().id
         appB.comment(mine, "under it")
+        appB.showSection(Section.Notes)
+        appB.createNote("Plan")
+        appB.closeNote()
+        val note = groupB().notes.single().id
         appB.showSection(Section.Lists)
         appB.createList("Shopping")
         val list = groupB().lists.single().id
         appA.refresh()
 
-        // Without a network B renames the list, writes a new post and deletes its own.
+        // Without a network B writes in the note, renames the list, writes a new post and deletes its own.
         world.server.setOffline(true)
+        appB.showSection(Section.Notes)
+        appB.openNote(note)
+        appB.draftNote("bring the tent\n")
+        appB.closeNote()
+        appB.showSection(Section.Lists)
         appB.renameList(list, "Groceries")
         appB.showSection(Section.Timeline)
         appB.post("written on the train")
@@ -88,12 +102,18 @@ class FollowupsFeatureTest : HostCoreTest() {
         appA.setRole(userB, "viewer")
         appB.refresh()
         val refused = appB.state.value.refused
+        // A note's writing is bytes the shell never reads: what it said comes with the refusal, as B had it.
         assertEquals(
-            setOf(Triple("create", "post", "written on the train"), Triple("edit", "list", "Groceries"), Triple("delete", "post", null)),
+            setOf(
+                Triple("create", "post", "written on the train"),
+                Triple("edit", "list", "Groceries"),
+                Triple("delete", "post", null),
+                Triple("create", "writing in a note", "bring the tent\n"),
+            ),
             refused.map { Triple(it.write, it.what, it.words) }.toSet(),
         )
         assertEquals(
-            setOf("Not sent: your new post.", "Not saved: your change to the list.", "Not deleted: the post is back."),
+            setOf("Not sent: your new post.", "Not saved: your change to the list.", "Not deleted: the post is back.", "Not sent: your new writing in a note."),
             refused.map { it.told }.toSet(),
         )
         assertTrue(refused.all { it.groupName == "Us" && it.groupId == g && it.reason.isNotBlank() })
@@ -108,7 +128,7 @@ class FollowupsFeatureTest : HostCoreTest() {
 
         // The next sync refuses nothing more, and what was refused stays told until it is seen.
         appB.refresh()
-        assertEquals(3, appB.state.value.refused.size)
+        assertEquals(4, appB.state.value.refused.size)
         // Also when the app is closed first: a sync names a refusal once, so the phone keeps it.
         val reopened = AppModel(world.reopened(b).core, ORIGIN, "test", "software X25519", zone = ZoneOffset.UTC, preferences = kept).also { it.start() }
         assertEquals(refused.toSet(), reopened.state.value.refused.toSet())
@@ -117,6 +137,16 @@ class FollowupsFeatureTest : HostCoreTest() {
         assertTrue(kept.keys("refused/").isEmpty())
         reopened.refresh()
         assertTrue(reopened.state.value.refused.isEmpty())
+    }
+
+    @Test
+    fun `F35 a newer object, in words - an edit the core refuses says to update the app`() {
+        // The in-memory server hands out no newer schema versions (ObjectsFeatureTest skips F35), so this is the
+        // words alone: the core refuses the edit before the outbox, and the person is told why and what to do.
+        assertEquals(
+            "This was changed in a newer version of deappje. Update the app to edit it.",
+            AppModel.describe(CoreException.NewerObject("20000000-0000-4000-8000-000000000001", 3u, 2u)),
+        )
     }
 
     @Test

@@ -680,7 +680,7 @@ class AppModel(
             is CoreException.Link -> "That is not an invite link."
             is CoreException.Crypto -> e.detail
             is CoreException.Pin -> "Device ${e.deviceId} offers another key than before."
-            is CoreException.NewerObject -> "A newer version of deappje wrote this. Update the app to change it."
+            is CoreException.NewerObject -> "This was changed in a newer version of deappje. Update the app to edit it."
         }
 
         /**
