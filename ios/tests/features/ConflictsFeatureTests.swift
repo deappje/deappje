@@ -92,7 +92,7 @@ final class ConflictsFeatureTests: XCTestCase {
         XCTAssertEqual(report.editsDropped, [DroppedEdit(groupId: g, objectId: p)])
         XCTAssertTrue(report.changed.contains(g))
         XCTAssertEqual(report.invalid, [])
-        XCTAssertEqual(report.failed, [])
+        XCTAssertEqual(report.failures, [])
         let gone = await b.core.readObject(groupId: g, id: p)
         XCTAssertNil(gone)
         let held = await b.core.listObjects(groupId: g)
@@ -117,7 +117,7 @@ final class ConflictsFeatureTests: XCTestCase {
         _ = try await a.core.sync()
         let parked = try await b.core.sync()
         XCTAssertEqual(parked.invalid, [InvalidWrite(groupId: g, objectId: ev, reason: "the event ends before it starts")])
-        XCTAssertEqual(parked.failed, [])
+        XCTAssertEqual(parked.failures, [])
         // Parked: B shows the merged result as pending; a further sync pushes
         // nothing of it (the report names it once, at the rebase).
         var atB = await b.core.readObject(groupId: g, id: ev)
@@ -127,7 +127,7 @@ final class ConflictsFeatureTests: XCTestCase {
             $0.ends = 1200
         })
         let further = try await b.core.sync()
-        XCTAssertEqual(further.failed, [])
+        XCTAssertEqual(further.failures, [])
         atB = await b.core.readObject(groupId: g, id: ev)
         XCTAssertEqual(atB?.pending, true)
         _ = try await a.core.sync()

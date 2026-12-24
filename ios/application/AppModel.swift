@@ -327,15 +327,17 @@ public final class AppModel: WakeUpTarget {
 
     /// One sync of everything, then the groups read again. An outage is the
     /// offline state, not an error: what was written stays in the core's
-    /// outbox for the next sync.
+    /// outbox for the next sync. So is a part of the server that could not
+    /// be reached while the rest answered (`SyncFailureKind.unreachable`);
+    /// any other failure is said in words, group by group.
     public func sync() async {
         guard case .signedIn = state else { return }
         guard await confirmSession() else { return }
         do {
             let report = try await core.sync()
-            offline = false
+            offline = report.failures.contains { $0.kind == .unreachable }
             await register()
-            lastError = report.failed.isEmpty ? nil : failureText(report.failed)
+            lastError = AppModel.failureText(report.failures.map { ($0.groupId, $0.kind) }, names: groupNames)
             for alert in report.pinAlerts {
                 log.error("device \(alert.deviceId) offers key \(alert.offered), pinned \(alert.pinned)")
             }
@@ -373,14 +375,18 @@ public final class AppModel: WakeUpTarget {
     }
 
     /// What the banner says when a sync went through for some groups and
-    /// not for others: that it is tried again, and under it the core's own
-    /// lines, each group by its name where the phone knows it (the core
-    /// names a group by its id).
-    private func failureText(_ failed: [String]) -> String {
-        var lines = failed
-        for (id, name) in groupNames {
-            lines = lines.map { $0.replacingOccurrences(of: id, with: name) }
+    /// not for others: that it is tried again, and under it a line per
+    /// kind of failure and group, the group by its name where the phone
+    /// knows it. Nil when nothing failed but the network, which the
+    /// offline note says.
+    public static func failureText(_ failures: [(groupId: Uuid?, kind: SyncFailureKind)], names: [Uuid: String]) -> String? {
+        var lines: [String] = []
+        for failure in failures {
+            let group = failure.groupId.map { names[$0] ?? "a group" }
+            guard let line = ErrorText.describe(failure.kind, in: group), !lines.contains(line) else { continue }
+            lines.append(line)
         }
+        guard !lines.isEmpty else { return nil }
         return (["Part of the last sync did not go through. It is tried again at the next one."] + lines).joined(separator: "\n")
     }
 

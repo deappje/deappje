@@ -34,6 +34,34 @@ public enum ErrorText {
         }
     }
 
+    /// One part of a sync that did not go, in words, for the group it was
+    /// in (nil when it was for no group). Nil for an unreachable server:
+    /// that is the offline state, which the footer says, not an error.
+    public static func describe(_ kind: SyncFailureKind, in group: String?) -> String? {
+        let place = group.map { " in \($0)" } ?? ""
+        switch kind {
+        case .unreachable:
+            return nil
+        case .serverFailed:
+            return "The server ran into a problem\(place)."
+        case let .refused(code, detail):
+            switch code {
+            case "permission_denied":
+                return group.map { "The server did not let this phone into \($0): you may no longer be a member." } ?? "The server did not let this phone in: you may have been signed out."
+            case "not_found":
+                return "The server no longer has something\(place) this phone asked for."
+            default:
+                let reason = detail.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+                return reason.isEmpty ? "The server refused something\(place)." : "The server refused something\(place): \(reason)."
+            }
+        case .noKey:
+            return group.map { "This phone has no key of \($0) yet. A member approves it, and it reads the group from then on." } ?? "This phone has no key of a group yet. A member approves it, and it reads the group from then on."
+        case let .other(detail):
+            let reason = detail.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            return reason.isEmpty ? "Something went wrong on this phone\(place)." : "Something went wrong on this phone\(place): \(reason)."
+        }
+    }
+
     /// Whether the error is the network being away, which the offline
     /// indicator says and no banner needs to.
     public static func isOutage(_ error: Error) -> Bool {
