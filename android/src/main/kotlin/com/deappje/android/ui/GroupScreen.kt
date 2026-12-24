@@ -54,6 +54,7 @@ fun GroupScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             SyncIndicator(state)
+            SharingNotice(state, run)
             when (group.page) {
                 GroupPage.Members -> MembersPage(state, group, run)
                 GroupPage.Invite -> InvitePage(state, group, run)

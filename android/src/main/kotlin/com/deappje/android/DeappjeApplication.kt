@@ -6,6 +6,7 @@ import android.util.Log
 import com.deappje.android.keystore.DeviceKeys
 import com.deappje.android.keystore.KeystoreKeys
 import com.deappje.android.calendar.ProviderCalendar
+import com.deappje.android.location.PlatformPositioning
 import com.deappje.android.media.BitmapCodec
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.KeptFiles
@@ -48,7 +49,10 @@ class DeappjeApplication : Application() {
  * live under the no-backup files directory: they are this device's, whose
  * key never changes, and must not follow a backup onto another.
  */
-class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushTokenSource, preferences: Preferences, phoneCalendar: PhoneCalendar, files: KeptFiles) {
+class AppGraph(context: Context, val core: Core, val deviceKeyBackend: String, val push: PushTokenSource, preferences: Preferences, phoneCalendar: PhoneCalendar, files: KeptFiles) {
+    /** The phone's positioning, for sharing a position: what its service takes goes to the model as one of its calls. */
+    private val positioning = PlatformPositioning(context) { block -> run(block) }
+
     val model = AppModel(
         core,
         Environment.BASE_URL,
@@ -59,6 +63,7 @@ class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushToken
         files = files,
         phoneCalendar = phoneCalendar,
         log = { Log.w(TAG, it) },
+        positioning = positioning,
     )
 
     /** The push dispatcher: a wake-up is a call the model makes anyway (core/AGENTS.md, "Wake-ups"). */
@@ -94,7 +99,7 @@ class AppGraph(val core: Core, val deviceKeyBackend: String, val push: PushToken
             val device = DeviceKeys.open(secrets, random)
             val storage = FileStorage(File(context.noBackupFilesDir, "store"))
             val core = Core(OkHttpTransport(), storage, secrets, device.key, random, SystemClock(), Environment.BASE_URL)
-            return AppGraph(core, device.backend, FirebasePush.orNone(context), FilePreferences(File(context.noBackupFilesDir, "preferences")), ProviderCalendar(context.applicationContext), DirectoryFiles(File(context.noBackupFilesDir, "files")))
+            return AppGraph(context, core, device.backend, FirebasePush.orNone(context), FilePreferences(File(context.noBackupFilesDir, "preferences")), ProviderCalendar(context.applicationContext), DirectoryFiles(File(context.noBackupFilesDir, "files")))
         }
     }
 }

@@ -62,6 +62,7 @@ fun GroupsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
     ) { padding ->
         Column(Modifier.padding(padding)) {
             SyncIndicator(state)
+            SharingNotice(state, run)
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = link,

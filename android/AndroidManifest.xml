@@ -13,8 +13,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- What Firebase Cloud Messaging needs to hand a wake-up to the app. Bazel
          merges a library's components into this manifest but never its
-         uses-permission entries, so they are named here. No POST_NOTIFICATIONS:
-         a push is a silent hurry-up and the app shows no notification. -->
+         uses-permission entries, so they are named here. A push is a silent
+         hurry-up and shows no notification. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
@@ -27,6 +27,21 @@
          without a camera pastes the code instead. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Live location (docs/01-deappje/08-map.md): while the person shares their position
+         in a group, for the time they chose, location/LocationService takes fixes from the
+         platform's GPS and network providers in a foreground service of type location,
+         started while the app is in view; so the while-in-use permission is all it needs,
+         and no background location is asked for. Its notification says with whom and
+         until when, with a Stop; on Android 13 and later that takes the notification
+         permission, asked for with the location. A phone without positioning shares nothing. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
     <!-- androidx.core's own, for a receiver registered as not exported before
          Android 13; declared by its library manifest, used here for the same reason. -->
     <uses-permission android:name="com.deappje.android.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
@@ -75,6 +90,13 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <!-- Takes the phone's position while it is shared (location/): never exported,
+             started by the app itself while it is in view. -->
+        <service
+            android:name=".location.LocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
 
         <!-- Firebase starts only when the build was given a project (push/FirebasePush.kt,
              from the build's flags, never a google-services.json): nothing starts by itself,

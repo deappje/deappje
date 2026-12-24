@@ -61,6 +61,12 @@ fun ApprovalsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         LazyColumn(Modifier.padding(padding)) {
+            item(key = "notices") {
+                Column {
+                    SyncIndicator(state)
+                    SharingNotice(state, run)
+                }
+            }
             item(key = "scan") {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     if (scanning) {
