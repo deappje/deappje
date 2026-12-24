@@ -104,6 +104,28 @@ positions to show now with whose they are, how old and until when. The shell: th
 permission, the fixes (in the background while sharing), the notice on every screen that
 sharing is on and until when, with a way to stop it, and the pins.
 
+**Built in the core (2026-12-24), with the relay's `quiet`; F98 passes.** All five calls
+exist, exported through UniFFI to both phones; the browser has `liveLocations` only (L8).
+What they do beyond the decisions above:
+
+- `shareLocation` refuses an end that is not ahead or is more than 8 hours away (`Invalid`), a
+  viewer (`Forbidden`) and a group the device holds no key of (`NoKey`). It writes nothing;
+  the first fix does. Called again while sharing it moves the end, and a position already
+  written takes the new end at once, since a still phone would otherwise never say it.
+- `locationFix` answers which groups it wrote to (sync to send it) and which shares it
+  ended (a fix at or after `until`); the minute is between the fixes' own times. A member
+  made a viewer while sharing stops sharing there.
+- `sharing()` is this device's own (kept on the device, never synced): another phone of the
+  same person neither shows the notice nor writes. A sync after `until` ends the share and
+  says so in `SyncReport.sharing_ended`.
+- `liveLocations` answers the caller's own position too (`mine`), and only a position under
+  the id of the member who wrote it. Deleting one's own position with `deleteObject` stops
+  sharing; another member's, or editing any, is `Forbidden`.
+- The open call below takes its default: a still phone writes nothing, and there is no
+  heartbeat.
+- Not yet: the section's name in `GroupSection` comes with the map, so no shell shows a
+  section it cannot draw.
+
 What the server learns: that a device writes about once a minute for a while, so that
 somebody shares, and for how long. Not who looks, and never where.
 
@@ -138,7 +160,8 @@ After the shells' second pass (`07-shells.md`, "Order") and once P1 and P2 hold:
 spikes that are deappje's (S2, S3, S5, S6; S1 and S4 are `basable-maps`'); then the relay's
 `quiet` and the core (the crate behind `mapCells`, `mapTile` and `mapStyle`, type 81 and
 the location calls, the section's name in `GroupSection`; F90 to F93 and F98); then each
-shell (F94 to F97 and F99).
+shell (F94 to F97 and F99). The relay's `quiet`, type 81, the location calls and F98 went
+first, on 2026-12-24, since they need no tiles; the rest waits as above.
 
 ## Decided on 2026-11-05
 

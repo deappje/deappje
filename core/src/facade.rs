@@ -96,6 +96,18 @@ pub enum CoreError {
         /// The device.
         device_id: Uuid,
     },
+    /// An object a newer version of the app wrote, with fields this one
+    /// does not know: it is shown, never rewritten, so none of them is
+    /// lost (`01-architecture.md`, "Schemas and versions"). Refused before
+    /// the outbox; updating the app makes it editable.
+    NewerObject {
+        /// The object.
+        id: Uuid,
+        /// The schema version it was written in.
+        schema_version: u32,
+        /// The newest this core writes for its type.
+        supported_version: u32,
+    },
 }
 
 impl fmt::Display for CoreError {
@@ -111,6 +123,7 @@ impl fmt::Display for CoreError {
             CoreError::Link => f.write_str("not an invite link"),
             CoreError::Crypto { detail } => write!(f, "{detail}"),
             CoreError::Pin { device_id } => write!(f, "device {device_id} offers another key"),
+            CoreError::NewerObject { .. } => f.write_str("a newer version of the app wrote this: update the app to change it"),
         }
     }
 }
@@ -131,6 +144,7 @@ impl CoreError {
             CoreError::Link => "link",
             CoreError::Crypto { .. } => "crypto",
             CoreError::Pin { .. } => "pin",
+            CoreError::NewerObject { .. } => "newer_object",
         }
     }
 }
@@ -156,6 +170,10 @@ impl From<KratosError> for CoreError {
     fn from(e: KratosError) -> Self {
         match e {
             KratosError::Unauthenticated => CoreError::NotSignedIn,
+            // Nobody answered for the sign-in service: the network or the
+            // service is down, which is no failed login and is said the
+            // way every other part of the server says it.
+            KratosError::Unreachable { detail } => CoreError::Api { code: code_name(Code::Unavailable).to_owned(), detail },
             other => CoreError::Login { detail: other.to_string() },
         }
     }
@@ -197,7 +215,7 @@ impl From<CryptoError> for CoreError {
 }
 
 macro_rules! object_bodies {
-    ($( $variant:ident ),* $(,)?) => {
+    ($( $variant:ident ),* $(,)? ; without $( $hidden:ident ),* $(,)?) => {
         /// The typed body of an object: one variant per type.
         #[derive(Debug, Clone, PartialEq)]
         #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
@@ -229,19 +247,26 @@ macro_rules! object_bodies {
                 }
             }
 
-            /// A body of the type from decoded fields.
-            fn from_fields(object_type: ObjectType, fields: &[crate::wire::Field]) -> Result<ObjectBody, SchemaError> {
-                Ok(match object_type {
-                    $( ObjectType::$variant => ObjectBody::$variant(<$variant as crate::schema::Message>::from_fields(fields)?), )*
-                })
+            /// A body of the type from decoded fields; none for fields that
+            /// are not a value of the type, and for a type no screen gets as
+            /// a body (a position, which only `live_locations` answers).
+            fn from_fields(object_type: ObjectType, fields: &[crate::wire::Field]) -> Option<ObjectBody> {
+                match object_type {
+                    $( ObjectType::$variant => <$variant as crate::schema::Message>::from_fields(fields).ok().map(ObjectBody::$variant), )*
+                    $( ObjectType::$hidden => None, )*
+                }
             }
         }
     };
 }
 
+// A type left out of `ObjectBody` is in no `ObjectView`, so in no list,
+// timeline, unread count or export: a position (`08-map.md`, L7). It is
+// also a variant no shell has to match.
 object_bodies! {
     GroupProfile, MemberProfile, InviteSecret, Post, Photo, Album, Comment, Reaction, TodoList, TodoItem, Note, NoteUpdate,
-    Expense, Settlement, TicketShare, ExpensePool, Event, Poll, Vote, Message, Venue,
+    Expense, Settlement, TicketShare, ExpensePool, Event, Poll, Vote, Message, Venue;
+    without Location,
 }
 
 /// An object as a screen shows it.
@@ -374,6 +399,10 @@ pub struct RefusedWrite {
     /// screen can still show the words that did not go; none for a delete,
     /// and when the device can no longer read it.
     pub body: Option<ObjectBody>,
+    /// For a note's writing (a `note_update`, whose body is bytes no shell
+    /// reads), the note's text with it, as the person had it: the words a
+    /// screen shows for what did not go. None for any other write.
+    pub text: Option<String>,
 }
 
 /// A note open in an editor (`open_note`, `save_note_session`): the
@@ -446,6 +475,66 @@ pub struct GoneGroup {
     pub deleted: bool,
 }
 
+/// What kind of failure stopped part of a sync: what a shell words, and
+/// how it tells an outage, which it shows as offline, from an answer.
+/// The kinds are the ones the core tells apart by the server's code; a
+/// session that ended fails the whole `sync` before any group (an `Api`
+/// error with `permission_denied`, as now), so a report seldom holds one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum SyncFailureKind {
+    /// The server could not be reached (`unavailable`): nothing was
+    /// decided, what waits stays in the outbox, and the next sync tries
+    /// again.
+    Unreachable,
+    /// The server was reached and failed (`internal`): nothing was
+    /// decided either, and the next sync tries again.
+    ServerFailed {
+        /// What it said.
+        detail: String,
+    },
+    /// The server answered no: `permission_denied` (the caller is not, or
+    /// no longer, a member, or the session ended meanwhile), `not_found`,
+    /// `invalid_argument`, `failed_precondition`.
+    Refused {
+        /// The code, lowercase as the protocol names it.
+        code: String,
+        /// The server's words.
+        detail: String,
+    },
+    /// The device holds no key the step needed (it waits for a holder).
+    NoKey,
+    /// Anything else (a value that did not open, a changed device key),
+    /// with its words.
+    Other {
+        /// What failed.
+        detail: String,
+    },
+}
+
+impl SyncFailureKind {
+    /// The kind of a failure as the core's error says it.
+    fn of(e: &CoreError) -> SyncFailureKind {
+        match e {
+            CoreError::Api { code, .. } if code == "unavailable" => SyncFailureKind::Unreachable,
+            CoreError::Api { code, detail } if code == "internal" => SyncFailureKind::ServerFailed { detail: detail.clone() },
+            CoreError::Api { code, detail } => SyncFailureKind::Refused { code: code.clone(), detail: detail.clone() },
+            CoreError::NoKey { .. } => SyncFailureKind::NoKey,
+            other => SyncFailureKind::Other { detail: other.to_string() },
+        }
+    }
+}
+
+/// A part of a sync that did not go; the rest went on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct SyncFailure {
+    /// The group it was for, when it was for one.
+    pub group_id: Option<Uuid>,
+    /// What kind of failure.
+    pub kind: SyncFailureKind,
+}
+
 /// What a sync did.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
@@ -460,8 +549,12 @@ pub struct SyncReport {
     pub invalid: Vec<InvalidWrite>,
     /// Known devices offering other keys.
     pub pin_alerts: Vec<PinAlert>,
-    /// Groups where a sync failed, with why; the rest went on.
+    /// Groups where a sync failed, with why, as text; the rest went on.
+    /// The same failures as `failures`, which a shell reads instead: this
+    /// list goes once the shells have moved.
     pub failed: Vec<String>,
+    /// What did not go, by group and kind: one per line of `failed`.
+    pub failures: Vec<SyncFailure>,
     /// History requests this device served, one upload each.
     pub history_served: u32,
     /// Edits dropped because their object was deleted meanwhile.
@@ -497,6 +590,18 @@ pub struct SyncReport {
     /// How many files attached with `attach_file` this sync put into the
     /// bucket; the writes that name them went with it.
     pub files_uploaded: u32,
+    /// Groups where this device's sharing of its position reached its end
+    /// in this sync: the position was taken down, and the notice goes.
+    pub sharing_ended: Vec<Uuid>,
+}
+
+impl SyncReport {
+    /// A part of the sync that failed: its line in `failed` (the group, the
+    /// step when it has a name, the error) and its kind in `failures`.
+    fn fail(&mut self, group_id: Uuid, step: &str, e: impl Into<CoreError> + fmt::Display) {
+        self.failed.push(if step.is_empty() { format!("{group_id}: {e}") } else { format!("{group_id}: {step}: {e}") });
+        self.failures.push(SyncFailure { group_id: Some(group_id), kind: SyncFailureKind::of(&e.into()) });
+    }
 }
 
 /// A file stored in the bucket, as [`FileRef`] in its object.
@@ -509,7 +614,7 @@ fn blob_aad(group_id: Uuid, object_id: Uuid, slot: &str) -> Vec<u8> {
 
 /// A body out of an object's plaintext, when it parses.
 fn body_of(object_type: ObjectType, plain: &[u8]) -> Option<ObjectBody> {
-    ObjectBody::from_fields(object_type, &crate::wire::decode(plain).ok()?).ok()
+    ObjectBody::from_fields(object_type, &crate::wire::decode(plain).ok()?)
 }
 
 /// The nonce a file is sealed under: the first 24 bytes of SHA-256 over
@@ -579,6 +684,9 @@ struct Inner {
     /// The files attached and not yet in the bucket, by group, object and
     /// slot; their sealed bytes are in the storage.
     file_queue: std::collections::BTreeSet<(Uuid, Uuid, String)>,
+    /// The groups this device shares its position in, and until when,
+    /// kept in the storage and never synced (`facade/location.rs`).
+    sharing: std::collections::BTreeMap<Uuid, i64>,
 }
 
 fn key_path(group_id: Uuid, key_id: u32) -> String {
@@ -746,6 +854,7 @@ impl Inner {
             self.storage.delete(parent_path(group_id));
         }
         self.forget_seen(group_id);
+        self.forget_sharing(group_id);
     }
 
     /// The group and the subgroups under it that the device holds, the
@@ -776,13 +885,24 @@ impl Inner {
                     changed = true;
                 }
                 SyncEvent::Invalid { id, reason } => report.invalid.push(InvalidWrite { group_id, object_id: id, reason }),
+                // A position the relay will not take is no write the person
+                // made: this device stops sharing there (a member made a
+                // viewer meanwhile), and nothing is reported.
+                SyncEvent::Refused { id, .. } if self.user_id.is_some_and(|u| id == ids::location(group_id, u)) => {
+                    self.forget_sharing(group_id);
+                    changed = true;
+                }
                 SyncEvent::Refused { id, reason, op } => {
                     let (write, body) = match &op {
                         Op::Create { object_type, plain, .. } => ("create", body_of(*object_type, plain)),
                         Op::Edit { object_type, plain, .. } => ("edit", body_of(*object_type, plain)),
                         Op::Delete { .. } => ("delete", None),
                     };
-                    report.writes_refused.push(RefusedWrite { group_id, object_id: id, write: write.to_owned(), reason, body });
+                    let text = match &op {
+                        Op::Create { object_type: ObjectType::NoteUpdate, plain, .. } => self.note_text_with(group_id, plain),
+                        _ => None,
+                    };
+                    report.writes_refused.push(RefusedWrite { group_id, object_id: id, write: write.to_owned(), reason, body, text });
                     changed = true;
                 }
                 SyncEvent::StartedOver => {
@@ -793,6 +913,15 @@ impl Inner {
             }
         }
         changed
+    }
+
+    /// A note's text with one `note_update` applied on what the device
+    /// holds of the note: what a refused session had made of it.
+    fn note_text_with(&mut self, group_id: Uuid, plain: &[u8]) -> Option<String> {
+        let update = Document::<NoteUpdate>::decode(plain).ok()?;
+        let mut doc = self.syncer().open_note(group_id, update.meta.parent_id?).ok()?;
+        doc.apply(&update.body.update).ok()?;
+        Some(doc.text())
     }
 
     /// The retention sweep of one group (the scope ledger's "Auto-delete
@@ -894,6 +1023,14 @@ impl Inner {
         }
     }
 
+    /// The schema version an object's row was written in, as its header
+    /// says; none without a live row (a create not pushed yet is this
+    /// core's own, at its own version).
+    fn stored_version(&self, group_id: Uuid, id: Uuid) -> Option<u32> {
+        let row = self.store.row(group_id, id).filter(|r| !r.deleted)?;
+        Some(crate::envelope::Envelope::peek(row.value.as_ref()?).ok()?.schema_version)
+    }
+
     fn view(&self, group_id: Uuid, id: Uuid) -> Option<ObjectView> {
         let row = self.store.row(group_id, id)?;
         if row.deleted {
@@ -916,7 +1053,7 @@ impl Inner {
         })?;
         let fields = crate::wire::decode(&plain).ok()?;
         let meta = Meta::from_fields(&fields).ok()?;
-        let body = ObjectBody::from_fields(object_type, &fields).ok()?;
+        let body = ObjectBody::from_fields(object_type, &fields)?;
         Some(ObjectView { id, parent_id: meta.parent_id, author: meta.author, authored_at_ms: meta.authored_at, edited_at_ms: meta.edited_at, seq: row.seq, pending: pending.is_some(), body })
     }
 }
@@ -954,7 +1091,8 @@ impl Core {
         let file_requests = Inner::load_file_requests(&*storage);
         let file_queue = Inner::load_file_queue(&*storage);
         let seen = Inner::load_seen(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue };
+        let sharing = Inner::load_sharing(&*storage);
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue, sharing };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -1376,7 +1514,7 @@ impl Core {
             if !inner.keyring.holds(g.id) || !wrapped.contains(&g.id) {
                 let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
                 if let Err(e) = kx.request_keys(&inner.connect, g.id, None).await {
-                    report.failed.push(format!("{}: keys: {e}", g.id));
+                    report.fail(g.id, "keys", e);
                 }
                 continue;
             }
@@ -1386,7 +1524,14 @@ impl Core {
             match inner.rotate_if_due(g.id).await {
                 Ok(true) => report.keys_rotated.push(g.id),
                 Ok(false) => {}
-                Err(e) => report.failed.push(format!("{}: rotation: {e}", g.id)),
+                Err(e) => report.fail(g.id, "rotation", e),
+            }
+            // This device's sharing of its position, once its end has come,
+            // ends before the log, so the tombstone goes in this sync.
+            match inner.end_sharing_if_due(g.id) {
+                Ok(true) => report.sharing_ended.push(g.id),
+                Ok(false) => {}
+                Err(e) => report.fail(g.id, "location", e),
             }
             // The files that wait for the bucket go before the log, so a
             // write is pushed once the file it names can be fetched; a
@@ -1394,7 +1539,9 @@ impl Core {
             let mut changed = false;
             let (uploaded, failures, refused) = inner.upload_queued(g.id).await;
             report.files_uploaded += uploaded;
-            report.failed.extend(failures);
+            for (object_id, e) in failures {
+                report.fail(g.id, &format!("file of {object_id}"), e);
+            }
             if !refused.is_empty() {
                 let mut events = Vec::new();
                 for (object_id, reason) in refused {
@@ -1402,31 +1549,39 @@ impl Core {
                 }
                 changed |= inner.fold_events(g.id, events, &mut report);
             }
-            // The group's sync, and once more when the retention sweep that
-            // follows it found messages to delete, so they go in this sync.
+            // The group's sync, and once more when the sweeps that follow it
+            // (messages past the group's retention, positions an hour past
+            // their end) found something to delete, so it goes in this sync.
             for pass in 0..2 {
                 let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
                 match syncer.sync_group(&inner.connect, g.id).await {
                     Ok(events) => changed |= inner.fold_events(g.id, events, &mut report),
                     Err(e) => {
-                        report.failed.push(format!("{}: {e}", g.id));
+                        report.fail(g.id, "", e);
                         break;
                     }
                 }
                 if pass > 0 {
                     break;
                 }
+                let mut swept = false;
                 match inner.sweep_retention(g.id) {
-                    Ok(0) => break,
+                    Ok(0) => {}
                     Ok(messages) => {
                         report.retention_swept.push(RetentionSweep { group_id: g.id, messages });
-                        changed = true;
+                        swept = true;
                     }
-                    Err(e) => {
-                        report.failed.push(format!("{}: retention: {e}", g.id));
-                        break;
-                    }
+                    Err(e) => report.fail(g.id, "retention", e),
                 }
+                match inner.sweep_positions(g.id) {
+                    Ok(0) => {}
+                    Ok(_) => swept = true,
+                    Err(e) => report.fail(g.id, "location", e),
+                }
+                if !swept {
+                    break;
+                }
+                changed = true;
             }
             inner.settle_seen(g.id);
             if changed {
@@ -1439,7 +1594,7 @@ impl Core {
                     let wanted: Vec<Uuid> = events.iter().filter_map(|e| if let SyncEvent::FileWanted { object_id, .. } = e { Some(*object_id) } else { None }).collect();
                     report.files_wanted.extend(inner.wanted_files(g.id, &wanted));
                 }
-                Err(e) => report.failed.push(format!("{}: history: {e}", g.id)),
+                Err(e) => report.fail(g.id, "history", e),
             }
             inner.follow_file_requests(g.id, &mut report.files_answered).await;
         }
@@ -1554,10 +1709,20 @@ impl Core {
     }
 
     /// Deletes an object and the children this device holds. Refused for a
-    /// viewer; any member may delete (moderation is the group's).
+    /// viewer; any member may delete (moderation is the group's), but a
+    /// position only its member: deleting one's own stops sharing it
+    /// (`stop_sharing`), another member's is `Forbidden`.
     pub async fn delete_object(&self, group_id: Uuid, id: Uuid) -> Result<(), CoreError> {
         let mut inner = self.inner.lock().await;
         inner.may_write(group_id)?;
+        if inner.is_position(group_id, id) {
+            let user = inner.user()?;
+            if id != ids::location(group_id, user) {
+                return Err(CoreError::Forbidden { reason: "only its member takes a position down".into() });
+            }
+            inner.end_sharing(group_id)?;
+            return Ok(());
+        }
         Ok(inner.syncer().delete(group_id, id)?)
     }
 
@@ -1733,6 +1898,9 @@ impl Core {
 impl Core {
     fn create_with_id(&self, inner: &mut Inner, group_id: Uuid, id: Uuid, parent_id: Option<Uuid>, body: ObjectBody) -> Result<(), CoreError> {
         let user = inner.user()?;
+        if inner.is_position(group_id, id) {
+            return Err(CoreError::Forbidden { reason: "a position is written by its member's sharing only".into() });
+        }
         let object_type = body.object_type();
         body.validate().map_err(|e| CoreError::Invalid { reason: e.to_string() })?;
         let now = inner.now();
@@ -1753,6 +1921,9 @@ impl Core {
     fn edit_in(inner: &mut Inner, group_id: Uuid, id: Uuid, body: ObjectBody) -> Result<(), CoreError> {
         let user = inner.user()?;
         inner.may_write(group_id)?;
+        if inner.is_position(group_id, id) {
+            return Err(CoreError::Forbidden { reason: "a position is written by its member's sharing only".into() });
+        }
         let current = inner.view(group_id, id).ok_or(CoreError::Unknown { id })?;
         let object_type = current.body.object_type();
         if object_type != body.object_type() {
@@ -1763,6 +1934,13 @@ impl Core {
         }
         if author_owned(object_type) && current.author != user {
             return Err(CoreError::Forbidden { reason: format!("only its author edits a {object_type:?}") });
+        }
+        // An old reader never rewrites a newer object: the body it would
+        // write has none of the fields it does not know.
+        if let Some(schema_version) = inner.stored_version(group_id, id)
+            && !object_type.may_write(schema_version)
+        {
+            return Err(CoreError::NewerObject { id, schema_version, supported_version: object_type.schema().version });
         }
         body.validate().map_err(|e| CoreError::Invalid { reason: e.to_string() })?;
         let now = inner.now();
@@ -1785,9 +1963,13 @@ mod derived;
 #[cfg(test)]
 mod derived_tests;
 mod files;
+mod location;
+#[cfg(test)]
+mod location_tests;
 mod offline;
 mod rotation;
 pub use files::{FileAnswer, FileWanted};
+pub use location::{LocationFixReport, LocationSharing};
 pub use offline::{KnownGroups, KnownMembers, KnownSession, SECRET_IDENTITY};
 #[cfg(test)]
 mod followup_tests;

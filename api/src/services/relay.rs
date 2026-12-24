@@ -78,6 +78,7 @@ impl<R: ApiRoutes + Send + Sync + 'static> RelayService for RelayServiceImpl<R> 
             device_id: uuid_field(&req.device_id, "device_id").into_connect()?,
             group_id: uuid_field(&req.group_id, "group_id").into_connect()?,
             objects,
+            quiet: req.quiet,
         };
         let out = match self.sender.send_push_objects_request(&ctx, msg).await.into_connect()? {
             messages::PushResult::Accepted { accepted, conflicts, head_seq } => PushObjectsResponse {

@@ -101,22 +101,43 @@ same. Each was run and looked at, not only tested: the browser in Chrome at a ph
 width, Android as a preview APK on an emulator, iOS with a UI test that drives every form
 on the simulator. The previews draw the real screens over the core's in-memory server.
 
-**Left in the order:** step 4, the map and live location (`08-map.md`). Not started: it
-waits for `basable-maps` and for a browser of another project being admitted to its
-bucket.
+**Left in the order:** step 4, the map and live location (`08-map.md`). The core's half of
+live location is built (2026-12-24, below); the map waits for `basable-maps` and for a
+browser of another project being admitted to its bucket.
+
+**What the core offers that no shell uses yet** (2026-12-24, for the next round):
+
+- Live location on the phones: `shareLocation(groupId, untilMs)`, `stopSharing(groupId)`,
+  `locationFix(lat, lng, accuracyM, atMs)` answering a `LocationFixReport { written, ended }`,
+  `sharing()` answering `LocationSharing { groupId, untilMs }`, and `liveLocations(groupId)`
+  answering `LiveLocation { userId, geo, accuracyM, recordedAtMs, ageMs, untilMs, mine }`;
+  the browser has `liveLocations` only. `SyncReport.sharing_ended` names the groups whose
+  share a sync ended. No `GroupSection` for the map yet (`08-map.md`).
+- `SyncReport.failures`, one `SyncFailure { group_id?, kind }` per line of `failed`, the
+  kind one of `unreachable`, `server_failed { detail }`, `refused { code, detail }`,
+  `no_key` and `other { detail }`: a shell words a failure and shows `unreachable` as
+  offline. `failed` stays filled as before until every shell reads `failures`, and then
+  goes.
+- A sign-in service nobody answers for (the network, or a proxy's 502 to 504) is
+  `CoreError::Api` with `unavailable`, as every other part of the server says it, and no
+  longer `Login`: `start_login`, `finish_login`, `restore_session` and `known_session`.
+- `RefusedWrite.text`: for a refused `note_update` (a body of bytes), the note's text with
+  it, as the person had it; none for any other write.
+- A reaction taken back and given again, or any singleton made again after its delete,
+  reaches the others: the core writes it on the tombstone's seq. Before, the tombstone
+  dropped it at the push. Nothing for a shell to change.
+- `edit_object` never rewrites an object a newer version of the app wrote (its schema
+  version above the core's for its type): `CoreError::NewerObject { id, schema_version,
+  supported_version }`, before the outbox (`kind` `newer_object` in the browser). The
+  phones' exhaustive matches have a line for it already; the browser shows its message.
 
 **Left in the core**, reported by the shells; none stops a screen:
 
-- `edit_object` does not apply "an old reader does not rewrite a newer object", though
-  `Photo` and `TicketShare` are at schema version 2 since a file got its name and type.
 - No value says who last edited it, so the timeline names nobody for a ticked todo and
   has no entry for an edit. A field on every type; a call for the user.
 - A viewer cannot write their own member profile, because the relay refuses every write
   of a viewer, so a viewer has no name in a group.
-- An unreachable sign-in service reads as a failed login. What a sync could not do is
-  free text (`SyncReport.failed`), so a shell cannot word it or treat an outage as
-  offline. A refused `note_update` has no words to show, and a refused delete's cascade
-  is reported object by object.
+- A refused delete's cascade is reported object by object.
 - The export has no full-size files. A subgroup's keys after a rotation take one sync on
   each side, since the server lands a generation only for a holder of the one before.
 - For tests only: nothing puts another public key under a device's id through the

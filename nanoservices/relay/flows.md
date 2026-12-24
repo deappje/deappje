@@ -17,15 +17,22 @@ sequenceDiagram
     participant G as group
     participant V as device (nanoservice)
     participant S as storage
-    D->>R: PushObjects (group, objects with base_seq)
+    D->>R: PushObjects (group, objects with base_seq, quiet)
     R->>G: CheckMembership: admin or member
     R->>R: lock group_head; holder? (ack >= floor) else behind_floor
     R->>R: per object: no row or base == seq: write at head+1; else conflict with the current row
     R->>R: commit
-    R-->>V: GroupHeadAdvanced (head, writer device)
+    R-->>V: GroupHeadAdvanced (head, writer device), unless quiet
     R-->>S: ObjectDeleted per tombstone
     R-->>D: accepted (id, seq), conflicts (id, current), head
 ```
+
+A `quiet` push (`handlers::announces_head`) is written like any other and
+wakes nobody: no `GroupHeadAdvanced`, so `device` sends no silent push, and
+the next pull of every device finds its rows. It is what a phone that
+shares its position sends once a minute (`docs/01-deappje/08-map.md`, L6);
+the server cannot tell what a quiet push holds, and its tombstones still
+reach `storage`, which cannot know the object has no files.
 
 The compare-and-set (`handlers::cas`): no row, or `base_seq` equal to the
 row's seq, accepts and takes the next seq; anything else answers the

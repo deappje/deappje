@@ -29,6 +29,8 @@ public enum ErrorText {
             return sentence(detail)
         case .Pin:
             return "A known device offers another key. Compare its code before going on."
+        case .NewerObject:
+            return "A newer version of deappje wrote this. Update the app to change it."
         }
     }
 

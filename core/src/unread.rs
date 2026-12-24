@@ -83,7 +83,9 @@ impl GroupSection {
             ObjectType::Poll | ObjectType::Vote => Some(GroupSection::Polls),
             ObjectType::ExpensePool | ObjectType::Expense | ObjectType::Settlement | ObjectType::TicketShare => Some(GroupSection::Money),
             ObjectType::Venue => Some(GroupSection::Places),
-            ObjectType::GroupProfile | ObjectType::MemberProfile | ObjectType::InviteSecret | ObjectType::Comment | ObjectType::Reaction => None,
+            // A position is where someone is now, not something the group
+            // made (`08-map.md`, L7): it counts nowhere.
+            ObjectType::GroupProfile | ObjectType::MemberProfile | ObjectType::InviteSecret | ObjectType::Comment | ObjectType::Reaction | ObjectType::Location => None,
         }
     }
 }

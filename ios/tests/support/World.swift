@@ -236,6 +236,7 @@ extension CoreError {
         case .Link: "link"
         case .Crypto: "crypto"
         case .Pin: "pin"
+        case .NewerObject: "newer_object"
         }
     }
 

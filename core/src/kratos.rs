@@ -42,8 +42,13 @@ pub struct Identity {
 /// Why a step of the login did not go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KratosError {
-    /// The network.
-    Transport(TransportError),
+    /// Nobody answered for Kratos: the network failed, or a proxy said the
+    /// service is down or slow (502, 503, 504). Nothing about the login
+    /// was decided, and the same step may go later.
+    Unreachable {
+        /// What failed, for the log.
+        detail: String,
+    },
     /// Kratos answered with a status and a body the step cannot use.
     Unexpected {
         /// The status.
@@ -58,7 +63,7 @@ pub enum KratosError {
 impl fmt::Display for KratosError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            KratosError::Transport(e) => write!(f, "{e}"),
+            KratosError::Unreachable { detail } => write!(f, "kratos: {detail}"),
             KratosError::Unexpected { status, body } => write!(f, "kratos: HTTP {status}: {body}"),
             KratosError::Unauthenticated => f.write_str("kratos: not signed in"),
         }
@@ -69,7 +74,7 @@ impl std::error::Error for KratosError {}
 
 impl From<TransportError> for KratosError {
     fn from(e: TransportError) -> Self {
-        KratosError::Transport(e)
+        KratosError::Unreachable { detail: e.to_string() }
     }
 }
 
@@ -110,8 +115,14 @@ pub struct Kratos<'a, T: Transport> {
     base: String,
 }
 
+/// What a status the step cannot use says: a proxy's 502, 503 or 504 is
+/// the service not answering; anything else is Kratos's own answer.
 fn unexpected(status: u16, body: &[u8]) -> KratosError {
-    KratosError::Unexpected { status, body: String::from_utf8_lossy(body).chars().take(300).collect() }
+    let body: String = String::from_utf8_lossy(body).chars().take(300).collect();
+    match status {
+        502..=504 => KratosError::Unreachable { detail: format!("HTTP {status}: {body}") },
+        _ => KratosError::Unexpected { status, body },
+    }
 }
 
 impl<'a, T: Transport> Kratos<'a, T> {
@@ -237,5 +248,19 @@ mod tests {
         t.answer(500, "text/plain", b"boom".to_vec());
         let k = Kratos::new(&t, "https://app.example");
         assert_eq!(block_on(k.start_login("deappje://login")).unwrap_err(), KratosError::Unexpected { status: 500, body: "boom".into() });
+    }
+
+    #[test]
+    fn a_service_nobody_answers_for_is_unreachable_not_a_failed_login() {
+        let t = FakeTransport::default();
+        t.answer(503, "text/plain", b"upstream down".to_vec());
+        t.answer(504, "text/plain", Vec::new());
+        let k = Kratos::new(&t, "https://app.example");
+        assert_eq!(block_on(k.whoami("tok")).unwrap_err(), KratosError::Unreachable { detail: "HTTP 503: upstream down".into() });
+        assert!(matches!(block_on(k.start_login("deappje://login")), Err(KratosError::Unreachable { .. })));
+        // Nothing queued: the fake fails the request as the network would.
+        assert!(matches!(block_on(k.finish_login(&LoginStart { flow_id: "f".into(), browser_url: String::new(), exchange_code: "x".into() }, "c")), Err(KratosError::Unreachable { .. })));
+        assert_eq!(crate::facade::CoreError::from(KratosError::Unreachable { detail: "down".into() }), crate::facade::CoreError::Api { code: "unavailable".into(), detail: "down".into() });
+        assert!(matches!(crate::facade::CoreError::from(KratosError::Unexpected { status: 400, body: String::new() }), crate::facade::CoreError::Login { .. }), "a refused login is still one");
     }
 }

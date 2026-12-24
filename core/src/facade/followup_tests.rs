@@ -8,6 +8,7 @@ use super::derived_tests::{ANNA, BOB, CARL, Device, NOON, api_code, two_in_a_gro
 use super::*;
 use crate::harness::{ModelServer, ServerPart, block_on};
 use crate::kratos::Identity;
+use crate::relay::Relay as _;
 use crate::shell::Secrets as _;
 
 fn post(text: &str) -> ObjectBody {
@@ -65,11 +66,16 @@ fn f18_each_part_of_the_server_can_be_down_by_itself() {
     server.set_outage_of(ServerPart::Relay, true);
     let report = block_on(a.core.sync()).unwrap();
     assert!(!report.failed.is_empty() && report.failed.iter().all(|f| f.contains("Unavailable")), "{report:?}");
+    // The same failures, typed: an outage, for the group, one per line.
+    assert_eq!(report.failures.len(), report.failed.len(), "{report:?}");
+    assert!(report.failures.iter().all(|f| f.group_id == Some(g) && f.kind == SyncFailureKind::Unreachable), "{report:?}");
     server.set_outage_of(ServerPart::Relay, false);
 
-    // Kratos down: the session cannot be asked about; it is not ended.
+    // Kratos down: the session cannot be asked about; it is not ended, and
+    // nobody answering is not a failed login.
     server.set_outage_of(ServerPart::Kratos, true);
-    assert!(matches!(block_on(a.core.restore_session()), Err(CoreError::Login { .. })));
+    assert_eq!(api_code(block_on(a.core.restore_session())), "unavailable");
+    assert_eq!(api_code(block_on(a.core.start_login("deappje://auth".into()))), "unavailable");
     server.set_outage_of(ServerPart::Kratos, false);
     assert!(block_on(a.core.restore_session()).unwrap().is_some());
 
@@ -339,7 +345,7 @@ fn f52_an_app_started_without_a_network_opens_on_what_the_device_holds() {
     server.set_offline(true);
     let offline = Device::open(&server, b.seed, &b.storage, &b.secrets, &b.key, &b.clock);
     assert_eq!(block_on(offline.user_id()), None);
-    assert!(matches!(block_on(offline.restore_session()), Err(CoreError::Login { .. })), "as it was: the server is asked and cannot be");
+    assert_eq!(api_code(block_on(offline.restore_session())), "unavailable", "as it was: the server is asked and cannot be, which is no failed login");
     assert_eq!(block_on(offline.known_session()).unwrap(), Some(KnownSession { identity: bob.clone(), fresh: false }));
     assert_eq!(block_on(offline.user_id()), Some(BOB));
     let known = block_on(offline.known_groups()).unwrap();
@@ -378,7 +384,7 @@ fn f52_an_app_started_without_a_network_opens_on_what_the_device_holds() {
     server.session("tok-new", BOB);
     block_on(offline.set_session_token(Some("tok-new".into())));
     server.set_offline(true);
-    assert!(matches!(block_on(offline.known_session()), Err(CoreError::Login { .. })), "never heard who this session is");
+    assert_eq!(api_code(block_on(offline.known_session())), "unavailable", "never heard who this session is");
     server.set_offline(false);
     assert!(block_on(offline.restore_session()).unwrap().is_some());
     server.set_offline(true);
@@ -1000,4 +1006,190 @@ fn f44_a_write_the_server_refuses_for_good_leaves_the_outbox_and_is_told() {
     let report = block_on(reopened.sync()).unwrap();
     assert_eq!(report.writes_refused.iter().map(|r| r.write.as_str()).collect::<Vec<_>>(), vec!["delete", "delete"], "{report:?}");
     assert!(block_on(reopened.read_object(g, mine)).is_some() && block_on(reopened.read_object(g, reply)).is_some());
+}
+
+// ---- A singleton made again ----
+
+#[test]
+fn a_reaction_taken_back_and_given_again_is_there() {
+    let (server, a, b, g) = two_in_a_group();
+    let sunset = a.create(g, None, post("sunset"));
+    a.sync();
+    b.sync();
+    let reaction = |emoji: &str| ObjectBody::Reaction(Reaction { emoji: emoji.into() });
+    let r = b.create(g, Some(sunset), reaction("+1"));
+    b.sync();
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.sync();
+
+    // Given again while Bob holds the tombstone: an un-delete on its seq,
+    // not a create the tombstone drops.
+    assert_eq!(b.create(g, Some(sunset), reaction("heart")), r);
+    assert!(block_on(b.core.read_object(g, r)).is_some_and(|v| v.pending));
+    let report = b.sync();
+    assert!(report.edits_dropped.is_empty(), "{report:?}");
+    a.sync();
+    assert_eq!(block_on(a.core.read_object(g, r)).map(|v| v.body), Some(reaction("heart")));
+
+    // Taken back and given again once every device passed the tombstone,
+    // so Bob dropped it, while the server still holds it: the create meets
+    // the tombstone and goes again on its seq.
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.sync();
+    a.sync();
+    b.sync();
+    assert!(block_on(b.core.inner.lock()).store.row(g, r).is_none(), "Bob dropped the tombstone");
+    assert!(server.relay.log(g).iter().any(|e| e.id == r && e.deleted), "the server still has it");
+    b.create(g, Some(sunset), reaction("wave"));
+    let report = b.sync();
+    assert!(report.edits_dropped.is_empty(), "{report:?}");
+    a.sync();
+    assert_eq!(block_on(a.core.read_object(g, r)).map(|v| v.body), Some(reaction("wave")));
+
+    // Given and taken back before a sync: nothing goes, the tombstone stays.
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.sync();
+    b.create(g, Some(sunset), reaction("x"));
+    block_on(b.core.delete_object(g, r)).unwrap();
+    assert!(pending(&b, g).is_empty() && block_on(b.core.read_object(g, r)).is_none());
+    let before = server.relay.log(g);
+    b.sync();
+    assert_eq!(server.relay.log(g), before);
+
+    // Refused for good (Bob is a viewer by the time it goes), an un-delete
+    // leaves the tombstone, as the server has it.
+    b.create(g, Some(sunset), reaction("again"));
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    assert_eq!(report.writes_refused.iter().map(|w| (w.object_id, w.write.as_str())).collect::<Vec<_>>(), vec![(r, "edit")], "{report:?}");
+    assert!(block_on(b.core.read_object(g, r)).is_none());
+    assert!(block_on(b.core.inner.lock()).store.row(g, r).is_some_and(|row| row.deleted && row.seq != 0));
+
+    // Taken back and given again before a sync withdraws the delete: the
+    // write is an edit of the row the server has, which a refusal leaves.
+    block_on(a.core.set_member_role(g, BOB, "member".into())).unwrap();
+    b.sync();
+    b.create(g, Some(sunset), reaction("+1"));
+    b.sync();
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.create(g, Some(sunset), reaction("changed my mind"));
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    assert_eq!(report.writes_refused.len(), 1, "{report:?}");
+    assert_eq!(block_on(b.core.read_object(g, r)).map(|v| v.body), Some(reaction("+1")), "the server's row");
+}
+
+// ---- What a sync could not do, typed ----
+
+#[test]
+fn a_sync_says_what_kind_of_failure_stopped_each_part() {
+    let (server, a, _b, g) = two_in_a_group();
+    let photo = a.create(g, None, ObjectBody::Album(Album { title: "Summer".into(), cover_photo_id: None }));
+    let photo = a.create(g, Some(photo), ObjectBody::Photo(Photo { width: 4, height: 3, ..Default::default() }));
+    let file = block_on(a.core.attach_file(g, photo, "full".into(), vec![3; 64])).unwrap();
+    a.edit(g, photo, ObjectBody::Photo(Photo { width: 4, height: 3, full: Some(file), ..Default::default() }));
+
+    // The storage down: the file waits, said as an outage for the group;
+    // the text says the same as before.
+    server.set_outage_of(ServerPart::Storage, true);
+    let report = block_on(a.core.sync()).unwrap();
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].starts_with(&format!("{g}: file of {photo}: ")), "{report:?}");
+    assert_eq!(report.failures, vec![SyncFailure { group_id: Some(g), kind: SyncFailureKind::Unreachable }]);
+    server.set_outage_of(ServerPart::Storage, false);
+    let report = a.sync();
+    assert!(report.failures.is_empty() && report.files_uploaded == 1, "{report:?}");
+
+    // How each error the core has is told.
+    let kind = |e: CoreError| SyncFailureKind::of(&e);
+    assert_eq!(kind(CoreError::Api { code: "unavailable".into(), detail: "down".into() }), SyncFailureKind::Unreachable);
+    assert_eq!(kind(CoreError::Api { code: "internal".into(), detail: "boom".into() }), SyncFailureKind::ServerFailed { detail: "boom".into() });
+    assert_eq!(kind(CoreError::Api { code: "permission_denied".into(), detail: "not a member".into() }), SyncFailureKind::Refused { code: "permission_denied".into(), detail: "not a member".into() });
+    assert_eq!(kind(CoreError::NoKey { group_id: g }), SyncFailureKind::NoKey);
+    assert_eq!(kind(CoreError::Crypto { detail: "did not open".into() }), SyncFailureKind::Other { detail: "did not open".into() });
+}
+
+// ---- An old reader does not rewrite a newer object ----
+
+/// A value a newer version of the app wrote: `body` at `schema_version`,
+/// with a field number this core does not know, pushed by `writer` as is.
+fn newer_vector(server: &ModelServer, writer: &Device, g: Uuid, object_type: ObjectType, schema_version: u32, body: Vec<crate::wire::Field>) -> Uuid {
+    let id = Uuid::from_u128(0x5EC0_0000 + u128::from(schema_version) + u128::from(object_type.number()) * 16);
+    let mut fields = Meta { parent_id: None, author: writer.user, authored_at: NOON, edited_at: NOON }.to_fields();
+    fields.extend(body);
+    fields.push(crate::wire::Field { number: 99, value: crate::wire::Value::Bytes(b"a field from the future".to_vec()) });
+    let inner = block_on(writer.core.inner.lock());
+    let (key_id, key) = inner.keyring.latest(g).expect("the writer holds the group");
+    let header = crate::envelope::Header { object_type: object_type.number(), schema_version, key_id };
+    let sealed = crate::envelope::Envelope::seal(key, g, id, header, &crate::wire::encode(&fields), &mut CoreRng::from_seed([schema_version as u8; 32])).encode();
+    let pushed = block_on(server.relay.push_objects(inner.device_id, g, vec![crate::relay::PushEntry { id, value: Some(sealed), base_seq: 0, deleted: false }], false)).unwrap();
+    assert!(matches!(pushed, crate::relay::PushResult::Accepted { ref accepted, .. } if accepted.len() == 1), "{pushed:?}");
+    id
+}
+
+#[test]
+fn an_old_reader_shows_a_newer_object_and_never_rewrites_it() {
+    let (server, a, b, g) = two_in_a_group();
+    // A photo at version 3 (this core writes 2) and a post at 2 (this
+    // core writes 1), both Anna's.
+    let photo = newer_vector(&server, &a, g, ObjectType::Photo, 3, Photo { width: 4, height: 3, caption: "from the future".into(), ..Default::default() }.to_fields());
+    let note = newer_vector(&server, &a, g, ObjectType::Post, 2, Post { text: "hello from the future".into() }.to_fields());
+    a.sync();
+    b.sync();
+
+    // Read as far as it is known, on both phones.
+    for device in [&a, &b] {
+        let shown = block_on(device.core.read_object(g, photo)).expect("a newer object is shown");
+        assert!(matches!(&shown.body, ObjectBody::Photo(p) if p.caption == "from the future" && p.width == 4), "{shown:?}");
+        assert!(matches!(block_on(device.core.read_object(g, note)).map(|v| v.body), Some(ObjectBody::Post(p)) if p.text == "hello from the future"));
+    }
+
+    // Never rewritten: refused before the outbox, typed, by the author too.
+    let edited = Photo { width: 4, height: 3, caption: "edited".into(), ..Default::default() };
+    let refused = block_on(b.core.edit_object(g, photo, ObjectBody::Photo(edited.clone())));
+    assert_eq!(refused, Err(CoreError::NewerObject { id: photo, schema_version: 3, supported_version: 2 }));
+    assert_eq!(refused.unwrap_err().kind(), "newer_object");
+    assert_eq!(block_on(a.core.edit_object(g, note, post("edited"))), Err(CoreError::NewerObject { id: note, schema_version: 2, supported_version: 1 }));
+    assert!(pending(&a, g).is_empty() && pending(&b, g).is_empty(), "no write reached the outbox");
+    let before = server.relay.log(g);
+    a.sync();
+    b.sync();
+    assert_eq!(server.relay.log(g), before, "the server holds what the newer app wrote");
+
+    // A deletion rewrites nothing and goes; an object at this core's own
+    // version is edited as ever.
+    block_on(b.core.delete_object(g, photo)).unwrap();
+    b.sync();
+    let mine = a.create(g, None, ObjectBody::Album(Album { title: "Now".into(), cover_photo_id: None }));
+    let current = a.create(g, Some(mine), ObjectBody::Photo(Photo { width: 1, height: 1, ..Default::default() }));
+    a.sync();
+    b.sync();
+    b.edit(g, current, ObjectBody::Photo(edited));
+}
+
+// ---- A refused note's writing, in words ----
+
+#[test]
+fn a_refused_note_update_says_what_the_note_said() {
+    let (_server, a, b, g) = two_in_a_group();
+    let note = a.create(g, None, ObjectBody::Note(Note { title: "Packing".into() }));
+    assert!(block_on(a.core.save_note(g, note, "tent\n".into())).unwrap());
+    a.sync();
+    b.sync();
+    // Bob writes while he is a member; he is a viewer by the time it goes.
+    assert!(block_on(b.core.save_note(g, note, "tent\nstove\n".into())).unwrap());
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    let refused: Vec<(&str, Option<&str>)> = report.writes_refused.iter().map(|r| (r.write.as_str(), r.text.as_deref())).collect();
+    assert_eq!(refused, vec![("create", Some("tent\nstove\n"))], "{report:?}");
+    assert!(matches!(report.writes_refused[0].body, Some(ObjectBody::NoteUpdate(_))));
+    assert_eq!(block_on(b.core.read_note(g, note)).unwrap(), "tent\n", "the note is as the server has it");
+
+    // Any other write says nothing more than its body.
+    block_on(a.core.set_member_role(g, BOB, "member".into())).unwrap();
+    b.sync();
+    b.create(g, None, post("soon a viewer's"));
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    assert!(report.writes_refused.len() == 1 && report.writes_refused[0].text.is_none(), "{report:?}");
 }

@@ -23,7 +23,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::connect::Membership;
-use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, NoteSession, PendingRequestView, SyncReport};
+use crate::facade::{Core, CoreError, DeviceView, GroupView, JoinResult, NoteSession, PendingRequestView, SyncFailure, SyncReport};
 use crate::harness::{ModelServer, ServerPart};
 use crate::kratos::{Identity, LoginStart};
 use crate::shell::{Clock, DeviceKey, Random, Secrets, SoftwareDeviceKey, Storage};
@@ -212,8 +212,10 @@ export interface SyncReport {
     started_over: string[];
     invalid: InvalidWrite[];
     pin_alerts: PinAlert[];
-    /** Groups where a sync failed, with why; the rest went on. */
+    /** Groups where a sync failed, with why, as text; the rest went on. Read `failures` instead: this goes once the shells have moved. */
     failed: string[];
+    /** What did not go, by group and kind: one per line of `failed`. */
+    failures: SyncFailure[];
     /** History requests this device served, one upload each. */
     history_served: number;
     /** Edits dropped because their object was deleted meanwhile. */
@@ -232,6 +234,39 @@ export interface SyncReport {
     keys_rotated: string[];
     /** How many files attached with `attachFile` this sync put into the bucket. */
     files_uploaded: number;
+    /** Groups where this device's sharing of its position reached its end in this sync (the browser never shares). */
+    sharing_ended: string[];
+}
+
+/**
+ * A part of a sync that did not go. `unreachable`: the server could not be reached, nothing was decided (offline);
+ * `server_failed`: it was reached and failed; `refused`: it answered no, with its `code`; `no_key`: the device holds
+ * no key the step needed; `other`: anything else, in `detail`.
+ */
+export interface SyncFailure {
+    /** The group it was for, when it was for one. */
+    group_id?: string;
+    kind: "unreachable" | "server_failed" | "refused" | "no_key" | "other";
+    /** `refused` only: the code, lowercase as the protocol names it. */
+    code?: string;
+    /** `server_failed`, `refused` and `other`: the words. */
+    detail?: string;
+}
+
+/** A position to show on a group's map now (`liveLocations`): never one past its end. */
+export interface LiveLocation {
+    user_id: string;
+    geo: Geo;
+    /** How far off the fix may be, in metres. */
+    accuracy_m: number;
+    /** When the fix was taken. */
+    recorded_at_ms: number;
+    /** How old it is now: a still phone writes nothing, so an old fix may be a phone that has not moved. */
+    age_ms: number;
+    /** When their sharing ends. */
+    until_ms: number;
+    /** The signed-in user's own. */
+    mine: boolean;
 }
 
 /** An object another device misses the file of (the bucket keeps a file for 28 days). */
@@ -262,6 +297,8 @@ export interface RefusedWrite {
     reason: string;
     /** What this device had written, for a create and an edit: the words that did not go. */
     body?: ObjectBody;
+    /** A note's writing (`NoteUpdate`, whose body is bytes) only: the note's text with it, as the person had it. */
+    text?: string;
 }
 
 /** A group this device holds rows or keys of that is not the user's any more. */
@@ -559,7 +596,7 @@ export interface PairingError extends Error {
 
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
-    kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
+    kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin" | "newer_object";
     code?: string;
 }
 "#;
@@ -816,13 +853,14 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
     let refused = Array::new();
     for w in &r.writes_refused {
         let body = w.body.as_ref().map(serialize).transpose()?;
-        refused.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("write", w.write.as_str()).set("reason", w.reason.as_str()).opt("body", body).done());
+        refused.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("write", w.write.as_str()).set("reason", w.reason.as_str()).opt("body", body).opt("text", w.text.as_deref()).done());
     }
     let wanted = Array::new();
     for w in &r.files_wanted {
         wanted.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("file", serialize(&w.file)?).done());
     }
     let answered: Array = r.files_answered.iter().map(|a| Obj::new().id("group_id", a.group_id).id("object_id", a.object_id).set("restored", a.restored).done()).collect();
+    let failures: Array = r.failures.iter().map(failure_to_js).collect();
     Ok(Obj::new()
         .ids("changed", &r.changed)
         .ids("keys_received", &r.keys_received)
@@ -830,6 +868,7 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .set("invalid", invalid)
         .set("pin_alerts", pins)
         .strings("failed", &r.failed)
+        .set("failures", failures)
         .set("history_served", f64::from(r.history_served))
         .set("edits_dropped", dropped)
         .set("retention_swept", swept)
@@ -839,7 +878,21 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
         .set("files_answered", answered)
         .ids("keys_rotated", &r.keys_rotated)
         .set("files_uploaded", f64::from(r.files_uploaded))
+        .ids("sharing_ended", &r.sharing_ended)
         .done())
+}
+
+fn failure_to_js(f: &SyncFailure) -> JsValue {
+    use crate::facade::SyncFailureKind;
+    let o = Obj::new().opt_id("group_id", f.group_id);
+    match &f.kind {
+        SyncFailureKind::Unreachable => o.set("kind", "unreachable"),
+        SyncFailureKind::ServerFailed { detail } => o.set("kind", "server_failed").set("detail", detail.as_str()),
+        SyncFailureKind::Refused { code, detail } => o.set("kind", "refused").set("code", code.as_str()).set("detail", detail.as_str()),
+        SyncFailureKind::NoKey => o.set("kind", "no_key"),
+        SyncFailureKind::Other { detail } => o.set("kind", "other").set("detail", detail.as_str()),
+    }
+    .done()
 }
 
 fn note_session_to_js(n: &NoteSession) -> JsValue {
@@ -1381,6 +1434,15 @@ impl WasmCore {
     #[wasm_bindgen(js_name = exportAll, unchecked_return_type = "ExportBundle")]
     pub async fn export_all(&self) -> Result<JsValue, JsValue> {
         Ok(export_to_js(&self.inner.export_all().await))
+    }
+
+    /// The positions to show on a group's map now: whose, where, how old
+    /// and until when; never one past its end. The browser shows the
+    /// members' positions and shares none (`08-map.md`, L8: a tab does not
+    /// run in the background), so the sharing calls are the phones' only.
+    #[wasm_bindgen(js_name = liveLocations, unchecked_return_type = "LiveLocation[]")]
+    pub async fn live_locations(&self, group_id: String) -> Result<JsValue, JsValue> {
+        serialize(&self.inner.live_locations(id(&group_id, "groupId")?).await)
     }
 
     // ---- Pairing ----

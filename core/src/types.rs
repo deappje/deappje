@@ -1,7 +1,7 @@
 //! The object types (`docs/01-deappje/06-object-types.md`), one body
 //! message each, with the invariants the plan names. Field numbers start
 //! at 10; the common fields are [`Meta`](crate::schema::Meta). Every type
-//! is at schema version 1.
+//! is at schema version 1 but `Photo` and `TicketShare`, at 2.
 
 use uuid::Uuid;
 
@@ -737,6 +737,42 @@ impl Object for Venue {
     }
 }
 
+// ---- Live location (81) ----
+
+message! {
+    /// A member's position while they share it (`08-map.md`, "Live
+    /// location"): one per member per group (`ids::location`), written by
+    /// that member's phone at most once a minute and only after it moved
+    /// 50 metres, and deleted when sharing ends. Not a body a screen gets:
+    /// `Core::live_locations` answers what to show, and a position is in no
+    /// timeline, unread count or export.
+    Location {
+        10 => geo: Option<Geo>,
+        /// How far off the fix may be, in metres, as the phone said.
+        11 => accuracy_m: f64,
+        /// When the fix was taken, milliseconds since the epoch.
+        12 => recorded_at: i64,
+        /// When sharing ends, milliseconds since the epoch: no device
+        /// shows the position from then on.
+        13 => until: i64,
+    }
+}
+
+impl Object for Location {
+    const TYPE: ObjectType = ObjectType::Location;
+
+    fn validate(&self) -> Result<(), Invalid> {
+        self.geo.as_ref().ok_or(Invalid("a position needs a place"))?.validate()?;
+        if !self.accuracy_m.is_finite() || self.accuracy_m < 0.0 {
+            return Err(Invalid("the accuracy is a distance in metres"));
+        }
+        if self.recorded_at <= 0 || self.until <= 0 {
+            return Err(Invalid("a position has the time it was taken and an end"));
+        }
+        Ok(())
+    }
+}
+
 impl ObjectType {
     /// The schema of the type, for the rebase and the version check.
     pub fn schema(self) -> &'static crate::schema::Schema {
@@ -762,6 +798,7 @@ impl ObjectType {
             ObjectType::Vote => &Vote::SCHEMA,
             ObjectType::Message => &Message::SCHEMA,
             ObjectType::Venue => &Venue::SCHEMA,
+            ObjectType::Location => &Location::SCHEMA,
         }
     }
 
@@ -794,6 +831,7 @@ impl ObjectType {
             ObjectType::Vote => check::<Vote>(plaintext),
             ObjectType::Message => check::<Message>(plaintext),
             ObjectType::Venue => check::<Venue>(plaintext),
+            ObjectType::Location => check::<Location>(plaintext),
         }
     }
 }
@@ -844,6 +882,28 @@ mod tests {
             assert!(s.fields.iter().all(|f| f.number >= 10), "{}", t.name());
             assert!(s.fields.windows(2).all(|w| w[0].number < w[1].number), "{}", t.name());
         }
+    }
+
+    #[test]
+    fn an_old_reader_writes_only_what_it_knows_all_of() {
+        assert!(ObjectType::Photo.may_write(1) && ObjectType::Photo.may_write(2));
+        assert!(!ObjectType::Photo.may_write(3), "a photo a newer app wrote");
+        assert!(ObjectType::TicketShare.may_write(2) && !ObjectType::TicketShare.may_write(3));
+        assert!(ObjectType::Post.may_write(1) && !ObjectType::Post.may_write(2));
+    }
+
+    #[test]
+    fn a_position_needs_a_place_a_distance_and_its_times() {
+        let here = Location { geo: Some(Geo { lat: 52.0, lng: 5.0 }), accuracy_m: 8.0, recorded_at: 10, until: 20 };
+        assert!(here.validate().is_ok());
+        assert_eq!(Location { geo: None, ..here.clone() }.validate(), Err(Invalid("a position needs a place")));
+        assert_eq!(Location { geo: Some(Geo { lat: 0.0, lng: 181.0 }), ..here.clone() }.validate(), Err(Invalid("the position is off the map")));
+        assert_eq!(Location { accuracy_m: -1.0, ..here.clone() }.validate(), Err(Invalid("the accuracy is a distance in metres")));
+        assert_eq!(Location { accuracy_m: f64::NAN, ..here.clone() }.validate(), Err(Invalid("the accuracy is a distance in metres")));
+        assert_eq!(Location { until: 0, ..here.clone() }.validate(), Err(Invalid("a position has the time it was taken and an end")));
+        assert_eq!(ObjectType::Location.strategy(), crate::schema::Strategy::PerUserSingleton);
+        assert!(ObjectType::Location.quiet() && !ObjectType::Venue.quiet());
+        assert_eq!(Location::decode(&here.encode()).unwrap(), here);
     }
 
     #[test]

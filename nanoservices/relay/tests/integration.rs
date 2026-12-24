@@ -106,8 +106,12 @@ impl Fx {
     }
 
     async fn push(&self, caller: Uuid, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>) -> Result<PushResult, AppError> {
+        self.push_marked(caller, device_id, group_id, objects, false).await
+    }
+
+    async fn push_marked(&self, caller: Uuid, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>, quiet: bool) -> Result<PushResult, AppError> {
         self.relay
-            .handle_push_objects_request(&self.ctx, PushObjectsRequest { caller, device_id, group_id, objects }, self.sender())
+            .handle_push_objects_request(&self.ctx, PushObjectsRequest { caller, device_id, group_id, objects, quiet }, self.sender())
             .await
     }
 
@@ -330,6 +334,42 @@ async fn push_is_a_compare_and_set_on_seq_by_a_holder() {
     }
     assert_eq!(fx.push_ok(a, a2, g, vec![live(x, 5, 7)]).await, vec![6], "un-deleted from the tombstone's seq");
     assert_eq!(fx.router.heads.lock().unwrap().len(), 5, "one GroupHeadAdvanced per batch that landed something");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_quiet_push_advances_the_head_and_wakes_nobody() {
+    let Some(fx) = fx().await else { return };
+    let (a, g, a1, b1) = (user(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    fx.router.member(a, g, Role::Member);
+    fx.ack(a, a1, g, 0).await.unwrap();
+    fx.ack(a, b1, g, 0).await.unwrap();
+    let (x, y) = (Uuid::new_v4(), Uuid::new_v4());
+
+    // A position and the next one: written like any push, announced to
+    // nobody.
+    match fx.push_marked(a, a1, g, vec![live(x, 0, 1)], true).await.unwrap() {
+        PushResult::Accepted { accepted, head_seq, .. } => assert_eq!((accepted.len(), head_seq), (1, 1)),
+        other => panic!("{other:?}"),
+    }
+    match fx.push_marked(a, a1, g, vec![live(x, 1, 2)], true).await.unwrap() {
+        PushResult::Accepted { accepted, head_seq, .. } => assert_eq!((accepted[0].seq, head_seq), (2, 2)),
+        other => panic!("{other:?}"),
+    }
+    assert!(fx.router.heads.lock().unwrap().is_empty(), "no GroupHeadAdvanced for a quiet push");
+
+    // The other device finds the rows at its next pull all the same.
+    let page = fx.pull(a, b1, g, 0, 0).await;
+    assert_eq!((page.head_seq, page.entries.iter().map(|e| (e.id, e.seq)).collect::<Vec<_>>()), (2, vec![(x, 2)]));
+
+    // A quiet tombstone still tells storage, which cannot know the object
+    // has no files; a push that is not quiet wakes as before.
+    assert!(matches!(fx.push_marked(a, a1, g, vec![tombstone(x, 2)], true).await.unwrap(), PushResult::Accepted { .. }));
+    assert_eq!(fx.router.deleted.lock().unwrap().iter().map(|d| d.object_id).collect::<Vec<_>>(), vec![x]);
+    assert!(fx.router.heads.lock().unwrap().is_empty());
+    assert_eq!(fx.push_ok(a, a1, g, vec![live(y, 0, 3)]).await, vec![4]);
+    let heads = fx.router.heads.lock().unwrap().clone();
+    assert_eq!(heads.iter().map(|h| (h.head_seq, h.writer_device)).collect::<Vec<_>>(), vec![(4, a1)]);
     fx.finish().await;
 }
 

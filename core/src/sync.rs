@@ -253,12 +253,39 @@ impl Syncer<'_> {
     }
 
     /// A new object: in the store at once, pushed at the next sync.
+    ///
+    /// An id the device knows deleted is un-deleted: a singleton made
+    /// again (a reaction after it was taken back, a position after its
+    /// sharing stopped). The write goes on the seq the server deleted it
+    /// at, which the relay takes as the client's call; on 0 it would meet
+    /// the tombstone and be dropped. A delete of it still in the outbox is
+    /// withdrawn instead: the write is an edit of the row the server still
+    /// has, as if the delete had never been made.
     pub fn create(&mut self, group_id: Uuid, id: Uuid, object_type: ObjectType, plain: Vec<u8>) -> Result<(), SyncError> {
         let sealed = self.seal(group_id, id, object_type, &plain)?;
         let parent_id = Meta::decode(&plain).ok().and_then(|m| m.parent_id);
         self.store.ensure(group_id);
+        if let Some(Pending { op: Op::Delete { base_seq, was: Some(was) }, .. }) = self.store.pending(group_id, id).cloned()
+            && let Some(row) = self.store.row(group_id, id).cloned()
+            && let Ok((_, base_plain)) = self.open(group_id, id, &was)
+        {
+            self.store.put_row(group_id, id, Row { seq: base_seq, deleted: false, value: Some(was), ..row });
+            self.store.put_pending(group_id, id, Pending { op: Op::Edit { object_type, base_seq, base_plain, plain, sealed }, attempts: 0, invalid: None });
+            return Ok(());
+        }
+        let deleted_at = match (self.store.pending(group_id, id).map(|p| &p.op), self.store.row(group_id, id)) {
+            // A delete the engine derived, of a child whose parent is gone:
+            // its row is a mark of this device's, and the server's is live.
+            (Some(Op::Delete { base_seq, .. }), _) => Some(*base_seq),
+            (None, Some(Row { deleted: true, seq, .. })) if *seq != 0 => Some(*seq),
+            _ => None,
+        };
         self.store.put_row(group_id, id, Row { seq: 0, deleted: false, value: Some(sealed.clone()), object_type: Some(object_type), parent_id });
-        self.store.put_pending(group_id, id, Pending { op: Op::Create { object_type, plain, sealed }, attempts: 0, invalid: None });
+        let op = match deleted_at {
+            Some(base_seq) => Op::Edit { object_type, base_seq, base_plain: Vec::new(), plain, sealed },
+            None => Op::Create { object_type, plain, sealed },
+        };
+        self.store.put_pending(group_id, id, Pending { op, attempts: 0, invalid: None });
         Ok(())
     }
 
@@ -312,6 +339,16 @@ impl Syncer<'_> {
                 self.store.remove_row(group_id, id);
                 continue;
             }
+            if row.seq == 0
+                && let Some(Pending { op: Op::Edit { base_seq, .. }, .. }) = self.store.pending(group_id, id)
+            {
+                // An un-delete not pushed yet is withdrawn: the server
+                // still has the tombstone it was made on.
+                let base_seq = *base_seq;
+                self.store.remove_pending(group_id, id);
+                self.store.put_row(group_id, id, Row { seq: base_seq, deleted: true, value: None, ..row });
+                continue;
+            }
             let (base_seq, was) = (row.seq, row.value.clone());
             self.store.put_row(group_id, id, Row { deleted: true, value: None, ..row });
             self.store.put_pending(group_id, id, Pending { op: Op::Delete { base_seq, was }, attempts: 0, invalid: None });
@@ -350,6 +387,14 @@ impl Syncer<'_> {
     fn apply_entry(&mut self, group_id: Uuid, entry: &Entry, events: &mut Vec<Event>) {
         let known = self.store.row(group_id, entry.id).cloned();
         if known.as_ref().is_some_and(|r| r.seq != 0 && r.seq >= entry.seq) {
+            return;
+        }
+        // An un-delete waiting to be pushed has seen the tombstone it was
+        // made on: its row is its own (seq 0, like a create's), its base
+        // that tombstone's seq.
+        if known.as_ref().is_some_and(|r| r.seq == 0)
+            && self.store.pending(group_id, entry.id).is_some_and(|p| matches!(p.op, Op::Edit { base_seq, .. } if base_seq >= entry.seq))
+        {
             return;
         }
         if entry.deleted {
@@ -688,9 +733,16 @@ impl Syncer<'_> {
     /// them, with the envelope each entry carries. Parked writes stay
     /// out, and so do the writes that are held back (`Store::set_held`: a
     /// file not yet in the bucket) with the creates under them, whose
-    /// parent the server would not have.
-    fn batch(&self, group_id: Uuid) -> Vec<PushEntry> {
+    /// parent the server would not have. `quiet` picks the writes of the
+    /// types that wake nobody (`ObjectType::quiet`: positions), and
+    /// otherwise every other write: the two never share a push.
+    fn batch(&self, group_id: Uuid, quiet: bool) -> Vec<PushEntry> {
         let Some(group) = self.store.group(group_id) else { return Vec::new() };
+        // A delete names no type; the row it was made from does.
+        let quiet_write = |id: &Uuid, p: &Pending| match &p.op {
+            Op::Create { object_type, .. } | Op::Edit { object_type, .. } => object_type.quiet(),
+            Op::Delete { .. } => group.rows.get(id).and_then(|r| r.object_type).is_some_and(ObjectType::quiet),
+        };
         // How many creates stand between an entry and the first ancestor
         // the server already has; none when the entry or one of those
         // creates is held back.
@@ -712,7 +764,7 @@ impl Syncer<'_> {
         let mut batch: Vec<(usize, PushEntry)> = group
             .outbox
             .iter()
-            .filter(|(_, p)| p.invalid.is_none())
+            .filter(|(id, p)| p.invalid.is_none() && quiet_write(id, p) == quiet)
             .filter_map(|(id, p)| {
                 let (value, deleted) = match &p.op {
                     Op::Create { sealed, .. } | Op::Edit { sealed, .. } => (Some(sealed.clone()), false),
@@ -725,21 +777,36 @@ impl Syncer<'_> {
         batch.into_iter().map(|(_, entry)| entry).collect()
     }
 
-    /// Pushes the outbox, rebasing conflicts a few times. A batch refused
-    /// as behind the floor means the device is no holder: it starts over
-    /// and the outbox waits for the next sync. A write the server refuses
-    /// for good leaves the outbox and is said so ([`Event::Refused`]);
-    /// which refusals those are is [`Syncer::push`]'s to say.
+    /// Pushes the outbox, rebasing conflicts a few times: the writes that
+    /// wake the group's devices, then the quiet ones in pushes of their
+    /// own (`02-relay.md`, "Push": a quiet push wakes nobody, so a write
+    /// in one would wait for everyone's next sync). A batch refused as
+    /// behind the floor means the device is no holder: it starts over and
+    /// the outbox waits for the next sync. A write the server refuses for
+    /// good leaves the outbox and is said so ([`Event::Refused`]); which
+    /// refusals those are is [`Syncer::push`]'s to say.
     async fn push_outbox<R: Relay>(&mut self, relay: &R, group_id: Uuid, events: &mut Vec<Event>) -> Result<(), SyncError> {
-        for _ in 0..REBASE_ATTEMPTS {
-            let batch = self.batch(group_id);
-            if batch.is_empty() {
-                return Ok(());
+        for quiet in [false, true] {
+            if self.push_writes(relay, group_id, quiet, events).await? {
+                return self.join(relay, group_id, events).await;
             }
-            match self.push(relay, group_id, batch.clone(), events).await? {
-                Pushed::Settled => return Ok(()),
+        }
+        Ok(())
+    }
+
+    /// The writes of one kind (`quiet` or not), rebasing conflicts a few
+    /// times; whether the device was found no holder and threw the group
+    /// away.
+    async fn push_writes<R: Relay>(&mut self, relay: &R, group_id: Uuid, quiet: bool, events: &mut Vec<Event>) -> Result<bool, SyncError> {
+        for _ in 0..REBASE_ATTEMPTS {
+            let batch = self.batch(group_id, quiet);
+            if batch.is_empty() {
+                return Ok(false);
+            }
+            match self.push(relay, group_id, batch.clone(), quiet, events).await? {
+                Pushed::Settled => return Ok(false),
                 Pushed::Rebased => {}
-                Pushed::StartedOver => return self.join(relay, group_id, events).await,
+                Pushed::StartedOver => return Ok(true),
                 Pushed::Refused(e) if batch.len() == 1 => self.refuse(group_id, batch[0].id, &e.message, events),
                 Pushed::Refused(_) => {
                     // The batch was refused whole and the code does not say
@@ -752,16 +819,16 @@ impl Syncer<'_> {
                             // Went with its parent a moment ago.
                             continue;
                         }
-                        match self.push(relay, group_id, vec![entry], events).await? {
+                        match self.push(relay, group_id, vec![entry], quiet, events).await? {
                             Pushed::Settled | Pushed::Rebased => {}
-                            Pushed::StartedOver => return self.join(relay, group_id, events).await,
+                            Pushed::StartedOver => return Ok(true),
                             Pushed::Refused(e) => self.refuse(group_id, id, &e.message, events),
                         }
                     }
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// One push of one batch. Accepted writes become rows and leave the
@@ -786,9 +853,9 @@ impl Syncer<'_> {
     ///   session gone (the facade tells a group that is gone, and its
     ///   outbox stays with what the device holds of it), `not_found`.
     ///   Those come back as the error they are.
-    async fn push<R: Relay>(&mut self, relay: &R, group_id: Uuid, batch: Vec<PushEntry>, events: &mut Vec<Event>) -> Result<Pushed, SyncError> {
+    async fn push<R: Relay>(&mut self, relay: &R, group_id: Uuid, batch: Vec<PushEntry>, quiet: bool, events: &mut Vec<Event>) -> Result<Pushed, SyncError> {
         let mut sealed_by_id: BTreeMap<Uuid, Option<Vec<u8>>> = batch.iter().map(|e| (e.id, e.value.clone())).collect();
-        let (accepted, conflicts, head_seq) = match relay.push_objects(self.device_id, group_id, batch).await {
+        let (accepted, conflicts, head_seq) = match relay.push_objects(self.device_id, group_id, batch, quiet).await {
             Ok(PushResult::Accepted { accepted, conflicts, head_seq }) => (accepted, conflicts, head_seq),
             Ok(PushResult::BehindFloor { .. }) => {
                 self.store.start_over(group_id);
@@ -848,8 +915,8 @@ impl Syncer<'_> {
     /// Takes a write the server refused for good out of the outbox and
     /// leaves the row as the server has it: a create's row goes (and the
     /// creates under it with it: their parent never existed), an edit's
-    /// row was the server's all along, a person's delete gets its envelope
-    /// back. A delete the engine derived stays a tombstone on this device
+    /// row was the server's all along but an un-delete's, which gets its
+    /// tombstone back, a person's delete gets its envelope back. A delete the engine derived stays a tombstone on this device
     /// and is not reported: it was nobody's write, and the object is dead
     /// whoever pushes its tombstone.
     pub(crate) fn refuse(&mut self, group_id: Uuid, id: Uuid, reason: &str, events: &mut Vec<Event>) {
@@ -866,7 +933,14 @@ impl Syncer<'_> {
                     }
                 }
             }
-            Op::Edit { .. } => events.push(Event::Refused { id, reason: reason.to_owned(), op: pending.op }),
+            Op::Edit { base_seq, .. } => {
+                // An un-delete's row was its own (seq 0): the server's is the
+                // tombstone it was made on.
+                if let Some(row) = self.store.row(group_id, id).filter(|r| r.seq == 0).cloned() {
+                    self.store.put_row(group_id, id, Row { seq: *base_seq, deleted: true, value: None, ..row });
+                }
+                events.push(Event::Refused { id, reason: reason.to_owned(), op: pending.op })
+            }
             Op::Delete { base_seq, was: Some(value) } => {
                 let (object_type, parent_id) = self.store.row(group_id, id).map_or((None, None), |r| (r.object_type, r.parent_id));
                 self.store.put_row(group_id, id, Row { seq: *base_seq, deleted: false, value: Some(value.clone()), object_type, parent_id });
@@ -879,6 +953,21 @@ impl Syncer<'_> {
     fn resolve_conflict(&mut self, group_id: Uuid, c: Conflict, events: &mut Vec<Event>) -> Result<(), SyncError> {
         let Some(pending) = self.store.pending(group_id, c.id).cloned() else { return Ok(()) };
         let current = c.current;
+        if current.deleted
+            && let Op::Create { object_type, plain, sealed } | Op::Edit { object_type, plain, sealed, .. } = &pending.op
+            && object_type.strategy() == crate::schema::Strategy::PerUserSingleton
+        {
+            // A per-user singleton is its owner's alone and the later push
+            // wins it whole: a write that meets its tombstone (taken back
+            // on another of the owner's devices, a position cleared while
+            // this one held no tombstone of it) un-deletes it, on the
+            // tombstone's seq.
+            let (object_type, plain, sealed) = (*object_type, plain.clone(), sealed.clone());
+            let parent_id = Meta::decode(&plain).ok().and_then(|m| m.parent_id);
+            self.store.put_row(group_id, c.id, Row { seq: 0, deleted: false, value: Some(sealed.clone()), object_type: Some(object_type), parent_id });
+            self.store.put_pending(group_id, c.id, Pending { op: Op::Edit { object_type, base_seq: current.seq, base_plain: Vec::new(), plain, sealed }, attempts: pending.attempts + 1, invalid: None });
+            return Ok(());
+        }
         if current.deleted {
             let known = self.store.row(group_id, c.id).cloned();
             let (object_type, parent_id) = known.map_or((None, None), |r| (r.object_type, r.parent_id));

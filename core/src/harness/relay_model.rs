@@ -120,6 +120,8 @@ struct Inner {
     outage: bool,
     calls: u64,
     pulled: u64,
+    /// The objects of every quiet push that wrote, in order.
+    quiet: Vec<Vec<Uuid>>,
 }
 
 /// The model.
@@ -306,6 +308,12 @@ impl RelayModel {
         self.inner.lock().expect("no poison").pulled
     }
 
+    /// The objects of every quiet push that wrote, oldest first: what the
+    /// relay announced to no device.
+    pub fn quiet_pushes(&self) -> Vec<Vec<Uuid>> {
+        self.inner.lock().expect("no poison").quiet.clone()
+    }
+
     /// The wake-ups queued for a device, oldest first, taken.
     pub fn take_wakeups(&self, device_id: Uuid) -> Vec<Wakeup> {
         self.inner.lock().expect("no poison").wakeups.remove(&device_id).map(Vec::from).unwrap_or_default()
@@ -393,7 +401,7 @@ impl RelayModel {
 }
 
 impl Relay for RelayModel {
-    async fn push_objects(&self, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>) -> Result<PushResult, ApiError> {
+    async fn push_objects(&self, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>, quiet: bool) -> Result<PushResult, ApiError> {
         let mut inner = self.call()?;
         if objects.is_empty() {
             return Err(err(Code::InvalidArgument, "objects: empty batch"));
@@ -448,9 +456,15 @@ impl Relay for RelayModel {
         }
         if head_seq != head.head_seq {
             inner.heads.entry(group_id).or_default().head_seq = head_seq;
-            for d in inner.group_devices(group_id) {
-                if d != device_id {
-                    inner.wake(d, Wakeup::HeadAdvanced { group_id, head_seq });
+            // A quiet push (a position, `08-map.md`, L6) wakes nobody, as
+            // the relay sends no `GroupHeadAdvanced` for it.
+            if quiet {
+                inner.quiet.push(objects.iter().map(|o| o.id).collect());
+            } else {
+                for d in inner.group_devices(group_id) {
+                    if d != device_id {
+                        inner.wake(d, Wakeup::HeadAdvanced { group_id, head_seq });
+                    }
                 }
             }
         }
@@ -694,20 +708,24 @@ mod tests {
         m.register_device(d, u);
         m.register_device(d2, u);
         m.add_member(g, u, Role::Member);
-        assert_eq!(block_on(m.push_objects(d, g, vec![live(10, 0)])).unwrap(), PushResult::BehindFloor { evicted_through_seq: 0 }, "no row: not a holder");
+        assert_eq!(block_on(m.push_objects(d, g, vec![live(10, 0)], false)).unwrap(), PushResult::BehindFloor { evicted_through_seq: 0 }, "no row: not a holder");
         block_on(m.ack_seq(d, g, 0)).unwrap();
-        let r = block_on(m.push_objects(d, g, vec![live(10, 0), live(11, 0)])).unwrap();
+        let r = block_on(m.push_objects(d, g, vec![live(10, 0), live(11, 0)], false)).unwrap();
         assert!(matches!(r, PushResult::Accepted { ref accepted, head_seq: 2, .. } if accepted.len() == 2));
-        let r = block_on(m.push_objects(d, g, vec![live(10, 0)])).unwrap();
+        let r = block_on(m.push_objects(d, g, vec![live(10, 0)], false)).unwrap();
         assert!(matches!(r, PushResult::Accepted { ref conflicts, head_seq: 2, .. } if conflicts.len() == 1 && conflicts[0].current.seq == 1), "a stale base conflicts");
-        let r = block_on(m.push_objects(d, g, vec![PushEntry { id: Uuid::from_u128(10), value: None, base_seq: 1, deleted: true }])).unwrap();
+        let r = block_on(m.push_objects(d, g, vec![PushEntry { id: Uuid::from_u128(10), value: None, base_seq: 1, deleted: true }], false)).unwrap();
         assert!(matches!(r, PushResult::Accepted { head_seq: 3, .. }));
         assert_eq!(m.take_wakeups(d2).len(), 2, "the other device is woken per push that wrote");
         assert!(m.take_wakeups(d).is_empty(), "never the writer");
+        let r = block_on(m.push_objects(d, g, vec![live(12, 0)], true)).unwrap();
+        assert!(matches!(r, PushResult::Accepted { head_seq: 4, .. }), "a quiet push advances the head");
+        assert!(m.take_wakeups(d2).is_empty(), "and wakes nobody");
+        assert_eq!(m.quiet_pushes(), vec![vec![Uuid::from_u128(12)]]);
         let page = block_on(m.pull_changes(d, g, 0, 0)).unwrap();
-        assert_eq!(page.entries.iter().map(|e| (e.seq, e.deleted)).collect::<Vec<_>>(), vec![(2, false), (3, true)]);
-        assert_eq!(block_on(m.ack_seq(d, g, 4)).unwrap_err().code, Code::FailedPrecondition, "above the head");
-        block_on(m.ack_seq(d, g, 3)).unwrap();
+        assert_eq!(page.entries.iter().map(|e| (e.seq, e.deleted)).collect::<Vec<_>>(), vec![(2, false), (3, true), (4, false)]);
+        assert_eq!(block_on(m.ack_seq(d, g, 5)).unwrap_err().code, Code::FailedPrecondition, "above the head");
+        block_on(m.ack_seq(d, g, 4)).unwrap();
         assert_eq!(block_on(m.ack_seq(d, g, 2)).unwrap_err().code, Code::FailedPrecondition, "backwards");
         assert_eq!(block_on(m.ack_seq(d2, g, 3)).unwrap_err().code, Code::FailedPrecondition, "a first ack above 0");
     }
@@ -721,7 +739,7 @@ mod tests {
         m.add_member(g, u, Role::Admin);
         block_on(m.ack_seq(d, g, 0)).unwrap();
         block_on(m.ack_seq(d2, g, 0)).unwrap();
-        block_on(m.push_objects(d, g, vec![live(10, 0), live(11, 0)])).unwrap();
+        block_on(m.push_objects(d, g, vec![live(10, 0), live(11, 0)], false)).unwrap();
         block_on(m.ack_seq(d, g, 2)).unwrap();
         m.evict();
         assert_eq!(m.head(g), (2, 0), "d2 has not acked: nothing goes by ack");
@@ -730,7 +748,7 @@ mod tests {
         assert_eq!(m.head(g), (2, 1));
         assert_eq!(m.log(g).len(), 1);
         m.advance(WINDOW_MS + 1);
-        block_on(m.push_objects(d, g, vec![live(12, 0)])).unwrap();
+        block_on(m.push_objects(d, g, vec![live(12, 0)], false)).unwrap();
         m.evict();
         assert_eq!(m.head(g), (3, 2), "the old row went by age; the new one stays");
         assert_eq!(m.ack(g, d2), None, "d2 was below the floor and silent for the window: gone");
@@ -745,7 +763,7 @@ mod tests {
         m.register_device(d2, u);
         m.add_member(g, u, Role::Member);
         block_on(m.ack_seq(d, g, 0)).unwrap();
-        block_on(m.push_objects(d, g, vec![live(10, 0)])).unwrap();
+        block_on(m.push_objects(d, g, vec![live(10, 0)], false)).unwrap();
         block_on(m.ack_seq(d, g, 1)).unwrap();
         block_on(m.ack_seq(d2, g, 0)).unwrap();
         m.evict();

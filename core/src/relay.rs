@@ -171,8 +171,10 @@ pub struct PushHistoryResult {
 /// device; the caller's user is the session's.
 #[allow(async_fn_in_trait)] // the core's own seam: the engine and the two implementations are in step
 pub trait Relay {
-    /// One batch, one transaction.
-    async fn push_objects(&self, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>) -> Result<PushResult, ApiError>;
+    /// One batch, one transaction. A `quiet` batch wakes no device (the
+    /// positions of live location, `08-map.md`, L6): the head advances and
+    /// the next pull finds it.
+    async fn push_objects(&self, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>, quiet: bool) -> Result<PushResult, ApiError>;
     /// The rows after `since_seq`, at most `limit` (0 for the default page).
     async fn pull_changes(&self, device_id: Uuid, group_id: Uuid, since_seq: i64, limit: i32) -> Result<ChangeSet, ApiError>;
     /// The device holds the group through `seq`.
