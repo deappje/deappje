@@ -96,6 +96,18 @@ pub enum CoreError {
         /// The device.
         device_id: Uuid,
     },
+    /// An object a newer version of the app wrote, with fields this one
+    /// does not know: it is shown, never rewritten, so none of them is
+    /// lost (`01-architecture.md`, "Schemas and versions"). Refused before
+    /// the outbox; updating the app makes it editable.
+    NewerObject {
+        /// The object.
+        id: Uuid,
+        /// The schema version it was written in.
+        schema_version: u32,
+        /// The newest this core writes for its type.
+        supported_version: u32,
+    },
 }
 
 impl fmt::Display for CoreError {
@@ -111,6 +123,7 @@ impl fmt::Display for CoreError {
             CoreError::Link => f.write_str("not an invite link"),
             CoreError::Crypto { detail } => write!(f, "{detail}"),
             CoreError::Pin { device_id } => write!(f, "device {device_id} offers another key"),
+            CoreError::NewerObject { .. } => f.write_str("a newer version of the app wrote this: update the app to change it"),
         }
     }
 }
@@ -131,6 +144,7 @@ impl CoreError {
             CoreError::Link => "link",
             CoreError::Crypto { .. } => "crypto",
             CoreError::Pin { .. } => "pin",
+            CoreError::NewerObject { .. } => "newer_object",
         }
     }
 }
@@ -990,6 +1004,14 @@ impl Inner {
             Some("viewer") => Err(CoreError::Forbidden { reason: "a viewer reads only".into() }),
             _ => Ok(()),
         }
+    }
+
+    /// The schema version an object's row was written in, as its header
+    /// says; none without a live row (a create not pushed yet is this
+    /// core's own, at its own version).
+    fn stored_version(&self, group_id: Uuid, id: Uuid) -> Option<u32> {
+        let row = self.store.row(group_id, id).filter(|r| !r.deleted)?;
+        Some(crate::envelope::Envelope::peek(row.value.as_ref()?).ok()?.schema_version)
     }
 
     fn view(&self, group_id: Uuid, id: Uuid) -> Option<ObjectView> {
@@ -1895,6 +1917,13 @@ impl Core {
         }
         if author_owned(object_type) && current.author != user {
             return Err(CoreError::Forbidden { reason: format!("only its author edits a {object_type:?}") });
+        }
+        // An old reader never rewrites a newer object: the body it would
+        // write has none of the fields it does not know.
+        if let Some(schema_version) = inner.stored_version(group_id, id)
+            && !object_type.may_write(schema_version)
+        {
+            return Err(CoreError::NewerObject { id, schema_version, supported_version: object_type.schema().version });
         }
         body.validate().map_err(|e| CoreError::Invalid { reason: e.to_string() })?;
         let now = inner.now();

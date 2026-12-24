@@ -594,7 +594,7 @@ export interface PairingError extends Error {
 
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
-    kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin";
+    kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin" | "newer_object";
     code?: string;
 }
 "#;

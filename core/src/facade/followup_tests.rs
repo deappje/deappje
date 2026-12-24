@@ -8,6 +8,7 @@ use super::derived_tests::{ANNA, BOB, CARL, Device, NOON, api_code, two_in_a_gro
 use super::*;
 use crate::harness::{ModelServer, ServerPart, block_on};
 use crate::kratos::Identity;
+use crate::relay::Relay as _;
 use crate::shell::Secrets as _;
 
 fn post(text: &str) -> ObjectBody {
@@ -1084,4 +1085,62 @@ fn a_sync_says_what_kind_of_failure_stopped_each_part() {
     assert_eq!(kind(CoreError::Api { code: "permission_denied".into(), detail: "not a member".into() }), SyncFailureKind::Refused { code: "permission_denied".into(), detail: "not a member".into() });
     assert_eq!(kind(CoreError::NoKey { group_id: g }), SyncFailureKind::NoKey);
     assert_eq!(kind(CoreError::Crypto { detail: "did not open".into() }), SyncFailureKind::Other { detail: "did not open".into() });
+}
+
+// ---- An old reader does not rewrite a newer object ----
+
+/// A value a newer version of the app wrote: `body` at `schema_version`,
+/// with a field number this core does not know, pushed by `writer` as is.
+fn newer_vector(server: &ModelServer, writer: &Device, g: Uuid, object_type: ObjectType, schema_version: u32, body: Vec<crate::wire::Field>) -> Uuid {
+    let id = Uuid::from_u128(0x5EC0_0000 + u128::from(schema_version) + u128::from(object_type.number()) * 16);
+    let mut fields = Meta { parent_id: None, author: writer.user, authored_at: NOON, edited_at: NOON }.to_fields();
+    fields.extend(body);
+    fields.push(crate::wire::Field { number: 99, value: crate::wire::Value::Bytes(b"a field from the future".to_vec()) });
+    let inner = block_on(writer.core.inner.lock());
+    let (key_id, key) = inner.keyring.latest(g).expect("the writer holds the group");
+    let header = crate::envelope::Header { object_type: object_type.number(), schema_version, key_id };
+    let sealed = crate::envelope::Envelope::seal(key, g, id, header, &crate::wire::encode(&fields), &mut CoreRng::from_seed([schema_version as u8; 32])).encode();
+    let pushed = block_on(server.relay.push_objects(inner.device_id, g, vec![crate::relay::PushEntry { id, value: Some(sealed), base_seq: 0, deleted: false }], false)).unwrap();
+    assert!(matches!(pushed, crate::relay::PushResult::Accepted { ref accepted, .. } if accepted.len() == 1), "{pushed:?}");
+    id
+}
+
+#[test]
+fn an_old_reader_shows_a_newer_object_and_never_rewrites_it() {
+    let (server, a, b, g) = two_in_a_group();
+    // A photo at version 3 (this core writes 2) and a post at 2 (this
+    // core writes 1), both Anna's.
+    let photo = newer_vector(&server, &a, g, ObjectType::Photo, 3, Photo { width: 4, height: 3, caption: "from the future".into(), ..Default::default() }.to_fields());
+    let note = newer_vector(&server, &a, g, ObjectType::Post, 2, Post { text: "hello from the future".into() }.to_fields());
+    a.sync();
+    b.sync();
+
+    // Read as far as it is known, on both phones.
+    for device in [&a, &b] {
+        let shown = block_on(device.core.read_object(g, photo)).expect("a newer object is shown");
+        assert!(matches!(&shown.body, ObjectBody::Photo(p) if p.caption == "from the future" && p.width == 4), "{shown:?}");
+        assert!(matches!(block_on(device.core.read_object(g, note)).map(|v| v.body), Some(ObjectBody::Post(p)) if p.text == "hello from the future"));
+    }
+
+    // Never rewritten: refused before the outbox, typed, by the author too.
+    let edited = Photo { width: 4, height: 3, caption: "edited".into(), ..Default::default() };
+    let refused = block_on(b.core.edit_object(g, photo, ObjectBody::Photo(edited.clone())));
+    assert_eq!(refused, Err(CoreError::NewerObject { id: photo, schema_version: 3, supported_version: 2 }));
+    assert_eq!(refused.unwrap_err().kind(), "newer_object");
+    assert_eq!(block_on(a.core.edit_object(g, note, post("edited"))), Err(CoreError::NewerObject { id: note, schema_version: 2, supported_version: 1 }));
+    assert!(pending(&a, g).is_empty() && pending(&b, g).is_empty(), "no write reached the outbox");
+    let before = server.relay.log(g);
+    a.sync();
+    b.sync();
+    assert_eq!(server.relay.log(g), before, "the server holds what the newer app wrote");
+
+    // A deletion rewrites nothing and goes; an object at this core's own
+    // version is edited as ever.
+    block_on(b.core.delete_object(g, photo)).unwrap();
+    b.sync();
+    let mine = a.create(g, None, ObjectBody::Album(Album { title: "Now".into(), cover_photo_id: None }));
+    let current = a.create(g, Some(mine), ObjectBody::Photo(Photo { width: 1, height: 1, ..Default::default() }));
+    a.sync();
+    b.sync();
+    b.edit(g, current, ObjectBody::Photo(edited));
 }

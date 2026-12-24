@@ -885,6 +885,14 @@ mod tests {
     }
 
     #[test]
+    fn an_old_reader_writes_only_what_it_knows_all_of() {
+        assert!(ObjectType::Photo.may_write(1) && ObjectType::Photo.may_write(2));
+        assert!(!ObjectType::Photo.may_write(3), "a photo a newer app wrote");
+        assert!(ObjectType::TicketShare.may_write(2) && !ObjectType::TicketShare.may_write(3));
+        assert!(ObjectType::Post.may_write(1) && !ObjectType::Post.may_write(2));
+    }
+
+    #[test]
     fn a_position_needs_a_place_a_distance_and_its_times() {
         let here = Location { geo: Some(Geo { lat: 52.0, lng: 5.0 }), accuracy_m: 8.0, recorded_at: 10, until: 20 };
         assert!(here.validate().is_ok());
