@@ -788,7 +788,7 @@ impl Syncer<'_> {
     ///   Those come back as the error they are.
     async fn push<R: Relay>(&mut self, relay: &R, group_id: Uuid, batch: Vec<PushEntry>, events: &mut Vec<Event>) -> Result<Pushed, SyncError> {
         let mut sealed_by_id: BTreeMap<Uuid, Option<Vec<u8>>> = batch.iter().map(|e| (e.id, e.value.clone())).collect();
-        let (accepted, conflicts, head_seq) = match relay.push_objects(self.device_id, group_id, batch).await {
+        let (accepted, conflicts, head_seq) = match relay.push_objects(self.device_id, group_id, batch, false).await {
             Ok(PushResult::Accepted { accepted, conflicts, head_seq }) => (accepted, conflicts, head_seq),
             Ok(PushResult::BehindFloor { .. }) => {
                 self.store.start_over(group_id);

@@ -508,7 +508,7 @@ impl ModelServer {
                 let objects = r.objects.into_iter().map(|o| Ok(crate::relay::PushEntry { id: uuid(&o.id, "id")?, value: if o.deleted || o.value.is_empty() { None } else { Some(o.value) }, base_seq: o.base_seq, deleted: o.deleted })).collect::<Result<Vec<_>, ApiError>>()?;
                 let group_id = uuid(&r.group_id, "group_id")?;
                 let tombstones: Vec<Uuid> = objects.iter().filter(|o| o.deleted).map(|o| o.id).collect();
-                match self.relay.push_objects(uuid(&r.device_id, "device_id")?, group_id, objects).await? {
+                match self.relay.push_objects(uuid(&r.device_id, "device_id")?, group_id, objects, r.quiet).await? {
                     crate::relay::PushResult::BehindFloor { evicted_through_seq } => proto::PushObjectsResponse { behind_floor: true, evicted_through_seq, ..Default::default() }.encode(),
                     crate::relay::PushResult::Accepted { accepted, conflicts, head_seq } => {
                         // `storage` on `ObjectDeleted`: a tombstone's files go.

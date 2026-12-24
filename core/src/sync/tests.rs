@@ -272,7 +272,7 @@ fn deleting_a_parent_batches_the_children_and_a_late_child_is_dead() {
     let late = ids::random(&mut a.rng);
     let doc = Document::child_of(post, a.user, a.now, Comment { text: "late".into() });
     let sealed = a.syncer().seal(w.group, late, ObjectType::Comment, &doc.encode()).unwrap();
-    let pushed = block_on(w.model.push_objects(a.id, w.group, vec![crate::relay::PushEntry { id: late, value: Some(sealed), base_seq: 0, deleted: false }])).unwrap();
+    let pushed = block_on(w.model.push_objects(a.id, w.group, vec![crate::relay::PushEntry { id: late, value: Some(sealed), base_seq: 0, deleted: false }], false)).unwrap();
     assert!(matches!(pushed, crate::relay::PushResult::Accepted { ref accepted, .. } if accepted.len() == 1));
     let events = c.sync(&w.model, w.group);
     assert!(events.contains(&Event::Applied { id: late, seq: 7, deleted: true }), "{events:?}");
@@ -469,7 +469,7 @@ fn a_viewers_derived_delete_is_dropped_without_a_word() {
     };
     a.delete(w.group, post);
     a.sync(&w.model, w.group);
-    block_on(w.model.push_objects(c.id, w.group, vec![PushEntry { id: late, value: Some(sealed), base_seq: 0, deleted: false }])).unwrap();
+    block_on(w.model.push_objects(c.id, w.group, vec![PushEntry { id: late, value: Some(sealed), base_seq: 0, deleted: false }], false)).unwrap();
     w.model.add_member(w.group, b.user, Role::Viewer);
     // B applies the tombstone, then the comment: dead on arrival, and the
     // delete B derives is not B's to push.

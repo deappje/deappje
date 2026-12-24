@@ -336,11 +336,12 @@ fn history_request_of(r: proto::HistoryRequest) -> Result<HistoryRequest, ApiErr
 }
 
 impl<T: Transport> Relay for Connect<T> {
-    async fn push_objects(&self, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>) -> Result<PushResult, ApiError> {
+    async fn push_objects(&self, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>, quiet: bool) -> Result<PushResult, ApiError> {
         let request = proto::PushObjectsRequest {
             device_id: device_id.to_string(),
             group_id: group_id.to_string(),
             objects: objects.into_iter().map(|o| proto::PushEntry { id: o.id.to_string(), value: o.value.unwrap_or_default(), base_seq: o.base_seq, deleted: o.deleted }).collect(),
+            quiet,
         };
         let r: proto::PushObjectsResponse = self.unary("relay.v1.RelayService", "PushObjects", &request).await?;
         if r.behind_floor {
@@ -560,9 +561,9 @@ pub(crate) mod tests {
         t.proto(&proto::PullChangesResponse { entries: vec![proto::Entry { id: o.to_string(), value: vec![1, 2], seq: 3, deleted: false }], head_seq: 3, evicted_through_seq: 1, min_acked_seq: 0, has_min_acked_seq: false, more: true });
         t.proto(&proto::RequestHistoryResponse { request: Some(proto::HistoryRequest { id: String::new(), group_id: g.to_string(), requester_device: d.to_string(), from_seq: 1, to_seq: 5, status: "unfillable".into(), ..Default::default() }) });
         let c = Connect::new(t, "https://app.example");
-        let pushed = block_on(c.push_objects(d, g, vec![PushEntry { id: o, value: Some(vec![7]), base_seq: 0, deleted: false }])).unwrap();
+        let pushed = block_on(c.push_objects(d, g, vec![PushEntry { id: o, value: Some(vec![7]), base_seq: 0, deleted: false }], true)).unwrap();
         assert_eq!(pushed, PushResult::Accepted { accepted: vec![Accepted { id: o, seq: 9 }], conflicts: vec![Conflict { id: o, current: Entry { id: o, value: None, seq: 8, deleted: true } }], head_seq: 9 });
-        assert_eq!(block_on(c.push_objects(d, g, vec![])).unwrap(), PushResult::BehindFloor { evicted_through_seq: 5 });
+        assert_eq!(block_on(c.push_objects(d, g, vec![], false)).unwrap(), PushResult::BehindFloor { evicted_through_seq: 5 });
         let page = block_on(c.pull_changes(d, g, 0, 0)).unwrap();
         assert_eq!(page, ChangeSet { entries: vec![Entry { id: o, value: Some(vec![1, 2]), seq: 3, deleted: false }], head_seq: 3, evicted_through_seq: 1, min_acked_seq: None, more: true });
         let req = block_on(c.request_history(d, g, 1, 5, None)).unwrap();
@@ -570,6 +571,8 @@ pub(crate) mod tests {
         let sent = c.transport().sent();
         let first = proto::PushObjectsRequest::decode(&sent[0].body).unwrap();
         assert_eq!(first.objects[0], proto::PushEntry { id: o.to_string(), value: vec![7], base_seq: 0, deleted: false });
+        assert!(first.quiet, "a quiet push says so");
+        assert!(!proto::PushObjectsRequest::decode(&sent[1].body).unwrap().quiet);
     }
 
     #[test]

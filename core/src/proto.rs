@@ -33,6 +33,7 @@ message! {
         1 => device_id: String,
         2 => group_id: String,
         3 => objects: Vec<PushEntry>,
+        4 => quiet: bool,
     }
 }
 
