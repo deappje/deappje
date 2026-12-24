@@ -150,10 +150,13 @@ class FollowupsFeatureTest : HostCoreTest() {
         assertFalse(appB.state.value.offline)
         assertTrue(groupB().posts.none { it.pending })
 
-        // The relay down: the sync answers, with the group among what failed. The app is not offline, it says what failed.
+        // The relay down: the sync answers, with the group among what did not go, as out of reach. That is the
+        // offline state, not an error: what the phone holds stays on the screen and the write waits.
         world.server.setOutageOf(ServerPart.RELAY, true)
         appB.post("while the relay was down")
-        assertNotNull(appB.state.value.syncError)
+        assertTrue(appB.state.value.offline)
+        assertNull(appB.state.value.syncError)
+        assertNull(appB.state.value.notice)
         assertTrue(groupB().posts.first().pending)
         world.server.setOutageOf(ServerPart.RELAY, false)
         appB.refresh()

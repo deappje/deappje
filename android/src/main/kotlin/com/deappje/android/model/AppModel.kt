@@ -14,6 +14,8 @@ import uniffi.deappje_core.GroupView
 import uniffi.deappje_core.LoginStart
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.PendingRequestView
+import uniffi.deappje_core.SyncFailure
+import uniffi.deappje_core.SyncFailureKind
 import uniffi.deappje_core.SyncReport
 import uniffi.deappje_core.Uuid
 
@@ -383,8 +385,17 @@ class AppModel(
             // Before the lists are read again: the names of what is gone are still in them.
             report?.let(::noteGone)
             report?.let { noteRefused(it) }
-            val failed = report?.failed.orEmpty()
-            mutable.update { it.copy(offline = false, syncError = failed.takeIf { f -> f.isNotEmpty() }?.joinToString("; ")) }
+            // A part of the server out of reach is the offline state, as when none of it is: what the phone holds
+            // stays on the screen and what is written waits. Anything else that did not go is said.
+            val failures = report?.failures.orEmpty()
+            val names = mutable.value.groups.associate { it.view.id to it.name }
+            val said = failures.mapNotNull { describe(it, it.groupId?.let(names::get)) }.distinct()
+            mutable.update {
+                it.copy(
+                    offline = failures.any { f -> f.kind is SyncFailureKind.Unreachable },
+                    syncError = said.takeIf { s -> s.isNotEmpty() }?.joinToString(" "),
+                )
+            }
         }
         // The groups and the members come from the server when it answers and from what it last said when it does not.
         reloadLists()
@@ -572,7 +583,7 @@ class AppModel(
         private const val PERMISSION_DENIED = "permission_denied"
 
         fun describe(e: CoreException): String = when (e) {
-            is CoreException.Api -> "The server said ${e.code}: ${e.detail}"
+            is CoreException.Api -> if (e.code == UNAVAILABLE) "The server cannot be reached." else "The server said ${e.code}: ${e.detail}"
             is CoreException.NotSignedIn -> "Sign in first."
             is CoreException.NoKey -> "This device holds no key of that group yet."
             is CoreException.Invalid -> e.reason
@@ -583,6 +594,27 @@ class AppModel(
             is CoreException.Crypto -> e.detail
             is CoreException.Pin -> "Device ${e.deviceId} offers another key than before."
             is CoreException.NewerObject -> "A newer version of deappje wrote this. Update the app to change it."
+        }
+
+        /**
+         * A part of a sync that did not go, in plain words, with the group it
+         * was for; none for a server out of reach, which is the offline state
+         * and no error. Nothing was lost in any of them: what waits stays in
+         * the outbox.
+         */
+        fun describe(failure: SyncFailure, groupName: String?): String? {
+            val group = groupName ?: if (failure.groupId != null) "a group" else null
+            return when (val kind = failure.kind) {
+                is SyncFailureKind.Unreachable -> null
+                is SyncFailureKind.ServerFailed ->
+                    "The server ran into a problem" + group?.let { " with $it" }.orEmpty() + "; the app tries again by itself."
+                is SyncFailureKind.Refused ->
+                    "The server refused this phone" + group?.let { " in $it" }.orEmpty() + ": ${kind.detail.trimEnd('.')}."
+                is SyncFailureKind.NoKey ->
+                    "This phone has no key" + group?.let { " for $it" }.orEmpty() + " yet; a member's phone sends it once this one is approved."
+                is SyncFailureKind.Other ->
+                    "Syncing" + group?.let { " $it" }.orEmpty() + " did not work: ${kind.detail.trimEnd('.')}."
+            }
         }
     }
 }

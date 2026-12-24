@@ -27,6 +27,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.deappje_core.GroupView
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.SyncFailure
+import uniffi.deappje_core.SyncFailureKind
 
 /**
  * Feature suite, "Screens" (docs/01-deappje/03-testing.md): each screen's
@@ -220,7 +222,7 @@ class ScreensFeatureTest : HostCoreTest() {
         world.server.setOutage(true)
         appA.refresh()
         assertTrue(appA.state.value.offline)
-        assertTrue(appA.state.value.syncError, appA.state.value.syncError!!.contains("unavailable"))
+        assertEquals("The server cannot be reached.", appA.state.value.syncError)
         // What the phone holds stays on the screen, and no error is thrown at the person.
         assertEquals(listOf("Flaky"), appA.state.value.groups.map { it.name })
         assertNull(appA.state.value.notice)
@@ -266,5 +268,23 @@ class ScreensFeatureTest : HostCoreTest() {
         assertNull(cold.state.value.syncError)
         assertTrue(cold.state.value.group!!.posts.none { it.pending })
         assertEquals(3, cold.state.value.group!!.posts.size)
+    }
+
+    @Test
+    fun `F64 what a sync could not do, in words - each kind said plainly, a part of the server out of reach as the offline state`() {
+        val g = "20000000-0000-4000-8000-000000000001"
+        fun said(kind: SyncFailureKind, name: String? = "Family") = AppModel.describe(SyncFailure(g, kind), name)
+        // Out of reach is no error: the indicator says offline instead (F18 has it on the screen).
+        assertNull(said(SyncFailureKind.Unreachable))
+        assertEquals("The server ran into a problem with Family; the app tries again by itself.", said(SyncFailureKind.ServerFailed("panic in handler")))
+        assertEquals(
+            "The server refused this phone in Family: not a member of this group.",
+            said(SyncFailureKind.Refused("permission_denied", "not a member of this group")),
+        )
+        assertEquals("This phone has no key for Family yet; a member's phone sends it once this one is approved.", said(SyncFailureKind.NoKey))
+        assertEquals("Syncing Family did not work: the value did not open.", said(SyncFailureKind.Other("the value did not open.")))
+        // A group the phone has no name for yet, and a failure that is no group's.
+        assertEquals("The server ran into a problem with a group; the app tries again by itself.", said(SyncFailureKind.ServerFailed("x"), null))
+        assertEquals("The server ran into a problem; the app tries again by itself.", AppModel.describe(SyncFailure(null, SyncFailureKind.ServerFailed("x")), null))
     }
 }

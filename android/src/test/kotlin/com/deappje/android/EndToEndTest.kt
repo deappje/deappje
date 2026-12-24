@@ -14,6 +14,7 @@ import uniffi.deappje_core.GroupProfile
 import uniffi.deappje_core.ModelServer
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Post
+import uniffi.deappje_core.SyncFailure
 import uniffi.deappje_core.Uuid
 
 /**
@@ -57,7 +58,7 @@ class EndToEndTest : HostCoreTest() {
         assertTrue(a.readObject(g, post)!!.pending)
         var report = a.sync()
         assertTrue(report.toString(), report.changed.contains(g))
-        assertTrue(report.toString(), report.failed.isEmpty())
+        assertTrue(report.toString(), report.failures.isEmpty())
         assertFalse(a.readObject(g, post)!!.pending)
 
         // A's invite link, as the app would show it; B joins through it.
