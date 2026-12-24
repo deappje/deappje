@@ -5,6 +5,8 @@
 // is given; what those bytes are is decided here, before it sees them, so
 // the upload quality sets what every member gets.
 
+import { takenAt } from "./exif";
+
 /**
  * How a photo is uploaded, the same on every shell
  * (docs/01-deappje/07-shells.md, "What every shell writes the same"):
@@ -21,7 +23,7 @@ export const QUALITIES: Record<Quality, { label: string; resize?: { edge: number
 export const DEFAULT_QUALITY: Quality = "standard";
 
 /** What the setting says of its choices, wherever it is offered. */
-export const QUALITY_NOTE = "Standard and high resize a photo and encode it again before it is encrypted, which drops what the camera wrote into the file: where and when it was taken. Original uploads the file whole, with all of that in it.";
+export const QUALITY_NOTE = "Standard and high resize a photo and encode it again before it is encrypted, which drops what the camera wrote into the file, such as where it was taken; when it was taken is kept with the photo. Original uploads the file whole, with all of that in it.";
 
 export function isQuality(value: unknown): value is Quality {
   return typeof value === "string" && Object.hasOwn(QUALITIES, value);
@@ -58,6 +60,8 @@ export interface Prepared {
   height: number;
   /** The grid image, at most 64 KiB. */
   thumbnail: Uint8Array;
+  /** When it was taken, as the camera wrote it into the file as picked (`media/exif.ts`); absent when the file does not say. */
+  takenAtMs?: number;
 }
 
 /** The size that fits `edge` by `edge` with the same proportions; an image already inside it keeps its size. */
@@ -91,15 +95,20 @@ export async function thumbnail(picture: Picture): Promise<Uint8Array> {
  * high it is resized to the quality's longest edge (never enlarged) and
  * encoded again, which also drops what the camera wrote beside the
  * pixels. At original the file goes as it was picked, whole; it is still
- * decoded, for its size and its thumbnail.
+ * decoded, for its size and its thumbnail. When it was taken is read from
+ * the file as picked at every quality, as on Android: the value keeps it
+ * where a re-encoded file would not.
  */
 export async function prepare(file: Blob, quality: Quality, raster: Raster): Promise<Prepared> {
   const picture = await raster.decode(file);
   try {
+    const picked = new Uint8Array(await file.arrayBuffer());
+    const taken = takenAt(picked);
+    const when = taken === undefined ? {} : { takenAtMs: taken };
     const { resize } = QUALITIES[quality];
-    if (!resize) return { full: new Uint8Array(await file.arrayBuffer()), width: picture.width, height: picture.height, thumbnail: await thumbnail(picture) };
+    if (!resize) return { full: picked, width: picture.width, height: picture.height, thumbnail: await thumbnail(picture), ...when };
     const { width, height } = fit(picture.width, picture.height, resize.edge);
-    return { full: await picture.encode(width, height, resize.jpeg), width, height, thumbnail: await thumbnail(picture) };
+    return { full: await picture.encode(width, height, resize.jpeg), width, height, thumbnail: await thumbnail(picture), ...when };
   } finally {
     picture.close();
   }

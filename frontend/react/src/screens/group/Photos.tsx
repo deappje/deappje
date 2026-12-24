@@ -6,7 +6,7 @@ import { uploadQuality } from "../../media/quality";
 import { inlineImage } from "../../media/show";
 import { navigate, useLinkClick } from "../../router";
 import type { SectionProps } from "./data";
-import { Byline, Comments, Photo, PickPhotos, Reactions } from "./parts";
+import { Byline, Comments, Photo, PickPhotos, Reactions, when } from "./parts";
 
 /**
  * A group's photos: the albums with their covers, an album's photos, and
@@ -193,6 +193,7 @@ function OnePhoto({ ctx, album, photo }: { ctx: SectionProps; album: Typed<"Albu
         </a>
       </p>
       <Photo photo={photo} ctx={ctx} large />
+      {photo.body.fields.taken_at !== undefined && <p className="meta">Taken {when(photo.body.fields.taken_at)}</p>}
       {caption === undefined ? (
         <p className="text">{photo.body.fields.caption}</p>
       ) : (
