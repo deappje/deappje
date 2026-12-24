@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { SyncFailure, SyncReport } from "./core";
-import { failureWords, unreachable } from "./report";
+import { describeError, NEWER_OBJECT, type SyncFailure, type SyncReport } from "./core";
+import { failureWords, tell, unreachable } from "./report";
 
 // What a sync's report has to tell, in the browser's words: the typed
-// failures (SyncReport.failures).
+// failures (SyncReport.failures), a refused note's text, and the core's
+// refusal to rewrite an object a newer version of the app wrote.
 
 const G = "00000000-0000-4000-8000-000000000001";
 const H = "00000000-0000-4000-8000-000000000002";
@@ -49,3 +50,23 @@ describe("sync failures", () => {
   });
 });
 
+describe("a refused write", () => {
+  it("of a note says the note's text as the person had it, which its body of bytes cannot", () => {
+    const told = tell(
+      report({ writes_refused: [{ group_id: G, object_id: "n", write: "create", reason: "permission denied", body: { type: "NoteUpdate", fields: { update: [1, 2, 3], seq_hint: 0 } }, text: "tent\nstove" }] }),
+      nameOf,
+      1,
+    );
+    expect(told.map((n) => n.text)).toEqual(["What you wrote in Harbour was not accepted (permission denied), and is not there any more: “tent\nstove”"]);
+  });
+});
+
+describe("an object a newer version wrote", () => {
+  it("is refused in plain words: update the app to edit it", () => {
+    const refused = Object.assign(new Error("object 1 is schema version 3 and this core reads 2"), { name: "CoreError", kind: "newer_object" });
+    expect(describeError(refused)).toBe(NEWER_OBJECT);
+    expect(NEWER_OBJECT).toBe("This was changed in a newer version of deappje. Update the app to edit it: in a browser, reloading the page does that.");
+    // Any other refusal keeps the core's words.
+    expect(describeError(Object.assign(new Error("only its author edits a post"), { name: "CoreError", kind: "forbidden" }))).toBe("only its author edits a post");
+  });
+});

@@ -38,7 +38,8 @@ export function tell(report: SyncReport, nameOf: (groupId: string) => string, st
     add(`swept/${r.group_id}`, `${r.messages === 1 ? "A chat message" : `${r.messages} chat messages`} in ${nameOf(r.group_id)} had been there longer than the group keeps them, and ${r.messages === 1 ? "was" : "were"} deleted.`);
   }
   for (const w of report.writes_refused) {
-    const words = wordsOf(w.body);
+    // A note's writing is bytes in its body: the core gives the note's text with it.
+    const words = w.text?.trim() || wordsOf(w.body);
     // The write left the outbox and what the browser holds is what the server has: the words are kept here to be written again.
     add(`refused/${w.object_id}/${w.write}`, `${WRITES[w.write]} in ${nameOf(w.group_id)} was not accepted (${w.reason})${w.write === "delete" ? ": it is back." : words ? `, and is not there any more: “${words}”` : "."}`);
   }

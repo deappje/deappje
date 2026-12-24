@@ -45,9 +45,13 @@ export function isUnreachable(e: unknown): boolean {
   return core?.kind === "api" && core.code === "unavailable";
 }
 
-/** What to show for a failure. */
+/** What `describeError` says of an edit of an object a newer version of the app wrote, which this one would rewrite without what it does not know. */
+export const NEWER_OBJECT = "This was changed in a newer version of deappje. Update the app to edit it: in a browser, reloading the page does that.";
+
+/** What to show for a failure: the core's words, but in plain words where the core's are a code. */
 export function describeError(e: unknown): string {
   const core = asCoreError(e);
+  if (core?.kind === "newer_object") return NEWER_OBJECT;
   if (core) return core.message;
   return e instanceof Error ? e.message : String(e);
 }
