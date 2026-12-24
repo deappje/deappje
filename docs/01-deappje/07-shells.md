@@ -131,6 +131,14 @@ browser of another project being admitted to its bucket.
   supported_version }`, before the outbox (`kind` `newer_object` in the browser). The
   phones' exhaustive matches have a line for it already; the browser shows its message.
 
+**The browser's part of it is built** (2026-12-24): the members screen says who shares
+their position, how long ago it was taken and until when (`liveLocations`, read again at
+every sync and at the first share's end), in words until the map, never where and with no
+way to share; it reads `failures` instead of `failed` and shows `unreachable` as offline;
+an unreachable sign-in service is said as that, with a retry; a refused note's writing is
+told with its `text`; `newer_object` says to update the app. A photo's `taken_at` is read
+from the picked JPEG's EXIF before the resize, at every quality, as Android does.
+
 **Left in the core**, reported by the shells; none stops a screen:
 
 - No value says who last edited it, so the timeline names nobody for a ticked todo and
@@ -145,8 +153,10 @@ browser of another project being admitted to its bucket.
 
 **Left per shell:**
 
-- Web: a photo's `taken_at`; a kept file lives only as long as the tab; the
-  non-extractable key, OPFS and a worker still wait on the core's seams.
+- Web: `taken_at` from a JPEG only; a kept file lives only as long as the tab; the
+  non-extractable key, OPFS and a worker still wait on the core's seams. Its positions
+  scenario stands in for the phone, since the browser's core has no sharing call a test
+  could use.
 - Android: Compose is not rendered in tests (the model is tested, the preview APK is
   looked at); push has never met a real Firebase project.
 - iOS: no full-size photo is kept, so the phone can put back a ticket the bucket lost but

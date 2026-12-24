@@ -19,7 +19,7 @@ sends `/api/` to the app and `/.ory/` to Kratos. No image, no pod.
 | `//frontend/react:build` | the production bundle (`dist/`, the `.wasm` content-hashed under `dist/assets/`), the `static` artifact's content |
 | `//frontend/react:wasm` | the core's glue and `.wasm` from `//core:core_wasm`, as `src/wasm/` (generated, never committed) |
 | `//frontend/react:typecheck` | `tsc` over `src/`, tests included: Vite strips types without checking them, so this test is what fails on a type error |
-| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the QR, the calendar file, amounts, the timeline's wording), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them; the screens under jsdom, through the app's own routes) |
+| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the EXIF reader, the QR, the calendar file, amounts, the timeline's, the shared positions' and the sync failures' wording), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them, and the members screen's shared positions (`08-map.md`, L8); the screens under jsdom, through the app's own routes) |
 | `//frontend/react:start` | the dev server (`ibazel run //frontend/react:start`), `/api` proxied to an app on localhost:8080 and `/.ory` to a Kratos on localhost:4433 |
 
 ```sh
@@ -44,7 +44,8 @@ src/
     e2e.test.ts    two browsers over the wasm ModelServer
   media/
     image.ts       a picked image at the upload quality, its thumbnail within
-                   64 KiB; the canvas raster
+                   64 KiB, when it was taken; the canvas raster
+    exif.ts        when a picture was taken, from the EXIF of the JPEG as picked
     quality.ts     the upload quality: this browser's, and a group's own on top
     attach.ts      a photo or a file attached through the core (`attachFile`),
                    its name and type on the reference
@@ -60,7 +61,8 @@ src/
   router.ts        in-app navigation (no reload: a session-only key would be lost)
   sync.ts          sync on load, on focus and every 30 s while visible
   report.ts        what a sync's report asks of a shell: what is told, in words,
-                   and a file a holder is asked for
+                   what did not go (`failures`) in words, and a file a holder
+                   is asked for
   screens/         SignIn, Groups, Approvals, ThisBrowser, Join, Notices, Unread
     use.ts         useRead, useWrite, useDerived: what every screen reads, writes
                    and has the core derive through
@@ -68,7 +70,8 @@ src/
     group/         Group (the sections, the three pages, the group read for the
                    page that is shown: data.ts), Timeline (+ activity.ts), Chat,
                    Photos, Lists, Notes, Calendar (+ ics.ts), Polls, Money
-                   (+ Tickets, amounts.ts), Places, Members, Invite, Settings;
+                   (+ Tickets, amounts.ts), Places, Members (+ positions.ts),
+                   Invite, Settings;
                    parts.tsx is what several of them draw the same way
   Auth.tsx         Kratos's browser-flow pages (/auth/login, ...)
 ```
@@ -148,8 +151,15 @@ Does:
 - **Session and device**: sign in; register this browser as a `web`
   device; open without a network on what the browser holds, as who last
   signed in, saying it is not fresh (`knownSession`, `knownGroups`,
-  `knownMembers`); sync on load, on focus and every 30 seconds, and act on
-  what the sync reports. Approve pending key requests (fingerprint,
+  `knownMembers`); a sign-in service nobody answers for (`api`
+  `unavailable`) when the browser never heard who is signed in is said as
+  that, with "Try again", never as a failed login; sync on load, on focus
+  and every 30 seconds, and act on what the sync reports. What a sync
+  could not do is read from `failures`: a part of the server that could
+  not be reached (`unreachable`) is the offline state, like no network at
+  all, and every other kind is worded on the indicator's "sync failed".
+  An edit of something a newer version of deappje wrote (`newer_object`)
+  says to update the app. Approve pending key requests (fingerprint,
   platform, whether the invite vouches) or a device by its pasted pairing
   code; join by a pasted or opened invite link. "This browser" shows the
   fingerprint, the core's pairing code as a QR and as text to copy, the
@@ -183,8 +193,11 @@ Does:
   settled pool archived; settlements; ticket shares with their file);
   Map (the recommendations by category with comments and reactions, a
   position typed as coordinates; a list, no map yet).
-- **Members, invite, settings**: the members with roles, an admin's role
-  change and removal followed by a key rotation, the group's devices and
+- **Members, invite, settings**: the members with roles, who shares their
+  position now with how long ago it was taken and until when (the core's
+  `liveLocations`, read again at every sync and when the first share
+  ends; never where, and no way to share: phones share, the browser
+  shows), an admin's role change and removal followed by a key rotation, the group's devices and
   taking out one's own, a subgroup's members from the group above, one's
   own profile, leaving; an invite (an admin's) with its role, expiry and
   uses, the link, a QR of the link, copy and the share sheet; the group's
@@ -196,19 +209,23 @@ Does:
   on a canvas and encoded again as JPEG, which drops what the camera wrote
   into the file; at original the file goes as picked. The thumbnail is 320
   px on the longest edge and gives up quality, then size, to stay within
-  64 KiB. Files are attached through the core without a network and
+  64 KiB. When it was taken (`taken_at`) is read from the EXIF of the file
+  as picked, before it is resized, at every quality: DateTimeOriginal at
+  OffsetTimeOriginal when the file has it, in the browser's time zone when
+  not, as Android reads it; a file that does not say leaves it unset, and
+  a photo at full size says when it was taken. Files are attached through the core without a network and
   uploaded by the next sync; their reference carries their name and type.
   A file the bucket let go is asked for from the group's devices, and this
   browser puts back what it still holds the bytes of.
 - **What a sync has to tell** stands above the page until dismissed:
   messages a group no longer keeps, a write the server refused (with the
-  words that did not go), a dropped or unmergeable edit, a device's
-  changed key.
+  words that did not go; for a note, its text as the person had it), a
+  dropped or unmergeable edit, a device's changed key.
 
 Does not yet:
 
-- A photo's `taken_at`: it would be read from what the camera wrote into
-  the picked file, which the browser has no reader for here.
+- A photo's `taken_at` from anything but a JPEG (a PNG's or a WebP's
+  EXIF, a HEIC the browser hands over as it is): it is left unset.
 - The files this tab attached or fetched are held in memory only: a
   browser opened again supplies none of them, and the tickets one holds
   are not kept for a gate without a network. A full-size image needs the
@@ -222,7 +239,12 @@ Does not yet:
   storage seam truly synchronous).
 - No map in the Map section yet, by decision: no shell embeds a third
   party's map (`07-shells.md`). The list ships; the map comes with tiles
-  the project serves itself (`08-map.md`).
+  the project serves itself (`08-map.md`), and the members' positions
+  become its pins then. Until that, they are words on the members screen.
+- The positions scenario stands in for the phones: the browser's core has
+  no sharing calls and the suite's world holds no phone, so a test core
+  answers `liveLocations` as a sharing phone would make it. The core's
+  own rules for them are its F98.
 
 Two things the design asks for wait on the core's seams: a
 **non-extractable WebCrypto X25519 key** needs `DeviceKey::dh_bytes` to be
