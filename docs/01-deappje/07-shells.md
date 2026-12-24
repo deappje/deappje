@@ -53,6 +53,9 @@ Set on 2026-11-06 from the three first passes, which had each chosen differently
   the file whole, and the setting says so.
 - **Thumbnail**: 320 pixels on the longest edge, JPEG, the quality lowered and then the
   size until it is within 64 KiB. An avatar is made the same way.
+- **When a photo was taken** (`Photo.taken_at`): the picked file's EXIF `DateTimeOriginal`,
+  read before the resize at every quality, at its `OffsetTimeOriginal` when it has one and
+  in the device's time zone otherwise; unset when the file has none.
 - **Days**: an all-day event's `starts` is midnight UTC of its first day and its `ends`
   midnight UTC of the day after its last (one day: `ends` is `starts` plus a day), which
   is how a calendar file and the phones' own calendars count. A todo's due date and an

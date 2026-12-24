@@ -45,7 +45,10 @@ byte, by the rules every shell follows (`07-shells.md`, "What every shell
 writes the same"). Standard, the default, is 1600 pixels on the long side
 and High 2560; both are always written again as JPEG with the orientation
 applied. Original is the file as it was picked, whole, and the setting
-says so; when a picture was taken is read from an original only. The
+says so. When a picture was taken goes into the photo at every quality,
+read from the picked file before the resize: EXIF `DateTimeOriginal` at
+the file's `OffsetTimeOriginal`, in the phone's time zone when it has no
+offset, and nothing when it has no date (`Media.takenAt`). The
 thumbnail's long side is 320 pixels and it never weighs more than 64 KiB
 (written at a lower quality, then smaller, until it fits); a profile
 picture is made the same way. The file goes to the core with `attachFile`,

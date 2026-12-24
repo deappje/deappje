@@ -10,7 +10,7 @@ import XCTest
 /// A fixed image: every pixel from one linear congruential generator, so
 /// every run encodes the same picture. Noise is the hardest thing a JPEG
 /// can be asked to hold, which is what a byte budget should be tried on.
-func fixedImage(width: Int, height: Int, orientation: Int = 1, type: UTType = .jpeg, cameraNotes: Bool = false) -> Data {
+func fixedImage(width: Int, height: Int, orientation: Int = 1, type: UTType = .jpeg, cameraNotes: Bool = false, offset: String? = nil) -> Data {
     var pixels = [UInt8](repeating: 255, count: width * height * 4)
     var state: UInt32 = 20_261_105
     pixels.withUnsafeMutableBufferPointer { buffer in
@@ -32,7 +32,12 @@ func fixedImage(width: Int, height: Int, orientation: Int = 1, type: UTType = .j
     var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9, kCGImagePropertyOrientation: orientation]
     if cameraNotes {
         // What a camera writes beside the pixels: when, and where.
-        properties[kCGImagePropertyExifDictionary] = [kCGImagePropertyExifDateTimeOriginal: "2026:07:04 18:30:00"]
+        var exif: [CFString: Any] = [kCGImagePropertyExifDateTimeOriginal: "2026:07:04 18:30:00"]
+        // Newer cameras write the offset their clock was at beside it.
+        if let offset {
+            exif[kCGImagePropertyExifOffsetTimeOriginal] = offset
+        }
+        properties[kCGImagePropertyExifDictionary] = exif
         properties[kCGImagePropertyGPSDictionary] = [
             kCGImagePropertyGPSLatitude: 52.37, kCGImagePropertyGPSLatitudeRef: "N", kCGImagePropertyGPSLongitude: 4.9, kCGImagePropertyGPSLongitudeRef: "E",
         ]
@@ -105,25 +110,45 @@ final class MediaFeatureTests: XCTestCase {
         XCTAssertTrue(isJpeg(try Media.resized(tiff, quality: .standard).data))
 
         // Written again, a picture loses what the camera wrote into the
-        // file: where and when it was taken. The original keeps it, and
-        // only then does the photo say when it was taken.
+        // file: where and when it was taken. The original keeps it. When
+        // it was taken is read before the resize, so the photo says it at
+        // every quality, as every shell writes it.
         let fromCamera = fixedImage(width: 800, height: 600, cameraNotes: true)
         XCTAssertTrue(cameraNotes(of: fromCamera).place)
         XCTAssertEqual(cameraNotes(of: fromCamera).time, "2026:07:04 18:30:00")
+        // No offset in the file: the camera's wall clock in the phone's zone.
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = .current
+        let wallClock = try XCTUnwrap(local.date(from: DateComponents(year: 2026, month: 7, day: 4, hour: 18, minute: 30)))
+        let inThisZone = Int64(wallClock.timeIntervalSince1970 * 1000)
         for quality in [UploadQuality.standard, .high] {
             let stripped = try Media.prepare(fromCamera, quality: quality)
             XCTAssertFalse(cameraNotes(of: stripped.full).place, "\(quality)")
             XCTAssertNil(cameraNotes(of: stripped.full).time, "\(quality)")
-            XCTAssertNil(stripped.takenAtMs, "\(quality)")
+            XCTAssertEqual(stripped.takenAtMs, inThisZone, "\(quality)")
             XCTAssertFalse(cameraNotes(of: stripped.thumbnail).place)
             XCTAssertNil(cameraNotes(of: stripped.thumbnail).time)
         }
         let whole = try Media.prepare(fromCamera, quality: .original)
         XCTAssertEqual(whole.full, fromCamera)
-        XCTAssertNotNil(whole.takenAtMs)
+        XCTAssertEqual(whole.takenAtMs, inThisZone)
         XCTAssertFalse(cameraNotes(of: whole.thumbnail).place, "the thumbnail is always made anew")
+        // The phone's zone is what stands in: elsewhere, another instant.
+        XCTAssertEqual(Media.takenAt(fromCamera, timeZone: TimeZone(identifier: "UTC")!), 1_783_189_800_000)
+        XCTAssertEqual(Media.takenAt(fromCamera, timeZone: TimeZone(identifier: "America/New_York")!), 1_783_189_800_000 + 4 * 3_600_000)
+        // An offset in the file wins over the phone's zone, at every quality.
+        let withOffset = fixedImage(width: 800, height: 600, cameraNotes: true, offset: "+02:00")
+        for quality in [UploadQuality.standard, .high, .original] {
+            XCTAssertEqual(try Media.prepare(withOffset, quality: quality).takenAtMs, 1_783_189_800_000 - 2 * 3_600_000, "\(quality)")
+        }
+        XCTAssertEqual(Media.takenAt(withOffset, timeZone: TimeZone(identifier: "America/New_York")!), 1_783_189_800_000 - 2 * 3_600_000)
+        let behind = fixedImage(width: 80, height: 60, cameraNotes: true, offset: "-05:30")
+        XCTAssertEqual(Media.takenAt(behind), 1_783_189_800_000 + 5 * 3_600_000 + 30 * 60_000)
+        // An offset that is none leaves the phone's zone to stand in.
+        let garbled = fixedImage(width: 80, height: 60, cameraNotes: true, offset: "two hours")
+        XCTAssertEqual(Media.takenAt(garbled, timeZone: TimeZone(identifier: "UTC")!), 1_783_189_800_000)
         XCTAssertTrue(UploadQuality.original.detail.contains("where and when"), "the setting says so")
-        XCTAssertTrue(UploadQuality.standard.detail.contains("Leaves out where and when"))
+        XCTAssertTrue(UploadQuality.standard.detail.contains("leaves out where the picture was taken"))
 
         // A picture taken with the phone on its side (EXIF orientation 6)
         // comes out upright: tall, the orientation applied to the pixels.
