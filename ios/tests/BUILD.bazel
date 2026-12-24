@@ -177,6 +177,7 @@ ios_test(
     srcs = [
         "features/DerivedFeatureTests.swift",
         "features/FollowUpFeatureTests.swift",
+        "features/LiveLocationFeatureTests.swift",
         "features/MediaFeatureTests.swift",
         "features/MoreSectionsFeatureTests.swift",
         "features/PeopleFeatureTests.swift",

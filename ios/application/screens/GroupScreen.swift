@@ -10,6 +10,7 @@ public struct GroupScreen: View {
     @State private var screen: GroupScreenModel
     @State private var destination: Destination?
     @State private var newSubgroup = false
+    @State private var sharingLocation = false
     @Environment(\.dismiss) private var dismiss
 
     /// The screens about the group itself, reached from its menu.
@@ -32,6 +33,20 @@ public struct GroupScreen: View {
 
     private var holdsKeys: Bool {
         group?.holdsKeys ?? false
+    }
+
+    private var groupName: String {
+        model.groupNames[groupId] ?? "this group"
+    }
+
+    /// A member shares their position; a viewer writes nothing, so is
+    /// not offered it.
+    private var mayShareLocation: Bool {
+        holdsKeys && group?.role != "viewer"
+    }
+
+    private var sharing: Bool {
+        model.positions.isSharing(in: groupId)
     }
 
     public var body: some View {
@@ -70,6 +85,14 @@ public struct GroupScreen: View {
                             Button("Invite", systemImage: "person.badge.plus") { destination = .invite }
                         }
                         Button("Group settings", systemImage: "gearshape") { destination = .settings }
+                        if mayShareLocation {
+                            Button(sharing ? "Share my location until another time" : "Share my location", systemImage: "location") { sharingLocation = true }
+                            if sharing {
+                                Button("Stop sharing my location", systemImage: "location.slash") {
+                                    Task { await model.positions.stop(in: groupId) }
+                                }
+                            }
+                        }
                         if (screen.unread?.total ?? 0) > 0 {
                             Button("Mark everything as seen", systemImage: "checkmark.circle") {
                                 Task { await screen.markAllSeen() }
@@ -83,6 +106,15 @@ public struct GroupScreen: View {
                     Label("Group", systemImage: "ellipsis.circle")
                 }
             }
+        }
+        .confirmationDialog("Share your location with \(groupName)?", isPresented: $sharingLocation, titleVisibility: .visible) {
+            ForEach(PositionSharing.Length.allCases) { length in
+                Button(length.title) {
+                    Task { await model.positions.share(in: groupId, for: length) }
+                }
+            }
+        } message: {
+            Text("The members of \(groupName) see where this phone is, and how long ago it was there, until the end you pick. Nobody else does, the server included. You can stop it sooner.")
         }
         .sheet(isPresented: $newSubgroup) {
             TextSheet(title: "New subgroup", prompt: "Name", action: "Create", prose: true) { name in

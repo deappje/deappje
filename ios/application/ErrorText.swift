@@ -30,7 +30,40 @@ public enum ErrorText {
         case .Pin:
             return "A known device offers another key. Compare its code before going on."
         case .NewerObject:
-            return "A newer version of deappje wrote this. Update the app to change it."
+            return "This was changed in a newer version of deappje. Update the app to edit it."
+        }
+    }
+
+    /// What the sign-in screen says when the sign-in service cannot be
+    /// reached (`Api` with `unavailable` from the sign-in calls): nobody
+    /// answered, so nothing about the sign-in itself failed.
+    public static let signInUnreachable = "The sign-in service cannot be reached. Check that this phone is online, then try again."
+
+    /// One part of a sync that did not go, in words, for the group it was
+    /// in (nil when it was for no group). Nil for an unreachable server:
+    /// that is the offline state, which the footer says, not an error.
+    public static func describe(_ kind: SyncFailureKind, in group: String?) -> String? {
+        let place = group.map { " in \($0)" } ?? ""
+        switch kind {
+        case .unreachable:
+            return nil
+        case .serverFailed:
+            return "The server ran into a problem\(place)."
+        case let .refused(code, detail):
+            switch code {
+            case "permission_denied":
+                return group.map { "The server did not let this phone into \($0): you may no longer be a member." } ?? "The server did not let this phone in: you may have been signed out."
+            case "not_found":
+                return "The server no longer has something\(place) this phone asked for."
+            default:
+                let reason = detail.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+                return reason.isEmpty ? "The server refused something\(place)." : "The server refused something\(place): \(reason)."
+            }
+        case .noKey:
+            return group.map { "This phone has no key of \($0) yet. A member approves it, and it reads the group from then on." } ?? "This phone has no key of a group yet. A member approves it, and it reads the group from then on."
+        case let .other(detail):
+            let reason = detail.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            return reason.isEmpty ? "Something went wrong on this phone\(place)." : "Something went wrong on this phone\(place): \(reason)."
         }
     }
 

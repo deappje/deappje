@@ -95,6 +95,28 @@ public struct MembersView: View {
                     }
                 }
             }
+            // Only while someone shares: the screen is as it always was
+            // otherwise.
+            if !members.sharedPositions.isEmpty {
+            Section {
+                // Who, how long ago and until when: never the place itself
+                // until the map draws it on the project's own tiles.
+                ForEach(members.sharedPositions) { position in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(position.name, systemImage: "location.fill")
+                        Text(members.said(position))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("shared-position")
+                }
+            } header: {
+                Text("Sharing their location")
+            } footer: {
+                Text("A phone that stands still sends nothing new, so an older position can mean it has not moved.")
+            }
+            }
             if members.canAdd {
                 Section {
                     if members.candidates.isEmpty {

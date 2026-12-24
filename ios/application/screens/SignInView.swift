@@ -28,6 +28,18 @@ struct SignInView: View {
             .disabled(signingIn)
             .padding(.horizontal)
             ErrorBanner(message: model.lastError)
+            if model.signInRetry != nil {
+                // Nobody answered: trying again is the whole remedy.
+                Button("Try again", systemImage: "arrow.clockwise") {
+                    signingIn = true
+                    Task {
+                        await model.retrySignIn()
+                        signingIn = false
+                    }
+                }
+                .disabled(signingIn)
+                .accessibilityIdentifier("retry-sign-in")
+            }
             Text(Deployment.environment)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)

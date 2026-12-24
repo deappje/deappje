@@ -34,7 +34,7 @@ final class HistoryFeatureTests: XCTestCase {
         let a2 = try await world.phone(userA)
         let asked = try await a2.core.sync()
         XCTAssertEqual(asked.keysReceived, [])
-        XCTAssertEqual(asked.failed, [])
+        XCTAssertEqual(asked.failures, [])
         let listed = try await group(a2, g)
         XCTAssertEqual(listed, GroupView(id: g, parentGroupId: nil, holdsKeys: false, phase: "new", role: "admin"))
         let nothing = await a2.core.listObjects(groupId: g)
@@ -93,17 +93,17 @@ final class HistoryFeatureTests: XCTestCase {
         let early = await b.core.listObjects(groupId: g)
         XCTAssertEqual(early.map(\.kind), [.inviteSecret])
         let waiting = try await b.core.sync()
-        XCTAssertEqual(waiting.failed, [])
+        XCTAssertEqual(waiting.failures, [])
         phaseOfB = try await phase(b, g)
         XCTAssertEqual(phaseOfB, "catching_up")
 
         // A syncs: it serves the history; B's next sync makes it a holder.
         let served = try await a.core.sync()
-        XCTAssertEqual(served.failed, [])
+        XCTAssertEqual(served.failures, [])
         let done = try await b.core.sync()
         XCTAssertTrue(done.changed.contains(g))
         XCTAssertEqual(done.startedOver, [])
-        XCTAssertEqual(done.failed, [])
+        XCTAssertEqual(done.failures, [])
         phaseOfB = try await phase(b, g)
         XCTAssertEqual(phaseOfB, "holder")
         let seen = await b.core.listObjects(groupId: g)
@@ -183,7 +183,7 @@ final class HistoryFeatureTests: XCTestCase {
         // One sync of A serves both: the second request is covered by the
         // first, so one upload is one request served.
         let served = try await a.core.sync()
-        XCTAssertEqual(served.failed, [])
+        XCTAssertEqual(served.failures, [])
         XCTAssertEqual(served.historyServed, 1)
         for joiner in [b, c] {
             let done = try await joiner.core.sync()
@@ -223,7 +223,7 @@ final class HistoryFeatureTests: XCTestCase {
 
         let report = try await b.core.sync()
         XCTAssertEqual(report.startedOver, [g])
-        XCTAssertEqual(report.failed, [])
+        XCTAssertEqual(report.failures, [])
         var phaseOfB = try await phase(b, g)
         XCTAssertEqual(phaseOfB, "catching_up")
         // The window holds only the fresh row; the edit waits in the outbox.

@@ -151,7 +151,7 @@ public func newGroup(_ a: Phone, _ name: String) async throws -> Uuid {
     let g = try await a.core.createGroup(parentGroupId: nil)
     _ = try await a.core.createObject(groupId: g, parentId: nil, body: profile(name))
     let report = try await a.core.sync()
-    guard report.failed.isEmpty else { throw Unexpected("the new group's sync failed: \(report.failed)") }
+    guard report.failures.isEmpty else { throw Unexpected("the new group's sync failed: \(report.failures)") }
     return g
 }
 
@@ -189,7 +189,7 @@ public func addMember(_ a: Phone, _ b: Phone, _ g: Uuid, role: String = "member"
 /// `a2`, another device of `a`'s user, asks on its sync and `a` approves it.
 public func addOwnDevice(_ a: Phone, _ a2: Phone, _ g: Uuid) async throws {
     let asked = try await a2.core.sync()
-    guard asked.failed.isEmpty else { throw Unexpected("asking for keys failed: \(asked.failed)") }
+    guard asked.failures.isEmpty else { throw Unexpected("asking for keys failed: \(asked.failures)") }
     try await approve(a, a2)
     let report = try await a2.core.sync()
     guard report.keysReceived.contains(g) else { throw Unexpected("no key of \(g) after the approval: \(report)") }
@@ -199,7 +199,7 @@ public func addOwnDevice(_ a: Phone, _ a2: Phone, _ g: Uuid) async throws {
 public func syncAll(_ phones: Phone...) async throws {
     for phone in phones {
         let report = try await phone.core.sync()
-        guard report.failed.isEmpty else { throw Unexpected("a sync failed: \(report.failed)") }
+        guard report.failures.isEmpty else { throw Unexpected("a sync failed: \(report.failures)") }
     }
 }
 

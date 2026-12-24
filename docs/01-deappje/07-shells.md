@@ -53,6 +53,9 @@ Set on 2026-11-06 from the three first passes, which had each chosen differently
   the file whole, and the setting says so.
 - **Thumbnail**: 320 pixels on the longest edge, JPEG, the quality lowered and then the
   size until it is within 64 KiB. An avatar is made the same way.
+- **When a photo was taken** (`Photo.taken_at`): the picked file's EXIF `DateTimeOriginal`,
+  read before the resize at every quality, at its `OffsetTimeOriginal` when it has one and
+  in the device's time zone otherwise; unset when the file has none.
 - **Days**: an all-day event's `starts` is midnight UTC of its first day and its `ends`
   midnight UTC of the day after its last (one day: `ends` is `starts` plus a day), which
   is how a calendar file and the phones' own calendars count. A todo's due date and an
@@ -159,8 +162,14 @@ from the picked JPEG's EXIF before the resize, at every quality, as Android does
   could use.
 - Android: Compose is not rendered in tests (the model is tested, the preview APK is
   looked at); push has never met a real Firebase project.
-- iOS: no full-size photo is kept, so the phone can put back a ticket the bucket lost but
-  not a photo; push needs the entitlement a provisioning profile brings.
+- iOS: (2026-12-24) uses all of the core's new interface above: live location shared from a
+  group's menu for 15 minutes, an hour or 8 hours, with the notice and a Stop under every
+  screen, `CLLocationManager` in the background only while a share runs, and the others'
+  positions as text on the members screen until the map (F99); `failures` read by kind,
+  `unreachable` shown as offline; the sign-in service away said as such, with a retry; a
+  refused note's text; `NewerObject` in words. Left: no full-size photo is kept, so the phone
+  can put back a ticket the bucket lost but not a photo; push needs the entitlement a
+  provisioning profile brings; the background positioning was seen on the simulator only.
 - All three: a look on real phones. The camera, a scan between two devices, a real push,
   the share targets and how reactions look were seen on no hardware.
 

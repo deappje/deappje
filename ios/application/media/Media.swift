@@ -31,8 +31,8 @@ public enum UploadQuality: String, CaseIterable, Identifiable, Sendable {
     /// What the name means, and what goes with the picture.
     public var detail: String {
         switch self {
-        case .standard: "Up to 1600 pixels on the long side. Leaves out where and when the picture was taken."
-        case .high: "Up to 2560 pixels on the long side. Leaves out where and when the picture was taken."
+        case .standard: "Up to 1600 pixels on the long side. The file leaves out where the picture was taken; the photo still says when."
+        case .high: "Up to 2560 pixels on the long side. The file leaves out where the picture was taken; the photo still says when."
         case .original: "The file as it is, with everything the camera wrote into it: where and when the picture was taken included."
         }
     }
@@ -74,13 +74,15 @@ public enum Media {
     public static let thumbnailBudget = 64 * 1024
 
     /// A picked image at the upload quality, with its thumbnail. When the
-    /// picture was taken goes into the photo only with the original file,
-    /// which says it anyway.
+    /// picture was taken is read from the picked file, before the resize
+    /// drops what the camera wrote, so the photo says it at every quality
+    /// (docs/01-deappje/07-shells.md, "What every shell writes the same").
     public static func prepare(_ picked: Data, quality: UploadQuality) throws -> PreparedImage {
+        let takenAtMs = takenAt(picked)
         let (full, width, height) = try resized(picked, quality: quality)
         let kind = fileKind(full)
         return PreparedImage(
-            full: full, width: UInt32(width), height: UInt32(height), thumbnail: try thumbnail(picked), takenAtMs: quality == .original ? takenAt(picked) : nil,
+            full: full, width: UInt32(width), height: UInt32(height), thumbnail: try thumbnail(picked), takenAtMs: takenAtMs,
             name: "photo.\(kind.fileExtension)", mediaType: kind.mediaType
         )
     }
@@ -176,9 +178,11 @@ public enum Media {
         return out as Data
     }
 
-    /// When the picture says it was taken (EXIF `DateTimeOriginal`, read as
-    /// the device's time zone, which is what a camera writes).
-    private static func takenAt(_ picked: Data) -> Int64? {
+    /// When the picture says it was taken, as every shell reads it: EXIF
+    /// `DateTimeOriginal`, the camera's wall clock, at the offset it wrote
+    /// beside it (`OffsetTimeOriginal`) and, where it wrote none, in the
+    /// phone's time zone (`timeZone`). Nil when the file does not say.
+    public static func takenAt(_ picked: Data, timeZone: TimeZone = .current) -> Int64? {
         guard let source = CGImageSourceCreateWithData(picked as CFData, nil),
             let exif = properties(source)?[kCGImagePropertyExifDictionary] as? [CFString: Any],
             let text = exif[kCGImagePropertyExifDateTimeOriginal] as? String
@@ -186,6 +190,23 @@ public enum Media {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-        return formatter.date(from: text).map { Int64($0.timeIntervalSince1970 * 1000) }
+        let offset = (exif[kCGImagePropertyExifOffsetTimeOriginal] as? String).flatMap(offsetSeconds)
+        formatter.timeZone = offset.flatMap { TimeZone(secondsFromGMT: $0) } ?? timeZone
+        return formatter.date(from: text.trimmingCharacters(in: .whitespaces)).map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
+    }
+
+    /// An EXIF offset (`+02:00`, `-0530`, `+01`, `Z`) in seconds east of
+    /// UTC; nil for anything else, which leaves the phone's zone to stand in.
+    static func offsetSeconds(_ text: String) -> Int? {
+        let written = text.trimmingCharacters(in: .whitespaces)
+        if written == "Z" { return 0 }
+        guard let sign = written.first, sign == "+" || sign == "-" else { return nil }
+        let digits = written.dropFirst().replacingOccurrences(of: ":", with: "")
+        guard digits.count == 2 || digits.count == 4, digits.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(digits) else { return nil }
+        let hours = digits.count == 2 ? number : number / 100
+        let minutes = digits.count == 2 ? 0 : number % 100
+        guard hours <= 18, minutes < 60 else { return nil }
+        let seconds = hours * 3600 + minutes * 60
+        return sign == "-" ? -seconds : seconds
     }
 }

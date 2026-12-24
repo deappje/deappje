@@ -50,6 +50,9 @@ public final class AppModel: WakeUpTarget {
     /// The groups' calendars copied into the phone's own, where its
     /// person turned that on.
     public let calendarMirror: CalendarMirror
+    /// This phone's live location: the shares that run and the
+    /// positioning that follows them.
+    public let positions: PositionSharing
     public private(set) var state: State = .starting
     /// The groups, as the last `knownGroups` had them: from the server, or as this phone last heard them.
     public private(set) var groups: [GroupView] = []
@@ -145,13 +148,17 @@ public final class AppModel: WakeUpTarget {
     private var registered = false
     private let log = Logger(subsystem: "nl.deappje.app", category: "model")
 
-    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil, deviceCalendar: DeviceCalendar? = nil) {
+    /// `positionSource` is the phone's positioning (memory when none is
+    /// given), `clock` the one the core reads (the system's when none is).
+    public init(core: Core, browser: LoginBrowser, preferences: Preferences? = nil, pinned: Storage? = nil, deviceCalendar: DeviceCalendar? = nil, positionSource: PositionSource? = nil, clock: Clock? = nil) {
         let preferences = preferences ?? Preferences()
         self.core = core
         self.browser = browser
         self.preferences = preferences
         self.pinned = pinned ?? MemoryFiles()
         calendarMirror = CalendarMirror(core: core, device: deviceCalendar ?? MemoryDeviceCalendar(), preferences: preferences)
+        positions = clock.map { PositionSharing(core: core, source: positionSource ?? MemoryPositionSource(), clock: $0) } ?? PositionSharing(core: core, source: positionSource ?? MemoryPositionSource())
+        positions.sync = { [weak self] in await self?.sync() }
     }
 
     // MARK: Session
@@ -178,12 +185,48 @@ public final class AppModel: WakeUpTarget {
             }
         } catch {
             state = .signedOut
-            report(error)
+            if ErrorText.isOutage(error) {
+                // A session this phone never heard the owner of, and the
+                // sign-in service away: asking it again is the retry.
+                cannotReachSignIn(retry: .session)
+            } else {
+                report(error)
+            }
         }
+    }
+
+    /// What the sign-in screen tries again after the sign-in service could
+    /// not be reached: asking about the kept session, or the sign-in.
+    public enum SignInRetry: Equatable, Sendable {
+        case session
+        case login
+    }
+
+    /// Set while the sign-in service could not be reached: the screen says
+    /// so, never as a failed sign-in, and offers to try again.
+    public private(set) var signInRetry: SignInRetry?
+
+    /// Tries again what the sign-in service did not answer.
+    public func retrySignIn() async {
+        let retry = signInRetry
+        signInRetry = nil
+        lastError = nil
+        switch retry {
+        case .session:
+            await start()
+        case .login, nil:
+            await signIn()
+        }
+    }
+
+    private func cannotReachSignIn(retry: SignInRetry) {
+        signInRetry = retry
+        lastError = ErrorText.signInUnreachable
     }
 
     /// Sign in with Basable: the browser, then the code to the core.
     public func signIn() async {
+        signInRetry = nil
         do {
             let start = try await core.startLogin(returnTo: AppCore.loginReturnUrl)
             guard let url = URL(string: start.browserUrl) else { throw LoginError.badUrl(start.browserUrl) }
@@ -196,17 +239,25 @@ public final class AppModel: WakeUpTarget {
         } catch LoginError.cancelled {
             return
         } catch {
-            report(error)
+            if ErrorText.isOutage(error) {
+                cannotReachSignIn(retry: .login)
+            } else {
+                report(error)
+            }
         }
     }
 
     private func signedIn(_ identity: Identity, fresh: Bool, activate: Bool = true) async {
         state = .signedIn(userId: identity.id)
         sessionFresh = fresh
+        signInRetry = nil
         lastError = nil
         await register()
         registerForPush?()
         await loadGone()
+        // A share that ran when the app last stopped runs on, with the
+        // positioning, until its end.
+        await positions.refresh()
         if activate {
             await activated()
         }
@@ -256,6 +307,8 @@ public final class AppModel: WakeUpTarget {
     /// nobody is signed in, and the screens show nobody's groups.
     private func sessionEnded() async {
         deactivated()
+        // Nobody's position is sent for a session that is over.
+        await positions.stopAll()
         forget()
         lastError = ErrorText.describe(CoreError.NotSignedIn)
     }
@@ -275,11 +328,18 @@ public final class AppModel: WakeUpTarget {
         pending = []
         offline = false
         lastError = nil
+        positions.problem = nil
     }
 
-    /// Ends the session and forgets what the screens showed.
+    /// Ends the session and forgets what the screens showed. A share that
+    /// runs stops first, and its position is taken down while the session
+    /// still can (the core keeps a share across a sign-out).
     public func signOut() async {
         deactivated()
+        if !positions.shares.isEmpty {
+            await positions.stopAll()
+            await sync()
+        }
         // A signed-out phone is woken for nobody: the token is cleared
         // while the session still can (an empty token clears).
         try? await core.setPushToken(provider: "apns", token: "")
@@ -327,15 +387,17 @@ public final class AppModel: WakeUpTarget {
 
     /// One sync of everything, then the groups read again. An outage is the
     /// offline state, not an error: what was written stays in the core's
-    /// outbox for the next sync.
+    /// outbox for the next sync. So is a part of the server that could not
+    /// be reached while the rest answered (`SyncFailureKind.unreachable`);
+    /// any other failure is said in words, group by group.
     public func sync() async {
         guard case .signedIn = state else { return }
         guard await confirmSession() else { return }
         do {
             let report = try await core.sync()
-            offline = false
+            offline = report.failures.contains { $0.kind == .unreachable }
             await register()
-            lastError = report.failed.isEmpty ? nil : failureText(report.failed)
+            lastError = AppModel.failureText(report.failures.map { ($0.groupId, $0.kind) }, names: groupNames)
             for alert in report.pinAlerts {
                 log.error("device \(alert.deviceId) offers key \(alert.offered), pinned \(alert.pinned)")
             }
@@ -370,17 +432,24 @@ public final class AppModel: WakeUpTarget {
                 report(error)
             }
         }
+        // The shares follow whatever the sync did: one it ended at its end
+        // (`sharingEnded`), a group that is gone, a writer made a viewer.
+        await positions.refresh()
     }
 
     /// What the banner says when a sync went through for some groups and
-    /// not for others: that it is tried again, and under it the core's own
-    /// lines, each group by its name where the phone knows it (the core
-    /// names a group by its id).
-    private func failureText(_ failed: [String]) -> String {
-        var lines = failed
-        for (id, name) in groupNames {
-            lines = lines.map { $0.replacingOccurrences(of: id, with: name) }
+    /// not for others: that it is tried again, and under it a line per
+    /// kind of failure and group, the group by its name where the phone
+    /// knows it. Nil when nothing failed but the network, which the
+    /// offline note says.
+    public static func failureText(_ failures: [(groupId: Uuid?, kind: SyncFailureKind)], names: [Uuid: String]) -> String? {
+        var lines: [String] = []
+        for failure in failures {
+            let group = failure.groupId.map { names[$0] ?? "a group" }
+            guard let line = ErrorText.describe(failure.kind, in: group), !lines.contains(line) else { continue }
+            lines.append(line)
         }
+        guard !lines.isEmpty else { return nil }
         return (["Part of the last sync did not go through. It is tried again at the next one."] + lines).joined(separator: "\n")
     }
 
@@ -391,6 +460,27 @@ public final class AppModel: WakeUpTarget {
         return groupsFresh
             ? "Offline. What you write is kept and sent when the connection is back."
             : "Offline. This is what the phone last heard. What you write is kept and sent when the connection is back."
+    }
+
+    /// One line of the notice every screen shows while this phone shares
+    /// its position: the group, and when the share ends.
+    public struct SharingLine: Identifiable, Equatable, Sendable {
+        public let groupId: Uuid
+        /// The group's name, where the phone knows it.
+        public let groupName: String
+        public let text: String
+
+        public var id: Uuid { groupId }
+    }
+
+    /// The notice while this phone shares its position, a line per group;
+    /// empty when it shares nowhere.
+    public var sharingLines: [SharingLine] {
+        let now = positions.nowMs
+        return positions.shares.map { share in
+            let name = groupNames[share.groupId] ?? "a group"
+            return SharingLine(groupId: share.groupId, groupName: name, text: "Sharing your location with \(name) until \(PositionSharing.endText(share.untilMs, now: now)).")
+        }
     }
 
     /// What a sync did that is not on any screen by itself: said once, in
@@ -413,7 +503,9 @@ public final class AppModel: WakeUpTarget {
         }
         for refused in report.writesRefused {
             let name = await name(of: refused.groupId) ?? "a group"
-            notify(AppModel.sentence(for: refused, in: name), words: refused.body?.words)
+            // A note's writing is bytes only the core reads: the core
+            // hands the note's text beside it.
+            notify(AppModel.sentence(for: refused, in: name), words: refused.text ?? refused.body?.words)
         }
         // Another device asks for a file the server let go: where this
         // phone kept its own copy (a ticket its person holds), it puts the
@@ -447,6 +539,8 @@ public final class AppModel: WakeUpTarget {
     static func sentence(for refused: RefusedWrite, in group: String) -> String {
         let what: String
         switch (refused.write, refused.body) {
+        case _ where refused.text != nil, (_, .noteUpdate?):
+            what = "What you wrote in a note in \(group) was not sent, and is gone from the note on this phone."
         case let ("create", body?):
             what = "Your new \(body.noun) in \(group) was not sent, and is gone from this phone."
         case let ("edit", body?):
@@ -698,6 +792,7 @@ public final class AppModel: WakeUpTarget {
             try await core.deleteGroup(groupId: groupId)
             lastError = nil
             await loadGroups()
+            await positions.refresh()
             return true
         } catch {
             report(error)
@@ -716,6 +811,8 @@ public final class AppModel: WakeUpTarget {
             return false
         }
         preferences.goneGroups = []
+        // Every group went from this phone, and every share with it.
+        await positions.refresh()
         state = .signedOut
         groups = []
         groupNames = [:]
@@ -752,6 +849,8 @@ public final class AppModel: WakeUpTarget {
             try await core.leaveGroup(groupId: groupId)
             lastError = nil
             await loadGroups()
+            // A share there ended with the group.
+            await positions.refresh()
             return true
         } catch {
             report(error)

@@ -45,19 +45,20 @@ final class FollowUpFeatureTests: XCTestCase {
         let firstPhoto = try XCTUnwrap(timeline.photos(of: first).first)
         XCTAssertNil(modelA.lastError)
 
-        // The bucket down: a post with a photo is written all the same and
-        // the sync is no outage, but the file waits, and with it the photo
-        // that names it. The screen says part of the sync is tried again.
+        // The bucket down: a post with a photo is written all the same,
+        // but the file waits, and with it the photo that names it. A part
+        // of the server nobody reaches is the offline state (the core's
+        // `unreachable`), not an error: the footer says what is written is
+        // kept.
         world.server.setOutageOf(part: .bucket, outage: true)
         let second = try await timeline.post("While the bucket was down", photos: [picture])
         let waiting = try XCTUnwrap(timeline.photos(of: second).first)
-        XCTAssertFalse(modelA.offline)
+        XCTAssertTrue(modelA.offline)
+        XCTAssertTrue(modelA.groupsFresh)
+        XCTAssertEqual(modelA.offlineNote, "Offline. What you write is kept and sent when the connection is back.")
+        XCTAssertNil(modelA.lastError)
         XCTAssertEqual(waiting.pending, true)
         XCTAssertFalse(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
-        let said = try XCTUnwrap(modelA.lastError)
-        XCTAssertTrue(said.hasPrefix("Part of the last sync did not go through. It is tried again at the next one."), said)
-        XCTAssertTrue(said.contains("Flaky"), said)
-        XCTAssertFalse(said.contains(g), "the group by its name, not its id: \(said)")
         // A file that is there is not told gone while the bucket is down:
         // the photo says it could not be fetched, and nobody is asked.
         var fetchFailure: Error?
@@ -72,6 +73,7 @@ final class FollowUpFeatureTests: XCTestCase {
         // The bucket back: the next sync sends the file and the photo.
         world.server.setOutageOf(part: .bucket, outage: false)
         await modelA.sync()
+        XCTAssertFalse(modelA.offline)
         XCTAssertNil(modelA.lastError)
         XCTAssertTrue(world.server.hasBlob(key: "g/\(g)/o/\(waiting.id)/full"))
         await timeline.load()
@@ -84,7 +86,8 @@ final class FollowUpFeatureTests: XCTestCase {
         XCTAssertEqual(timeline.posts.first?.id, third)
         XCTAssertEqual(timeline.posts.first?.pending, true)
         XCTAssertTrue(modelA.groupsFresh)
-        XCTAssertTrue(modelA.offline || modelA.lastError != nil, "the screen says something is not through")
+        XCTAssertTrue(modelA.offline)
+        XCTAssertNil(modelA.lastError)
         world.server.setOutageOf(part: .relay, outage: false)
         await modelA.sync()
         XCTAssertFalse(modelA.offline)
@@ -193,7 +196,8 @@ final class FollowUpFeatureTests: XCTestCase {
         world.server.setOffline(offline: false)
 
         // A phone that never heard who its session is, and cannot ask, is
-        // nobody's: the sign-in screen, with the core's reason under it.
+        // nobody's: the sign-in screen, saying the sign-in service cannot
+        // be reached (never that a sign-in failed), with a retry.
         let (userC, _, _) = world.users()
         let c = try await world.phone(userC)
         world.server.signIn(token: "tok-never-answered", userId: userC)
@@ -202,12 +206,47 @@ final class FollowUpFeatureTests: XCTestCase {
         let unknown = await started(world.restarted(c))
         XCTAssertEqual(unknown.state, .signedOut)
         XCTAssertEqual(unknown.groupRows, [])
-        XCTAssertNotNil(unknown.lastError)
-        // Asked again with the server there, the same session signs in.
+        XCTAssertEqual(unknown.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(unknown.signInRetry, .session)
+        // Tried again while nobody answers: the same.
+        await unknown.retrySignIn()
+        XCTAssertEqual(unknown.state, .signedOut)
+        XCTAssertEqual(unknown.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(unknown.signInRetry, .session)
+        // Tried again with the server there, the same session signs in.
         world.server.setOffline(offline: false)
-        let known = await started(world.restarted(c))
-        XCTAssertEqual(known.state, .signedIn(userId: userC))
-        XCTAssertNil(known.lastError)
+        await unknown.retrySignIn()
+        unknown.deactivated()
+        XCTAssertEqual(unknown.state, .signedIn(userId: userC))
+        XCTAssertNil(unknown.lastError)
+        XCTAssertNil(unknown.signInRetry)
+    }
+
+    func testTheSignInServiceAwayIsNoFailedSignIn() async throws {
+        // Signed out, the sign-in service away: the screen says it cannot
+        // be reached and offers to try again; nothing says signing in failed.
+        let nobody = await started(world.anonymous())
+        XCTAssertEqual(nobody.screen, .signIn)
+        world.server.setOutageOf(part: .kratos, outage: true)
+        await nobody.signIn()
+        XCTAssertEqual(nobody.state, .signedOut)
+        XCTAssertEqual(nobody.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(nobody.signInRetry, .login)
+        XCTAssertFalse(nobody.lastError?.contains("failed") ?? true)
+        // The same with no network at all.
+        world.server.setOutageOf(part: .kratos, outage: false)
+        world.server.setOffline(offline: true)
+        await nobody.retrySignIn()
+        XCTAssertEqual(nobody.lastError, ErrorText.signInUnreachable)
+        XCTAssertEqual(nobody.signInRetry, .login)
+        // Back: the retry starts the sign-in again. The model server has no
+        // login flow, so this one fails as a sign-in, said as one, and no
+        // retry is offered for it.
+        world.server.setOffline(offline: false)
+        await nobody.retrySignIn()
+        XCTAssertNil(nobody.signInRetry)
+        let said = try XCTUnwrap(nobody.lastError)
+        XCTAssertTrue(said.hasPrefix("Signing in failed"), said)
     }
 
     func testF19AsLastHeard() async throws {
@@ -336,6 +375,71 @@ final class FollowUpFeatureTests: XCTestCase {
         XCTAssertEqual(timelineA.posts.first?.id, waits)
         XCTAssertEqual(timelineA.posts.first?.pending, false)
         XCTAssertEqual(modelA.notices, [])
+    }
+
+    func testF44ARefusedNoteSaysWhatItSaid() async throws {
+        let (a, b, g) = try await pair("Camping")
+        let modelB = await appModel(b)
+        let notesB = NotesModel(context: modelB.context(for: g))
+        let note = try await notesB.createNote(title: "Packing")
+        let editor = notesB.editor(for: note)
+        await editor.open()
+
+        // Written without a network while A makes B a viewer: the note's
+        // writing is refused for good, and the notice has the note's
+        // words, which the core hands beside the bytes it alone reads.
+        world.server.setOffline(offline: true)
+        editor.text = "Tent, stove, the big pan"
+        try await editor.save()
+        world.server.setOffline(offline: false)
+        try await a.core.setMemberRole(groupId: g, userId: b.userId, role: "viewer")
+        await modelB.sync()
+        XCTAssertNil(modelB.lastError)
+        let told = try XCTUnwrap(modelB.notices.first { $0.text.hasPrefix("What you wrote in a note in Camping was not sent") }, "\(modelB.notices)")
+        XCTAssertEqual(told.words, "Tent, stove, the big pan")
+    }
+
+    func testSyncFailuresInWords() throws {
+        let g = "20000000-0000-4000-8000-000000000001"
+        let h = "20000000-0000-4000-8000-000000000002"
+        let names = [g: "Camping"]
+        // Nobody reached is the offline state: nothing to say as an error.
+        XCTAssertNil(ErrorText.describe(.unreachable, in: "Camping"))
+        XCTAssertNil(AppModel.failureText([(g, .unreachable), (nil, .unreachable)], names: names))
+        XCTAssertNil(AppModel.failureText([], names: names))
+
+        // Every other kind in words, once per group and kind, each group by
+        // its name, never its id; an unreachable part among them says
+        // nothing.
+        let said = try XCTUnwrap(AppModel.failureText([
+            (g, .unreachable),
+            (g, .serverFailed(detail: "boom")),
+            (g, .serverFailed(detail: "boom again")),
+            (g, .refused(code: "permission_denied", detail: "not a member")),
+            (g, .refused(code: "not_found", detail: "no such group")),
+            (g, .refused(code: "invalid_argument", detail: "value too large.")),
+            (h, .noKey),
+            (g, .other(detail: "a value did not open")),
+            (nil, .refused(code: "failed_precondition", detail: "")),
+        ], names: names))
+        XCTAssertEqual(said.components(separatedBy: "\n"), [
+            "Part of the last sync did not go through. It is tried again at the next one.",
+            "The server ran into a problem in Camping.",
+            "The server did not let this phone into Camping: you may no longer be a member.",
+            "The server no longer has something in Camping this phone asked for.",
+            "The server refused something in Camping: value too large.",
+            "This phone has no key of a group yet. A member approves it, and it reads the group from then on.",
+            "Something went wrong on this phone in Camping: a value did not open.",
+            "The server refused something.",
+        ])
+        XCTAssertFalse(said.contains(g))
+        XCTAssertFalse(said.contains(h))
+    }
+
+    func testANewerObjectInWords() {
+        let error = CoreError.NewerObject(id: "20000000-0000-4000-8000-000000000003", schemaVersion: 3, supportedVersion: 2)
+        XCTAssertEqual(ErrorText.describe(error), "This was changed in a newer version of deappje. Update the app to edit it.")
+        XCTAssertEqual(error.kind, "newer_object")
     }
 
     func testF55AFileTheStorageNeverTakes() async throws {
