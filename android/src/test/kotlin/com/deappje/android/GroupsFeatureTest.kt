@@ -10,6 +10,7 @@ import org.junit.Test
 import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.GroupView
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.SyncFailure
 
 /** Feature suite, "Groups and membership" (docs/01-deappje/03-testing.md). */
 class GroupsFeatureTest : HostCoreTest() {
@@ -35,7 +36,7 @@ class GroupsFeatureTest : HostCoreTest() {
         assertSame(profile("Us", "the three of us"), pending.body)
         val report = a.core.sync()
         assertTrue(report.changed.contains(g))
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
         assertEquals(GroupView(g, null, true, "holder", "admin"), group(a, g))
         // The creator is an admin, holding key 1.
         val members = a.core.listMembers(g)
@@ -88,7 +89,7 @@ class GroupsFeatureTest : HostCoreTest() {
         val report = b.core.sync()
         assertEquals(listOf(g), report.keysReceived)
         assertTrue(report.changed.contains(g))
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
         assertEquals(GroupView(g, null, true, "holder", "member"), group(b, g))
         val seen = b.core.readObject(g, p)!!
         assertEquals(userA, seen.author)
@@ -120,7 +121,7 @@ class GroupsFeatureTest : HostCoreTest() {
         assertTrue(before.none { it.pending })
         val idle = b.core.sync()
         assertFalse(idle.changed.contains(g))
-        assertEquals(emptyList<String>(), idle.failed)
+        assertEquals(emptyList<SyncFailure>(), idle.failures)
         a.core.sync()
         assertTrue(ofType<ObjectBody.Post>(a, g).isEmpty())
 
@@ -133,7 +134,7 @@ class GroupsFeatureTest : HostCoreTest() {
         val p = post(b, g, "a viewer's post")
         assertTrue(b.core.readObject(g, p)!!.pending)
         val landed = b.core.sync()
-        assertEquals(emptyList<String>(), landed.failed)
+        assertEquals(emptyList<SyncFailure>(), landed.failures)
         assertTrue(landed.changed.contains(g))
         assertFalse(b.core.readObject(g, p)!!.pending)
         a.core.sync()
@@ -174,7 +175,7 @@ class GroupsFeatureTest : HostCoreTest() {
         // A2 receives the new generation and reads what A wrote under it.
         val rotated = a2.core.sync()
         assertEquals(listOf(g), rotated.keysReceived)
-        assertEquals(emptyList<String>(), rotated.failed)
+        assertEquals(emptyList<SyncFailure>(), rotated.failures)
         assertEquals(listOf("k/$g/1", "k/$g/2"), a2.storage.keys("k/$g/"))
         val seen = a2.core.readObject(g, after)!!
         assertEquals(userA, seen.author)
@@ -199,7 +200,7 @@ class GroupsFeatureTest : HostCoreTest() {
         assertEquals(listOf(userA), a.core.listMembers(g).map { it.userId })
         val report = b.core.sync()
         assertFalse(report.changed.contains(g))
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
         // What B wrote stays with the group.
         a.core.sync()
         assertEquals(userB, a.core.readObject(g, bp)?.author)
@@ -248,7 +249,7 @@ class GroupsFeatureTest : HostCoreTest() {
         a.core.sync()
         val rebased = b.core.sync()
         assertTrue(rebased.invalid.isEmpty())
-        assertEquals(emptyList<String>(), rebased.failed)
+        assertEquals(emptyList<SyncFailure>(), rebased.failures)
         a.core.sync()
         val merged = profile("Us two", "a description")
         assertSame(merged, a.core.readObject(g, pid)?.body)

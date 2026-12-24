@@ -15,6 +15,7 @@ import com.deappje.android.profile
 import com.deappje.android.syncAll
 import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
+import com.deappje.android.model.SignInStep
 import com.deappje.android.model.Stage
 import com.deappje.android.model.deletePost
 import com.deappje.android.model.editPost
@@ -27,6 +28,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.deappje_core.GroupView
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.ServerPart
+import uniffi.deappje_core.SyncFailure
+import uniffi.deappje_core.SyncFailureKind
 
 /**
  * Feature suite, "Screens" (docs/01-deappje/03-testing.md): each screen's
@@ -72,6 +76,70 @@ class ScreensFeatureTest : HostCoreTest() {
         signedIn.dismissNotice()
         signedIn.refresh()
         assertNull(signedIn.state.value.notice)
+    }
+
+    @Test
+    fun `F60 the sign-in service out of reach - said as such with a way to try again, never as a failed login`() = runBlocking {
+        // Starting the sign-in: nothing about the account is decided, so nothing is said to have failed.
+        val nobody = app(world.anonymous())
+        world.server.setOutageOf(ServerPart.KRATOS, true)
+        assertNull(nobody.signIn())
+        assertEquals(SignInStep.Start, nobody.state.value.signInUnreachable)
+        assertNull(nobody.state.value.notice)
+        // The phone's own network gone is the same.
+        world.server.setOutageOf(ServerPart.KRATOS, false)
+        world.server.setOffline(true)
+        assertNull(nobody.retrySignIn())
+        assertEquals(SignInStep.Start, nobody.state.value.signInUnreachable)
+        assertNull(nobody.state.value.notice)
+        // Reached, the service answers for itself, and the offer to try again goes. (The model server has no
+        // sign-in flow, so its answer is a failed sign-in, worded as one.)
+        world.server.setOffline(false)
+        assertNull(nobody.retrySignIn())
+        assertNull(nobody.state.value.signInUnreachable)
+        assertTrue(nobody.state.value.notice, nobody.state.value.notice!!.startsWith("Sign-in failed"))
+
+        // A session the sign-in service never answered for, asked at the start while it is out of reach: the
+        // sign-in screen says so and asks again when told to, and then the phone is in.
+        val (userA) = world.users()
+        val fresh = world.fresh(userA)
+        world.server.setOutageOf(ServerPart.KRATOS, true)
+        val cold = app(fresh)
+        assertEquals(Stage.SignIn, cold.state.value.stage)
+        assertEquals(SignInStep.Restore, cold.state.value.signInUnreachable)
+        assertNull(cold.state.value.notice)
+        world.server.setOutageOf(ServerPart.KRATOS, false)
+        cold.retrySignIn()
+        assertEquals(Stage.SignedIn, cold.state.value.stage)
+        assertEquals(userA, cold.state.value.userId)
+        assertNull(cold.state.value.signInUnreachable)
+    }
+
+    @Test
+    fun `F60 a session refused while the sign-in service is out of reach - the phone stays signed in on what it holds until the service says the session is over`() = runBlocking {
+        val (userA) = world.users()
+        val a = world.phone(userA)
+        val g = newGroup(a, "Kept")
+        val appA = app(a)
+        appA.open(Screen.Group(g))
+        appA.post("before the session ended")
+
+        // The server ends the session; the sync is refused, and the sign-in service, asked about it, cannot be
+        // reached. Nobody can say the session ended: what the phone holds stays, offline, and nothing is said.
+        world.server.signOut(a.secrets.getSecret("session_token")!!)
+        world.server.setOutageOf(ServerPart.KRATOS, true)
+        appA.refresh()
+        assertEquals(Stage.SignedIn, appA.state.value.stage)
+        assertTrue(appA.state.value.offline)
+        assertNull(appA.state.value.notice)
+        assertEquals(listOf("Kept"), appA.state.value.groups.map { it.name })
+        assertEquals(listOf("before the session ended"), appA.state.value.group!!.posts.map { it.text })
+
+        // At the next sync the service answers: the session is over, said once, and the sign-in is back.
+        world.server.setOutageOf(ServerPart.KRATOS, false)
+        appA.refresh()
+        assertEquals(Stage.SignIn, appA.state.value.stage)
+        assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("Your session has ended."))
     }
 
     @Test
@@ -220,7 +288,7 @@ class ScreensFeatureTest : HostCoreTest() {
         world.server.setOutage(true)
         appA.refresh()
         assertTrue(appA.state.value.offline)
-        assertTrue(appA.state.value.syncError, appA.state.value.syncError!!.contains("unavailable"))
+        assertEquals("The server cannot be reached.", appA.state.value.syncError)
         // What the phone holds stays on the screen, and no error is thrown at the person.
         assertEquals(listOf("Flaky"), appA.state.value.groups.map { it.name })
         assertNull(appA.state.value.notice)
@@ -266,5 +334,23 @@ class ScreensFeatureTest : HostCoreTest() {
         assertNull(cold.state.value.syncError)
         assertTrue(cold.state.value.group!!.posts.none { it.pending })
         assertEquals(3, cold.state.value.group!!.posts.size)
+    }
+
+    @Test
+    fun `F64 what a sync could not do, in words - each kind said plainly, a part of the server out of reach as the offline state`() {
+        val g = "20000000-0000-4000-8000-000000000001"
+        fun said(kind: SyncFailureKind, name: String? = "Family") = AppModel.describe(SyncFailure(g, kind), name)
+        // Out of reach is no error: the indicator says offline instead (F18 has it on the screen).
+        assertNull(said(SyncFailureKind.Unreachable))
+        assertEquals("The server ran into a problem with Family; the app tries again by itself.", said(SyncFailureKind.ServerFailed("panic in handler")))
+        assertEquals(
+            "The server refused this phone in Family: not a member of this group.",
+            said(SyncFailureKind.Refused("permission_denied", "not a member of this group")),
+        )
+        assertEquals("This phone has no key for Family yet; a member's phone sends it once this one is approved.", said(SyncFailureKind.NoKey))
+        assertEquals("Syncing Family did not work: the value did not open.", said(SyncFailureKind.Other("the value did not open.")))
+        // A group the phone has no name for yet, and a failure that is no group's.
+        assertEquals("The server ran into a problem with a group; the app tries again by itself.", said(SyncFailureKind.ServerFailed("x"), null))
+        assertEquals("The server ran into a problem; the app tries again by itself.", AppModel.describe(SyncFailure(null, SyncFailureKind.ServerFailed("x")), null))
     }
 }

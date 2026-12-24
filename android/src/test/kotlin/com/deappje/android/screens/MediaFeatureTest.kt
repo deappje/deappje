@@ -228,16 +228,18 @@ class MediaFeatureTest : HostCoreTest() {
         appB.openPhoto(seen.id)
         assertEquals(800 to 600, ImageIoCodec.decode(appB.state.value.group!!.photoFull!!)!!.let { it.width to it.height })
 
-        // With only the bucket down the file waits: the sync says so, the photo and what hangs under it stay pending,
-        // and a post written beside them lands.
+        // With only the bucket down the file waits: the sync says the bucket is out of reach, which is the offline
+        // state; the photo and what hangs under it stay pending, and a post written beside them lands.
         world.server.setOutageOf(ServerPart.BUCKET, true)
         appA.addPhotos(appA.state.value.group!!.posts.single().id, listOf(Picked(picked)))
         appA.post("words only")
         assertEquals(listOf(true, false), photos().map { it.pending }.sortedDescending())
         assertFalse(appA.state.value.group!!.posts.first { it.text == "words only" }.pending)
-        assertNotNull(appA.state.value.syncError)
+        assertTrue(appA.state.value.offline)
+        assertNull(appA.state.value.syncError)
         world.server.setOutageOf(ServerPart.BUCKET, false)
         appA.refresh()
+        assertFalse(appA.state.value.offline)
         assertNull(appA.state.value.syncError)
         assertTrue(photos().none { it.pending })
 

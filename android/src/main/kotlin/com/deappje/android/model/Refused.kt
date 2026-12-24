@@ -57,7 +57,8 @@ internal suspend fun AppModel.noteRefused(report: SyncReport) {
         // What went with a delete (the comments under a post) came back with it: the person deleted one thing, and is told of one.
         if (back?.parentId in undeleted) continue
         val body = refused.body ?: back?.body
-        val words = if (refused.write == "delete") null else body?.let(::words)?.takeIf { it.isNotBlank() }
+        // A note's writing is bytes no shell reads: the core gives the note's text with it, as the person had it.
+        val words = if (refused.write == "delete") null else (refused.text ?: body?.let(::words))?.takeIf { it.isNotBlank() }
         fun plain(text: String?) = text.orEmpty().replace(FIELD, ' ')
         preferences.set(
             REFUSED + refused.objectId + "/" + refused.write,

@@ -46,7 +46,7 @@ import java.time.format.FormatStyle
 fun SyncIndicator(state: UiState) {
     val text = when {
         state.offline -> "Offline. Showing what this phone holds; what you write goes out when the server is back."
-        state.syncError != null -> "Sync: ${state.syncError}"
+        state.syncError != null -> state.syncError
         else -> return
     }
     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {

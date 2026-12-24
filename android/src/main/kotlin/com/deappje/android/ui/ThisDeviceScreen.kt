@@ -65,6 +65,7 @@ fun ThisDeviceScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             SyncIndicator(state)
+            SharingNotice(state, run)
             Text("This device's code", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
             SelectionContainer { Text(state.fingerprint, style = MaterialTheme.typography.displaySmall) }
             Text(

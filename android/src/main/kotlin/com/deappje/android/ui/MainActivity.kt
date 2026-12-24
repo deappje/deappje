@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         returned(intent)
         setContent {
             DeappjeTheme {
-                DeappjeApp(graph.model, graph::run, onSignIn = ::signIn)
+                DeappjeApp(graph.model, graph::run, onSignIn = ::signIn, onRetrySignIn = ::retrySignIn)
             }
         }
         lifecycleScope.launch {
@@ -75,10 +75,15 @@ class MainActivity : ComponentActivity() {
 
     /** The core starts the flow; the browser it continues in is a Custom Tab. */
     private fun signIn() {
-        lifecycleScope.launch {
-            graph.model.signIn()?.let { url -> CustomTabsIntent.Builder().build().launchUrl(this@MainActivity, Uri.parse(url)) }
-        }
+        lifecycleScope.launch { graph.model.signIn()?.let(::browse) }
     }
+
+    /** The step of the sign-in the sign-in service could not be reached for, again; a new start goes on in the browser. */
+    private fun retrySignIn() {
+        lifecycleScope.launch { graph.model.retrySignIn()?.let(::browse) }
+    }
+
+    private fun browse(url: String) = CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url))
 
     private companion object {
         const val SYNC_INTERVAL_MS = 30_000L

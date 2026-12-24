@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.deappje.android.media.rememberPhotoSources
@@ -34,6 +35,7 @@ import com.deappje.android.model.removeMember
 import com.deappje.android.model.saveProfile
 import com.deappje.android.model.setProfilePicture
 import com.deappje.android.model.setRole
+import com.deappje.android.model.stopSharing
 import java.time.Month
 import java.time.format.TextStyle
 import java.util.Locale
@@ -51,8 +53,21 @@ fun MembersPage(state: UiState, group: GroupState, run: Run) {
     var leaving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var removingDevice by remember { mutableStateOf<DeviceRow?>(null) }
+    var sharing by remember { mutableStateOf(false) }
+    // This phone's share here, if it shares: its end can be moved (sharing again) or it can be stopped.
+    val shared = state.sharing.firstOrNull { it.groupId == group.id }
     Column(Modifier.fillMaxSize()) {
         Text("Members", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        if (state.canShare && group.canWrite) {
+            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (shared == null) {
+                    TextButton(onClick = { sharing = true }) { Text("Share my position") }
+                } else {
+                    TextButton(onClick = { sharing = true }) { Text("Change until when") }
+                    TextButton(onClick = { run { stopSharing(group.id) } }) { Text("Stop sharing") }
+                }
+            }
+        }
         if (group.members.isEmpty()) Empty("The member list comes from the server; it is not here yet.")
         LazyColumn(Modifier.weight(1f)) {
             items(group.members, key = { it.userId }) { member ->
@@ -62,6 +77,8 @@ fun MembersPage(state: UiState, group: GroupState, run: Run) {
                     supportingContent = {
                         Column {
                             Text(listOfNotNull(member.role, if (member.joinedAtMs > 0) "joined ${day(member.joinedAtMs)}" else null, member.birthday?.let { "birthday ${birthday(it)}" }).joinToString(" · "))
+                            // Until the map, a member's position is words: that they share, how long ago it was taken and until when.
+                            member.position?.let { Text(positionLine(it, member.me), color = MaterialTheme.colorScheme.tertiary) }
                             Row {
                                 if (member.me && group.canWrite) TextButton(onClick = { profile = member }) { Text("My profile") }
                                 if (group.isAdmin) {
@@ -131,6 +148,7 @@ fun MembersPage(state: UiState, group: GroupState, run: Run) {
         )
     }
     profile?.let { member -> ProfileDialog(member, state.busy, run) { profile = null } }
+    if (sharing) ShareDialog(group.name, { sharing = false }, run)
 }
 
 private fun birthday(b: Birthday): String {

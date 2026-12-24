@@ -9,6 +9,7 @@ import org.junit.Test
 import uniffi.deappje_core.GroupView
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Post
+import uniffi.deappje_core.SyncFailure
 
 /**
  * Feature suite, "A second device, history and the window"
@@ -37,7 +38,7 @@ class HistoryFeatureTest : HostCoreTest() {
         val a2 = world.phone(userA)
         val asked = a2.core.sync()
         assertEquals(emptyList<String>(), asked.keysReceived)
-        assertEquals(emptyList<String>(), asked.failed)
+        assertEquals(emptyList<SyncFailure>(), asked.failures)
         assertEquals(GroupView(g, null, false, "new", "admin"), a2.core.listGroups().first { it.id == g })
         assertTrue(a2.core.listObjects(g).isEmpty())
 
@@ -83,16 +84,16 @@ class HistoryFeatureTest : HostCoreTest() {
         assertTrue(b.core.listObjects(g).all { it.body is ObjectBody.InviteSecret })
         assertEquals(1, b.core.listObjects(g).size)
         val waiting = b.core.sync()
-        assertEquals(emptyList<String>(), waiting.failed)
+        assertEquals(emptyList<SyncFailure>(), waiting.failures)
         assertEquals("catching_up", phase(b, g))
 
         // A syncs: it serves the history; B's next sync makes it a holder.
         val served = a.core.sync()
-        assertEquals(emptyList<String>(), served.failed)
+        assertEquals(emptyList<SyncFailure>(), served.failures)
         val done = b.core.sync()
         assertTrue(done.changed.contains(g))
         assertEquals(emptyList<String>(), done.startedOver)
-        assertEquals(emptyList<String>(), done.failed)
+        assertEquals(emptyList<SyncFailure>(), done.failures)
         assertEquals("holder", phase(b, g))
         val seen = b.core.listObjects(g)
         for (p in posts) {
@@ -158,7 +159,7 @@ class HistoryFeatureTest : HostCoreTest() {
         // One sync of A serves both: the second request is covered by the
         // first, so one upload is one request served.
         val served = a.core.sync()
-        assertEquals(emptyList<String>(), served.failed)
+        assertEquals(emptyList<SyncFailure>(), served.failures)
         assertEquals(1u, served.historyServed)
         for (joiner in listOf(b, c)) {
             val done = joiner.core.sync()
@@ -196,7 +197,7 @@ class HistoryFeatureTest : HostCoreTest() {
 
         val report = b.core.sync()
         assertEquals(listOf(g), report.startedOver)
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
         assertEquals("catching_up", phase(b, g))
         // The window holds only the fresh row; the edit waits in the outbox.
         assertEquals(listOf(p3), b.core.listObjects(g).map { it.id })

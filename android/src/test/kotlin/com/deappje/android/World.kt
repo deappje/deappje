@@ -15,6 +15,7 @@ import uniffi.deappje_core.ModelServer
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.ObjectView
 import uniffi.deappje_core.Post
+import uniffi.deappje_core.SyncFailure
 import uniffi.deappje_core.Uuid
 
 // The feature suite's world (docs/01-deappje/03-testing.md, "Feature
@@ -135,7 +136,7 @@ suspend fun newGroup(a: Phone, name: String): Uuid {
     val g = a.core.createGroup(null)
     a.core.createObject(g, null, profile(name))
     val report = a.core.sync()
-    assertEquals(emptyList<String>(), report.failed)
+    assertEquals(emptyList<SyncFailure>(), report.failures)
     return g
 }
 
@@ -169,7 +170,7 @@ suspend fun addMember(a: Phone, b: Phone, g: Uuid, role: String = "member") {
 /** [a2], another device of [a]'s user, asks on its sync and [a] approves it. */
 suspend fun addOwnDevice(a: Phone, a2: Phone, g: Uuid) {
     val asked = a2.core.sync()
-    assertEquals(emptyList<String>(), asked.failed)
+    assertEquals(emptyList<SyncFailure>(), asked.failures)
     approve(a, a2)
     val report = a2.core.sync()
     assertTrue(report.toString(), report.keysReceived.contains(g))
@@ -178,7 +179,7 @@ suspend fun addOwnDevice(a: Phone, a2: Phone, g: Uuid) {
 suspend fun syncAll(vararg phones: Phone) {
     for (p in phones) {
         val report = p.core.sync()
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
     }
 }
 

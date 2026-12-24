@@ -12,6 +12,7 @@ import uniffi.deappje_core.Event
 import uniffi.deappje_core.InvalidWrite
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.Post
+import uniffi.deappje_core.SyncFailure
 
 /**
  * Feature suite, "Conflicts" (docs/01-deappje/03-testing.md): the rebase as
@@ -92,7 +93,7 @@ class ConflictsFeatureTest : HostCoreTest() {
         assertEquals(listOf(DroppedEdit(g, p)), report.editsDropped)
         assertTrue(report.changed.contains(g))
         assertTrue(report.invalid.isEmpty())
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
         assertNull(b.core.readObject(g, p))
         assertFalse(b.core.listObjects(g).any { it.id == p })
         // Nothing of it comes back: a further sync on either side changes nothing.
@@ -114,13 +115,13 @@ class ConflictsFeatureTest : HostCoreTest() {
         a.core.sync()
         val parked = b.core.sync()
         assertEquals(listOf(InvalidWrite(g, ev, "the event ends before it starts")), parked.invalid)
-        assertEquals(emptyList<String>(), parked.failed)
+        assertEquals(emptyList<SyncFailure>(), parked.failures)
         // Parked: B shows the merged result as pending; a further sync pushes
         // nothing of it (the report names it once, at the rebase).
         val shown = b.core.readObject(g, ev)!!
         assertTrue(shown.pending)
         assertEquals(base.copy(starts = 1500, ends = 1200), body<ObjectBody.Event>(shown).v1)
-        assertEquals(emptyList<String>(), b.core.sync().failed)
+        assertEquals(emptyList<SyncFailure>(), b.core.sync().failures)
         assertTrue(b.core.readObject(g, ev)!!.pending)
         a.core.sync()
         assertEquals(base.copy(starts = 1500), body<ObjectBody.Event>(a.core.readObject(g, ev)).v1)

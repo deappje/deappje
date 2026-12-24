@@ -9,6 +9,7 @@ import org.junit.Test
 import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.GroupView
 import uniffi.deappje_core.ObjectBody
+import uniffi.deappje_core.SyncFailure
 
 /**
  * Feature suite, "Session and device" (docs/01-deappje/03-testing.md): the
@@ -80,7 +81,7 @@ class SessionFeatureTest : HostCoreTest() {
         val report = again.core.sync()
         assertEquals(emptyList<String>(), report.keysReceived)
         assertEquals(emptyList<String>(), report.startedOver)
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
         post(again, g, "after the reopen")
         again.core.sync()
         assertEquals(3, again.core.listObjects(g).size)
@@ -123,7 +124,7 @@ class SessionFeatureTest : HostCoreTest() {
         world.server.setOutage(false)
         val report = a.core.sync()
         assertEquals(listOf(g), report.changed)
-        assertEquals(emptyList<String>(), report.failed)
+        assertEquals(emptyList<SyncFailure>(), report.failures)
         val landed = a.core.readObject(g, p)!!
         assertFalse(landed.pending)
         assertEquals("written offline", body<ObjectBody.Post>(landed).v1.text)

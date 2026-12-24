@@ -161,7 +161,15 @@ from the picked JPEG's EXIF before the resize, at every quality, as Android does
   scenario stands in for the phone, since the browser's core has no sharing call a test
   could use.
 - Android: Compose is not rendered in tests (the model is tested, the preview APK is
-  looked at); push has never met a real Firebase project.
+  looked at); push has never met a real Firebase project. Live location is built without
+  the map (2026-12-24, F99 passes): sharing for 15 minutes, an hour or 8 hours from a
+  group's Members page, the platform's `LocationManager` in a foreground service of type
+  location with its notification and Stop, the notice on every screen, and the others'
+  positions as words on Members (who, how long ago, until when, never where); the pins
+  wait for the map. It reads `failures`, no longer `failed`; words an unreachable sign-in
+  service as such, with a retry, and stays signed in while it cannot check a session; and
+  shows a refused note's text and `NewerObject` in plain words. A share the system ends
+  with the app behind the screen takes no fixes until the app is in view again.
 - iOS: (2026-12-24) uses all of the core's new interface above: live location shared from a
   group's menu for 15 minutes, an hour or 8 hours, with the notice and a Stop under every
   screen, `CLLocationManager` in the background only while a share runs, and the others'
