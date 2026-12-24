@@ -1001,3 +1001,52 @@ fn f44_a_write_the_server_refuses_for_good_leaves_the_outbox_and_is_told() {
     assert_eq!(report.writes_refused.iter().map(|r| r.write.as_str()).collect::<Vec<_>>(), vec!["delete", "delete"], "{report:?}");
     assert!(block_on(reopened.read_object(g, mine)).is_some() && block_on(reopened.read_object(g, reply)).is_some());
 }
+
+// ---- A singleton made again ----
+
+#[test]
+fn a_reaction_taken_back_and_given_again_is_there() {
+    let (server, a, b, g) = two_in_a_group();
+    let sunset = a.create(g, None, post("sunset"));
+    a.sync();
+    b.sync();
+    let reaction = |emoji: &str| ObjectBody::Reaction(Reaction { emoji: emoji.into() });
+    let r = b.create(g, Some(sunset), reaction("+1"));
+    b.sync();
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.sync();
+
+    // Given again while Bob holds the tombstone: an un-delete on its seq,
+    // not a create the tombstone drops.
+    assert_eq!(b.create(g, Some(sunset), reaction("heart")), r);
+    assert!(block_on(b.core.read_object(g, r)).is_some_and(|v| v.pending));
+    let report = b.sync();
+    assert!(report.edits_dropped.is_empty(), "{report:?}");
+    a.sync();
+    assert_eq!(block_on(a.core.read_object(g, r)).map(|v| v.body), Some(reaction("heart")));
+
+    // Taken back and given again once every device passed the tombstone,
+    // so Bob dropped it, while the server still holds it: the create meets
+    // the tombstone and goes again on its seq.
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.sync();
+    a.sync();
+    b.sync();
+    assert!(block_on(b.core.inner.lock()).store.row(g, r).is_none(), "Bob dropped the tombstone");
+    assert!(server.relay.log(g).iter().any(|e| e.id == r && e.deleted), "the server still has it");
+    b.create(g, Some(sunset), reaction("wave"));
+    let report = b.sync();
+    assert!(report.edits_dropped.is_empty(), "{report:?}");
+    a.sync();
+    assert_eq!(block_on(a.core.read_object(g, r)).map(|v| v.body), Some(reaction("wave")));
+
+    // Given and taken back before a sync: nothing goes, the tombstone stays.
+    block_on(b.core.delete_object(g, r)).unwrap();
+    b.sync();
+    b.create(g, Some(sunset), reaction("x"));
+    block_on(b.core.delete_object(g, r)).unwrap();
+    assert!(pending(&b, g).is_empty() && block_on(b.core.read_object(g, r)).is_none());
+    let before = server.relay.log(g);
+    b.sync();
+    assert_eq!(server.relay.log(g), before);
+}

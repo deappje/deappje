@@ -253,12 +253,28 @@ impl Syncer<'_> {
     }
 
     /// A new object: in the store at once, pushed at the next sync.
+    ///
+    /// An id the device knows deleted is un-deleted: a singleton made
+    /// again (a reaction after it was taken back, a position after its
+    /// sharing stopped). The write goes on the seq the server deleted it
+    /// at, which the relay takes as the client's call; on 0 it would meet
+    /// the tombstone and be dropped. A delete of it still in the outbox is
+    /// withdrawn the same way, on the seq it was made from.
     pub fn create(&mut self, group_id: Uuid, id: Uuid, object_type: ObjectType, plain: Vec<u8>) -> Result<(), SyncError> {
         let sealed = self.seal(group_id, id, object_type, &plain)?;
         let parent_id = Meta::decode(&plain).ok().and_then(|m| m.parent_id);
         self.store.ensure(group_id);
+        let deleted_at = match (self.store.pending(group_id, id).map(|p| &p.op), self.store.row(group_id, id)) {
+            (Some(Op::Delete { base_seq, .. }), _) => Some(*base_seq),
+            (None, Some(Row { deleted: true, seq, .. })) if *seq != 0 => Some(*seq),
+            _ => None,
+        };
         self.store.put_row(group_id, id, Row { seq: 0, deleted: false, value: Some(sealed.clone()), object_type: Some(object_type), parent_id });
-        self.store.put_pending(group_id, id, Pending { op: Op::Create { object_type, plain, sealed }, attempts: 0, invalid: None });
+        let op = match deleted_at {
+            Some(base_seq) => Op::Edit { object_type, base_seq, base_plain: Vec::new(), plain, sealed },
+            None => Op::Create { object_type, plain, sealed },
+        };
+        self.store.put_pending(group_id, id, Pending { op, attempts: 0, invalid: None });
         Ok(())
     }
 
@@ -312,6 +328,16 @@ impl Syncer<'_> {
                 self.store.remove_row(group_id, id);
                 continue;
             }
+            if row.seq == 0
+                && let Some(Pending { op: Op::Edit { base_seq, .. }, .. }) = self.store.pending(group_id, id)
+            {
+                // An un-delete not pushed yet is withdrawn: the server
+                // still has the tombstone it was made on.
+                let base_seq = *base_seq;
+                self.store.remove_pending(group_id, id);
+                self.store.put_row(group_id, id, Row { seq: base_seq, deleted: true, value: None, ..row });
+                continue;
+            }
             let (base_seq, was) = (row.seq, row.value.clone());
             self.store.put_row(group_id, id, Row { deleted: true, value: None, ..row });
             self.store.put_pending(group_id, id, Pending { op: Op::Delete { base_seq, was }, attempts: 0, invalid: None });
@@ -350,6 +376,14 @@ impl Syncer<'_> {
     fn apply_entry(&mut self, group_id: Uuid, entry: &Entry, events: &mut Vec<Event>) {
         let known = self.store.row(group_id, entry.id).cloned();
         if known.as_ref().is_some_and(|r| r.seq != 0 && r.seq >= entry.seq) {
+            return;
+        }
+        // An un-delete waiting to be pushed has seen the tombstone it was
+        // made on: its row is its own (seq 0, like a create's), its base
+        // that tombstone's seq.
+        if known.as_ref().is_some_and(|r| r.seq == 0)
+            && self.store.pending(group_id, entry.id).is_some_and(|p| matches!(p.op, Op::Edit { base_seq, .. } if base_seq >= entry.seq))
+        {
             return;
         }
         if entry.deleted {
@@ -879,6 +913,21 @@ impl Syncer<'_> {
     fn resolve_conflict(&mut self, group_id: Uuid, c: Conflict, events: &mut Vec<Event>) -> Result<(), SyncError> {
         let Some(pending) = self.store.pending(group_id, c.id).cloned() else { return Ok(()) };
         let current = c.current;
+        if current.deleted
+            && let Op::Create { object_type, plain, sealed } | Op::Edit { object_type, plain, sealed, .. } = &pending.op
+            && object_type.strategy() == crate::schema::Strategy::PerUserSingleton
+        {
+            // A per-user singleton is its owner's alone and the later push
+            // wins it whole: a write that meets its tombstone (taken back
+            // on another of the owner's devices, a position cleared while
+            // this one held no tombstone of it) un-deletes it, on the
+            // tombstone's seq.
+            let (object_type, plain, sealed) = (*object_type, plain.clone(), sealed.clone());
+            let parent_id = Meta::decode(&plain).ok().and_then(|m| m.parent_id);
+            self.store.put_row(group_id, c.id, Row { seq: 0, deleted: false, value: Some(sealed.clone()), object_type: Some(object_type), parent_id });
+            self.store.put_pending(group_id, c.id, Pending { op: Op::Edit { object_type, base_seq: current.seq, base_plain: Vec::new(), plain, sealed }, attempts: pending.attempts + 1, invalid: None });
+            return Ok(());
+        }
         if current.deleted {
             let known = self.store.row(group_id, c.id).cloned();
             let (object_type, parent_id) = known.map_or((None, None), |r| (r.object_type, r.parent_id));
