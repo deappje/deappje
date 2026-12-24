@@ -212,7 +212,7 @@ export interface SyncReport {
     started_over: string[];
     invalid: InvalidWrite[];
     pin_alerts: PinAlert[];
-    /** Groups where a sync failed, with why, as text; the rest went on. Read `failures` instead: this goes once the shells have moved. */
+    /** Groups where a sync failed, with why, as text; the rest went on. A line for a log, with the step that failed: what is shown is worded from `failures`. */
     failed: string[];
     /** What did not go, by group and kind: one per line of `failed`. */
     failures: SyncFailure[];

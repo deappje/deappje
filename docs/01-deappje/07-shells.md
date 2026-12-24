@@ -119,8 +119,12 @@ browser of another project being admitted to its bucket.
 - `SyncReport.failures`, one `SyncFailure { group_id?, kind }` per line of `failed`, the
   kind one of `unreachable`, `server_failed { detail }`, `refused { code, detail }`,
   `no_key` and `other { detail }`: a shell words a failure and shows `unreachable` as
-  offline. `failed` stays filled as before until every shell reads `failures`, and then
-  goes.
+  offline. Every shell reads `failures` now (2026-12-24); `failed` stays as the log line,
+  with the step that failed, and is shown nowhere.
+- `logout` ends every share the device runs: the share is forgotten at once and the
+  position's tombstone waits in the outbox for that person's next sync. The phones' own
+  stop and sync before signing out stay, so the position goes at once when the network
+  allows.
 - A sign-in service nobody answers for (the network, or a proxy's 502 to 504) is
   `CoreError::Api` with `unavailable`, as every other part of the server says it, and no
   longer `Login`: `start_login`, `finish_login`, `restore_session` and `known_session`.

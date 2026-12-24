@@ -110,8 +110,9 @@ at once. The positioning stops when the core's `sharing()` is empty: after
 a Stop, when a position or a sync reports the share ended (`ended`,
 `sharingEnded`), at the end itself (a wait for the nearest end syncs and
 looks again), after leaving a group or losing the right to write in it,
-and before a sign-out, which first takes the positions down (the core
-keeps a share across a sign-out). A permission refused, or taken back in
+and before a sign-out, which first takes the positions down (the core's
+`logout` ends every share too; the shell's stop and sync make the delete
+go at once). A permission refused, or taken back in
 Settings while sharing, leaves nothing shared and the notice says why.
 The members screen lists the others who share, from `liveLocations`. The
 seam is `PositionSource` (`platform/Positioning.swift`): `CoreLocationPositions`
