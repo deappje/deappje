@@ -399,6 +399,10 @@ pub struct RefusedWrite {
     /// screen can still show the words that did not go; none for a delete,
     /// and when the device can no longer read it.
     pub body: Option<ObjectBody>,
+    /// For a note's writing (a `note_update`, whose body is bytes no shell
+    /// reads), the note's text with it, as the person had it: the words a
+    /// screen shows for what did not go. None for any other write.
+    pub text: Option<String>,
 }
 
 /// A note open in an editor (`open_note`, `save_note_session`): the
@@ -894,7 +898,11 @@ impl Inner {
                         Op::Edit { object_type, plain, .. } => ("edit", body_of(*object_type, plain)),
                         Op::Delete { .. } => ("delete", None),
                     };
-                    report.writes_refused.push(RefusedWrite { group_id, object_id: id, write: write.to_owned(), reason, body });
+                    let text = match &op {
+                        Op::Create { object_type: ObjectType::NoteUpdate, plain, .. } => self.note_text_with(group_id, plain),
+                        _ => None,
+                    };
+                    report.writes_refused.push(RefusedWrite { group_id, object_id: id, write: write.to_owned(), reason, body, text });
                     changed = true;
                 }
                 SyncEvent::StartedOver => {
@@ -905,6 +913,15 @@ impl Inner {
             }
         }
         changed
+    }
+
+    /// A note's text with one `note_update` applied on what the device
+    /// holds of the note: what a refused session had made of it.
+    fn note_text_with(&mut self, group_id: Uuid, plain: &[u8]) -> Option<String> {
+        let update = Document::<NoteUpdate>::decode(plain).ok()?;
+        let mut doc = self.syncer().open_note(group_id, update.meta.parent_id?).ok()?;
+        doc.apply(&update.body.update).ok()?;
+        Some(doc.text())
     }
 
     /// The retention sweep of one group (the scope ledger's "Auto-delete

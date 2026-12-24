@@ -1144,3 +1144,30 @@ fn an_old_reader_shows_a_newer_object_and_never_rewrites_it() {
     b.sync();
     b.edit(g, current, ObjectBody::Photo(edited));
 }
+
+// ---- A refused note's writing, in words ----
+
+#[test]
+fn a_refused_note_update_says_what_the_note_said() {
+    let (_server, a, b, g) = two_in_a_group();
+    let note = a.create(g, None, ObjectBody::Note(Note { title: "Packing".into() }));
+    assert!(block_on(a.core.save_note(g, note, "tent\n".into())).unwrap());
+    a.sync();
+    b.sync();
+    // Bob writes while he is a member; he is a viewer by the time it goes.
+    assert!(block_on(b.core.save_note(g, note, "tent\nstove\n".into())).unwrap());
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    let refused: Vec<(&str, Option<&str>)> = report.writes_refused.iter().map(|r| (r.write.as_str(), r.text.as_deref())).collect();
+    assert_eq!(refused, vec![("create", Some("tent\nstove\n"))], "{report:?}");
+    assert!(matches!(report.writes_refused[0].body, Some(ObjectBody::NoteUpdate(_))));
+    assert_eq!(block_on(b.core.read_note(g, note)).unwrap(), "tent\n", "the note is as the server has it");
+
+    // Any other write says nothing more than its body.
+    block_on(a.core.set_member_role(g, BOB, "member".into())).unwrap();
+    b.sync();
+    b.create(g, None, post("soon a viewer's"));
+    block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
+    let report = b.sync();
+    assert!(report.writes_refused.len() == 1 && report.writes_refused[0].text.is_none(), "{report:?}");
+}

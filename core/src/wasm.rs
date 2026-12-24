@@ -297,6 +297,8 @@ export interface RefusedWrite {
     reason: string;
     /** What this device had written, for a create and an edit: the words that did not go. */
     body?: ObjectBody;
+    /** A note's writing (`NoteUpdate`, whose body is bytes) only: the note's text with it, as the person had it. */
+    text?: string;
 }
 
 /** A group this device holds rows or keys of that is not the user's any more. */
@@ -851,7 +853,7 @@ fn report_to_js(r: &SyncReport) -> Result<JsValue, JsValue> {
     let refused = Array::new();
     for w in &r.writes_refused {
         let body = w.body.as_ref().map(serialize).transpose()?;
-        refused.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("write", w.write.as_str()).set("reason", w.reason.as_str()).opt("body", body).done());
+        refused.push(&Obj::new().id("group_id", w.group_id).id("object_id", w.object_id).set("write", w.write.as_str()).set("reason", w.reason.as_str()).opt("body", body).opt("text", w.text.as_deref()).done());
     }
     let wanted = Array::new();
     for w in &r.files_wanted {
