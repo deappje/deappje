@@ -20,7 +20,7 @@ file under `k8s/` and `.github/workflows/` must keep.
   first, negative allowed) gates a wave on the previous wave's Deployments
   and StatefulSets being ready, its Jobs completed, and any custom resource
   that reports a `Ready` condition (a CNPG `Cluster`) being Ready; a failed
-  Job fails the deployment. This tree: CNPG operator + Cluster + the Kratos secret Job (-2), the kratos Database
+  Job fails the deployment. This tree: the network rules + CNPG operator + Cluster + the Kratos secret Job (-2), the kratos Database
   (-1), migrations + Kratos migration (0), app + Kratos + HTTPRoute (1).
 - **The frontend is the `static` artifact**, not a workload: the workflow
   uploads the site's files (`index.html` at the root) beside the rendered
@@ -44,7 +44,18 @@ file under `k8s/` and `.github/workflows/` must keep.
 - **Pod security is `restricted`**: non-root numeric users, no privilege
   escalation, all capabilities dropped, `RuntimeDefault` seccomp — as every
   manifest here already does. PVCs omit `storageClassName`; Services are
-  ClusterIP; a NetworkPolicy here would be inert.
+  ClusterIP.
+- **Pods reach each other only where a NetworkPolicy allows it**, also
+  inside one namespace: `k8s/network.yaml` (wave -2) has a policy per
+  workload for every connection the rendered pods make, the caller's egress
+  and the answerer's ingress. A pod you add, or a new connection, gets its
+  rules there on both sides. Open without a policy: visitors through the
+  HTTPRoute, DNS, the cluster's API, traces and metrics, the internet on
+  443, and the CloudNativePG operator to the database. A peer is a
+  `podSelector` or `namespaceSelector` of this environment; an `ipBlock` or
+  a rule without a peer is refused and fails the deployment. The Kratos
+  secret Job has no policy: it talks to the cluster's API only. The buckets
+  and the push services are the internet on 443.
 - **Sizing** is `.basable/config.yaml`, per environment, at the free-tier
   maximum for the organisation's first month; above it, a payment method is
   required.

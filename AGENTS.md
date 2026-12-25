@@ -70,7 +70,7 @@ Line Tools selected the link can fail against a newer SDK: select Xcode
 ## Deploy
 
 The platform deploys the `rendered-manifests` artifact the one workflow
-under `.github/workflows/` uploads, in apply waves: the CNPG operator and
+under `.github/workflows/` uploads, in apply waves: the network rules (`k8s/network.yaml`), the CNPG operator and
 cluster and the Kratos secret Job (-2; the gate waits for the Cluster's `Ready` condition), the
 kratos Database (-1), the migration Job and the
 Kratos migration Job (0), then the app, Kratos and the
