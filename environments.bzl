@@ -5,13 +5,21 @@ as `get_project` reports them. `//:environment` picks one at build time
 later changes nothing an installed app relies on, since the platform
 hostnames keep serving. The web client needs none of this: it is served
 from the environment itself and talks to its own origin.
+
+The platform moved every project's addresses off basable.com on
+2026-12-29: a preview is `<words>.basable.dev` and live is
+`<words>.basable.live`. An environment that was asleep then takes its new
+name at its next deploy, which for this project's preview is the first
+push of `dev` after 2026-10-31. The old preview name answers a browser
+with a redirect, which an app's API calls do not follow, so the apps name
+the new ones.
 """
 
 ENVIRONMENTS = {
-    "preview": "https://abandon-above-toss.preview.basable.com",
+    "preview": "https://abandon-above-toss.basable.dev",
     # The live environment has no deployment yet (get_project shows no
     # live_url); this is the platform's hostname for it.
-    "live": "https://abandon-above-toss.basable.com",
+    "live": "https://abandon-above-toss.basable.live",
 }
 
 def base_url(environment):

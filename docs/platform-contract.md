@@ -6,7 +6,8 @@ file under `k8s/` and `.github/workflows/` must keep.
 - **The platform deploys the `rendered-manifests` artifact the workflow
   uploads, and nothing else.** It never reads `k8s/` from the repository.
   A push to `dev` deploys the preview environment
-  (`*.preview.basable.com`), a push to `main` the live one. The
+  (`*.basable.dev`; `*.preview.basable.com` before 2026-12-29), a push
+  to `main` the live one (`*.basable.live`). The
   deployment waits on the newest workflow run for the commit, so the
   repository ships exactly ONE workflow file.
 - **A docs-only push deploys nothing.** The workflow ignores `docs/**` and
