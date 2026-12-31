@@ -16,6 +16,10 @@ load("//ios:defs.bzl", "IOS_ONLY", "MINIMUM_OS_VERSION", "TEST_HOST_ONLY", "ios_
 ios_test_runner(
     name = "keychain_runner",
     device_type = "iPhone 17",
+    # A runner is a Mac's tool, as the tests it runs are: without the gate
+    # `bazel test //...` on Linux (build.yaml's container) asked for
+    # rules_apple's Mac tools and stopped at analysis.
+    target_compatible_with = TEST_HOST_ONLY,
 )
 
 # The two Keychain tests run inside this empty app: the simulator's Keychain
