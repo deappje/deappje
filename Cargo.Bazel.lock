@@ -4,7 +4,7 @@
     "basable-protoc-gen-buffa 0.13.0",
     "connectrpc-codegen 0.10.0"
   ],
-  "checksum": "e33bb470dc430b150a1d3498ec97bbb7aa8913a5187c38a64c38f3e800a5e0be",
+  "checksum": "0b85962aeb6a907578bf3e3b8ccc9c325a89f4b71ab71b8382cb0dd43856ae6e",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -478,6 +478,12 @@
           {
             "id": "uuid 1.29.0",
             "target": "uuid"
+          }
+        ],
+        "deps_dev": [
+          {
+            "id": "tower 0.5.3",
+            "target": "tower"
           }
         ],
         "edition": "2024"
@@ -20597,7 +20603,8 @@
     "basable-processingobject-testkit 0.13.0",
     "basable-protoc-gen-buffa 0.13.0",
     "basable-testkit 0.13.0",
-    "connectrpc-codegen 0.10.0"
+    "connectrpc-codegen 0.10.0",
+    "tower 0.5.3"
   ],
   "workspace_members": {
     "api 0.1.0": "api",

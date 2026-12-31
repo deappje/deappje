@@ -93,8 +93,10 @@ async fn run() -> Result<(), BootError> {
     )));
     let api: &'static api::Api = router.api();
 
+    // The Connect services answer under /api (api::Api::connect_routes says
+    // why); the raw routes carry their own full paths.
     app.serve()
-        .connect(api.connect_router(router))
+        .raw(api.connect_routes(router))
         .raw(api.raw_routes(router))
         .auth(Validator::kratos(&cfg.kratos_public_url).public_prefixes(["/api/webhooks/"]))
         .components(router)

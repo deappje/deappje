@@ -46,6 +46,14 @@ impl Api {
         connect
     }
 
+    /// The Connect services as the server mounts them: under `/api`.
+    pub fn connect_routes<R>(&'static self, router: &'static R) -> axum::Router
+    where
+        R: interfaces::ApiRoutes + Send + Sync + 'static,
+    {
+        under_api(self.connect_router(router).into_axum())
+    }
+
     /// The raw (non-Connect) routes: inbound webhooks.
     pub fn raw_routes<R>(&'static self, router: &'static R) -> axum::Router
     where
@@ -55,10 +63,47 @@ impl Api {
     }
 }
 
+/// The services under `/api`, where every caller asks for them: the web
+/// client and the core post to `/api/<package>.<Service>/<Method>`
+/// (`core/src/connect.rs`), `k8s/httproute.yaml` sends `/api/` to the app,
+/// and the platform's gateway passes the path on as it is. A Connect router
+/// by itself answers at `/<package>.<Service>/<Method>`, so mounted bare it
+/// answered every call of a deployment with "method not found" (the first
+/// sign-in on live, 2026-12-31). The webhooks carry their own full paths.
+fn under_api(services: axum::Router) -> axum::Router {
+    axum::Router::new().nest("/api", services)
+}
+
 /// The error a step the agent has not filled in yet answers with, so the
 /// skeleton deploys green instead of panicking. `regex_search
 /// unimplemented_step` lists what is left.
 pub(crate) fn unimplemented_step(step: &'static str) -> AppError {
     tracing::warn!(step, "unimplemented step reached");
     AppError::unimplemented(step)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    use super::under_api;
+
+    async fn status(path: &str) -> StatusCode {
+        // A route shaped as a Connect router's are: `/<package>.<Service>/<Method>`.
+        let services = axum::Router::new().route("/device.v1.DeviceService/RegisterDevice", axum::routing::post(|| async { "ok" }));
+        let request = Request::post(path).body(Body::empty()).expect("request");
+        under_api(services).oneshot(request).await.expect("infallible").status()
+    }
+
+    #[tokio::test]
+    async fn a_service_answers_under_api_as_every_client_asks() {
+        assert_eq!(status("/api/device.v1.DeviceService/RegisterDevice").await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_service_does_not_answer_at_the_root() {
+        assert_eq!(status("/device.v1.DeviceService/RegisterDevice").await, StatusCode::NOT_FOUND);
+    }
 }

@@ -23,3 +23,7 @@ chrono = { workspace = true }
 proto = { path = "../crates/proto" }
 messages = { path = "../crates/messages" }
 interfaces = { path = "../crates/interfaces" }
+
+[dev-dependencies]
+# The test of the /api mount sends one request through the router.
+tower = { workspace = true, features = ["util"] }
