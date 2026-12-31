@@ -191,7 +191,7 @@ limits) were shown by its preview deploy.
 
 | # | What | State |
 |---|---|---|
-| P1 | `basable-maps`: the repository, its Basable project with object storage, the tool and a first planet build published, the fonts, icons and presets, the crate released | holds on preview, for the Netherlands; planned in the platform's repository, `docs/todo/basable-maps-plan.md` (2026-11-06). The repository is public at github.com/basable/basable-maps since 2026-12-26 and is a Basable project of its own, `abandon-above-tray`. Its preview was deployed on 2026-12-26 and publishes the Netherlands only (256 cells, build 20261226), with the fonts, icons, looks and regions. Not yet, on 2026-12-31: a live environment that serves the planet (the promotion to live and the first planet run are being started that day). Not yet either: the crate released as a package (`publish = false` in its `Cargo.toml`), so deappje takes it from the public repository; deappje has no dependency on it yet. The addresses are under the table. |
+| P1 | `basable-maps`: the repository, its Basable project with object storage, the tool and a first planet build published, the fonts, icons and presets, the crate released | holds on preview, for the Netherlands; planned in the platform's repository, `docs/todo/basable-maps-plan.md` (2026-11-06). The repository is public at github.com/basable/basable-maps since 2026-12-26 and is a Basable project of its own, `abandon-above-tray`. Its preview was deployed on 2026-12-26 and publishes the Netherlands only (256 cells; build 20261231 since its deploy of 2026-12-31, with 20261226 as the previous), with the fonts, icons, looks and regions. Live was promoted on 2026-12-31 and answers at `abandon-above-tray.basable.live`, but serves no planet yet: its bucket is empty until the monthly publish has run once, which its CronJob starts on the first of a month at 03:00 UTC (2027-01-01 the first time; never run at the planet's size before). Not yet either: the crate released as a package (`publish = false` in its `Cargo.toml`), so deappje takes it from the public repository; deappje has no dependency on it yet. The addresses are under the table. |
 | P2 | A browser of another project may read `basable-maps`' bucket. The phones never needed anything for it. | holds: built in the platform on 2026-11-06 and deployed since. Every public bucket answers a page on any origin for reads, with no setting (the platform's bucket rule had admitted only the bucket's own environment). Checked on 2026-12-31, on the names both previews still had that day: a range read of `tiles/20261226/world.pmtiles` on preview's bucket, sent with `Origin: https://abandon-above-toss.preview.basable.com` (deappje's preview; `https://abandon-above-toss.basable.dev` after deappje's next deploy), answered 206 with `access-control-allow-origin: *` and `access-control-expose-headers: ETag,Content-Range,Accept-Ranges,Content-Length`. |
 
 The addresses. Since 2026-12-29 the platform names a preview `<words>.basable.dev` with
@@ -259,6 +259,7 @@ browser reader's local-file source, and every size above, which S1 measures.
 `docs/publishing.md`. On preview's bucket, at the name it had until that day's deploy:
 `tiles/current.json`, the manifest and a shard of build 20261226, `regions/current.json`,
 and that a glyph range, the sprite, a look, `world` (45,227,793 bytes) and Amsterdam's
-cell (`cells/262/168.pmtiles`, 104,457,192 bytes) are there; the range read of P2. Not
-checked: the bucket at its new name, which did not answer yet; anything on live (P1);
-and the browser reader's local-file source, still.
+cell (`cells/262/168.pmtiles`, 104,457,192 bytes) are there; the range read of P2. After
+that day's deploy, at the bucket's new name: `tiles/current.json` names build 20261231,
+and the range read of P2 answers the same with deappje's new preview origin. Not
+checked: a planet build on live (P1), and the browser reader's local-file source, still.
