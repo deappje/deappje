@@ -14,6 +14,16 @@ spec:
     metadata:
       labels:
         app: kratos
+      annotations:
+        # Kratos reads kratos-config once, at start, and the config names
+        # the environment's hostname in every URL it hands out and admits.
+        # A ConfigMap that changes rolls nothing by itself, so the hostname
+        # stands here too, in the pod's template: when the platform fills
+        # in another one (the move to basable.dev on 2026-12-31, a custom
+        # domain made primary), the pod is replaced and reads the config
+        # that names it. Without this the preview refused every sign-in
+        # after its move: `return_to` was not the old hostname.
+        deappje.nl/public-hostname: TENANT_DOMAIN_PLACEHOLDER
     spec:
       automountServiceAccountToken: false
       securityContext:
