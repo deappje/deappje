@@ -3,9 +3,13 @@
 //! needs the data sends a message (the Directive §2). Every query takes the
 //! executor it runs on; the handlers compose the counter-locked
 //! transactions from these pieces. Errors are `sqlx::Error` as they come.
+//!
+//! A statement is a literal, or a literal with one of the column lists
+//! below formatted into it and passed as `AssertSqlSafe`: constants of this
+//! file only, never a value (values are bound).
 
 use chrono::{DateTime, Utc};
-use sqlx::PgExecutor;
+use sqlx::{AssertSqlSafe, PgExecutor};
 use uuid::Uuid;
 
 use crate::model;
@@ -24,14 +28,14 @@ pub(crate) async fn lock_head(tx: &mut sqlx::PgConnection, group_id: Uuid) -> Re
         .bind(group_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query_as::<_, model::GroupHead>(&format!("SELECT {HEAD_COLUMNS} FROM group_head WHERE group_id = $1 FOR UPDATE"))
+    sqlx::query_as::<_, model::GroupHead>(AssertSqlSafe(format!("SELECT {HEAD_COLUMNS} FROM group_head WHERE group_id = $1 FOR UPDATE")))
         .bind(group_id)
         .fetch_one(&mut *tx)
         .await
 }
 
 pub(crate) async fn get_head<'e>(e: impl PgExecutor<'e>, group_id: Uuid) -> Result<Option<model::GroupHead>, sqlx::Error> {
-    sqlx::query_as::<_, model::GroupHead>(&format!("SELECT {HEAD_COLUMNS} FROM group_head WHERE group_id = $1"))
+    sqlx::query_as::<_, model::GroupHead>(AssertSqlSafe(format!("SELECT {HEAD_COLUMNS} FROM group_head WHERE group_id = $1")))
         .bind(group_id)
         .fetch_optional(e)
         .await
@@ -88,7 +92,7 @@ pub(crate) async fn delete_head<'e>(e: impl PgExecutor<'e>, group_id: Uuid) -> R
 // --- object: the log ---
 
 pub(crate) async fn get_object<'e>(e: impl PgExecutor<'e>, id: Uuid) -> Result<Option<model::Object>, sqlx::Error> {
-    sqlx::query_as::<_, model::Object>(&format!("SELECT {OBJECT_COLUMNS} FROM object WHERE id = $1"))
+    sqlx::query_as::<_, model::Object>(AssertSqlSafe(format!("SELECT {OBJECT_COLUMNS} FROM object WHERE id = $1")))
         .bind(id)
         .fetch_optional(e)
         .await
@@ -137,7 +141,7 @@ pub(crate) async fn update_object<'e>(e: impl PgExecutor<'e>, id: Uuid, value: O
 
 /// The rows after `since_seq`, seq ascending, `limit` at most.
 pub(crate) async fn entries_after<'e>(e: impl PgExecutor<'e>, group_id: Uuid, since_seq: i64, limit: i64) -> Result<Vec<model::Object>, sqlx::Error> {
-    sqlx::query_as::<_, model::Object>(&format!("SELECT {OBJECT_COLUMNS} FROM object WHERE group_id = $1 AND seq > $2 ORDER BY seq LIMIT $3"))
+    sqlx::query_as::<_, model::Object>(AssertSqlSafe(format!("SELECT {OBJECT_COLUMNS} FROM object WHERE group_id = $1 AND seq > $2 ORDER BY seq LIMIT $3")))
         .bind(group_id)
         .bind(since_seq)
         .bind(limit)
@@ -292,7 +296,7 @@ pub(crate) async fn insert_history_request<'e>(e: impl PgExecutor<'e>, row: &mod
 }
 
 pub(crate) async fn get_history_request<'e>(e: impl PgExecutor<'e>, id: Uuid) -> Result<Option<model::HistoryRequest>, sqlx::Error> {
-    sqlx::query_as::<_, model::HistoryRequest>(&format!("SELECT {REQUEST_COLUMNS} FROM history_request WHERE id = $1"))
+    sqlx::query_as::<_, model::HistoryRequest>(AssertSqlSafe(format!("SELECT {REQUEST_COLUMNS} FROM history_request WHERE id = $1")))
         .bind(id)
         .fetch_optional(e)
         .await
@@ -303,7 +307,7 @@ pub(crate) async fn get_history_request<'e>(e: impl PgExecutor<'e>, id: Uuid) ->
 /// older open whole-range request reaches: that one completes with it
 /// (`complete_covered_requests`), so one upload serves both.
 pub(crate) async fn claimable_requests<'e>(e: impl PgExecutor<'e>, group_id: Uuid, abandoned_before: DateTime<Utc>) -> Result<Vec<model::HistoryRequest>, sqlx::Error> {
-    sqlx::query_as::<_, model::HistoryRequest>(&format!(
+    sqlx::query_as::<_, model::HistoryRequest>(AssertSqlSafe(format!(
         "SELECT {REQUEST_COLUMNS} FROM history_request r \
          WHERE r.group_id = $1 AND r.completed_at IS NULL AND (r.claimed_by IS NULL OR r.claimed_at < $2) \
          AND NOT (r.from_seq = 1 AND r.object_id IS NULL AND EXISTS ( \
@@ -312,7 +316,7 @@ pub(crate) async fn claimable_requests<'e>(e: impl PgExecutor<'e>, group_id: Uui
              AND c.from_seq = 1 AND c.object_id IS NULL AND c.to_seq >= r.to_seq \
              AND (c.created_at, c.id) < (r.created_at, r.id))) \
          ORDER BY r.created_at, r.id"
-    ))
+    )))
     .bind(group_id)
     .bind(abandoned_before)
     .fetch_all(e)
@@ -335,11 +339,11 @@ pub(crate) async fn covering_request_exists<'e>(e: impl PgExecutor<'e>, group_id
 /// the caller's, or abandoned, and not complete; the row after, or nothing
 /// when another device holds it or it is complete.
 pub(crate) async fn claim_request<'e>(e: impl PgExecutor<'e>, id: Uuid, device_id: Uuid, at: DateTime<Utc>, abandoned_before: DateTime<Utc>) -> Result<Option<model::HistoryRequest>, sqlx::Error> {
-    sqlx::query_as::<_, model::HistoryRequest>(&format!(
+    sqlx::query_as::<_, model::HistoryRequest>(AssertSqlSafe(format!(
         "UPDATE history_request SET claimed_by = $2, claimed_at = $3, updated_at = clock_timestamp() \
          WHERE id = $1 AND completed_at IS NULL AND (claimed_by IS NULL OR claimed_by = $2 OR claimed_at < $4) \
          RETURNING {REQUEST_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(device_id)
     .bind(at)
@@ -365,11 +369,11 @@ pub(crate) async fn record_history_push<'e>(e: impl PgExecutor<'e>, id: Uuid, th
 /// open whole-range request of the group it reaches: the rows are in.
 /// Answers them, for their wake-ups.
 pub(crate) async fn complete_covered_requests<'e>(e: impl PgExecutor<'e>, group_id: Uuid, to_seq: i64, except: Uuid, at: DateTime<Utc>) -> Result<Vec<model::HistoryRequest>, sqlx::Error> {
-    sqlx::query_as::<_, model::HistoryRequest>(&format!(
+    sqlx::query_as::<_, model::HistoryRequest>(AssertSqlSafe(format!(
         "UPDATE history_request SET through_seq = to_seq, completed_at = $4, updated_at = clock_timestamp() \
          WHERE group_id = $1 AND id <> $3 AND completed_at IS NULL AND from_seq = 1 AND object_id IS NULL AND to_seq <= $2 \
          RETURNING {REQUEST_COLUMNS}"
-    ))
+    )))
     .bind(group_id)
     .bind(to_seq)
     .bind(except)

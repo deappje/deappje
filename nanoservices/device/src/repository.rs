@@ -3,9 +3,13 @@
 //! needs the data sends a message (the Directive §2). Every query takes the
 //! executor it runs on, the pool or a transaction's connection. Errors are
 //! `sqlx::Error` as they come; the handler decides what a failure means.
+//!
+//! A statement is a literal, or a literal with one of the column lists
+//! below formatted into it and passed as `AssertSqlSafe`: constants of this
+//! file only, never a value (values are bound).
 
 use chrono::{DateTime, Utc};
-use sqlx::PgExecutor;
+use sqlx::{AssertSqlSafe, PgExecutor};
 use uuid::Uuid;
 
 use crate::model;
@@ -39,14 +43,14 @@ pub(crate) async fn insert_device<'e>(e: impl PgExecutor<'e>, row: &model::Devic
 }
 
 pub(crate) async fn get_device<'e>(e: impl PgExecutor<'e>, id: Uuid) -> Result<Option<model::Device>, sqlx::Error> {
-    sqlx::query_as::<_, model::Device>(&format!("SELECT {DEVICE_COLUMNS} FROM device WHERE id = $1"))
+    sqlx::query_as::<_, model::Device>(AssertSqlSafe(format!("SELECT {DEVICE_COLUMNS} FROM device WHERE id = $1")))
         .bind(id)
         .fetch_optional(e)
         .await
 }
 
 pub(crate) async fn devices_of_user<'e>(e: impl PgExecutor<'e>, user_id: Uuid) -> Result<Vec<model::Device>, sqlx::Error> {
-    sqlx::query_as::<_, model::Device>(&format!("SELECT {DEVICE_COLUMNS} FROM device WHERE user_id = $1 ORDER BY created_at, id"))
+    sqlx::query_as::<_, model::Device>(AssertSqlSafe(format!("SELECT {DEVICE_COLUMNS} FROM device WHERE user_id = $1 ORDER BY created_at, id")))
         .bind(user_id)
         .fetch_all(e)
         .await
@@ -54,7 +58,7 @@ pub(crate) async fn devices_of_user<'e>(e: impl PgExecutor<'e>, user_id: Uuid) -
 
 /// Several devices by id, in id order; unknown ids are simply absent.
 pub(crate) async fn devices_by_id<'e>(e: impl PgExecutor<'e>, ids: &[Uuid]) -> Result<Vec<model::Device>, sqlx::Error> {
-    sqlx::query_as::<_, model::Device>(&format!("SELECT {DEVICE_COLUMNS} FROM device WHERE id = ANY($1) ORDER BY id"))
+    sqlx::query_as::<_, model::Device>(AssertSqlSafe(format!("SELECT {DEVICE_COLUMNS} FROM device WHERE id = ANY($1) ORDER BY id")))
         .bind(ids)
         .fetch_all(e)
         .await
@@ -62,9 +66,9 @@ pub(crate) async fn devices_by_id<'e>(e: impl PgExecutor<'e>, ids: &[Uuid]) -> R
 
 /// A repeat registration: the platform may change, the clock moves.
 pub(crate) async fn touch_device<'e>(e: impl PgExecutor<'e>, id: Uuid, platform: &str, seen_at: DateTime<Utc>) -> Result<Option<model::Device>, sqlx::Error> {
-    sqlx::query_as::<_, model::Device>(&format!(
+    sqlx::query_as::<_, model::Device>(AssertSqlSafe(format!(
         "UPDATE device SET platform = $2, last_seen_at = $3, updated_at = clock_timestamp() WHERE id = $1 RETURNING {DEVICE_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(platform)
     .bind(seen_at)
@@ -73,9 +77,9 @@ pub(crate) async fn touch_device<'e>(e: impl PgExecutor<'e>, id: Uuid, platform:
 }
 
 pub(crate) async fn set_push<'e>(e: impl PgExecutor<'e>, id: Uuid, provider: Option<&str>, token: Option<&str>) -> Result<Option<model::Device>, sqlx::Error> {
-    sqlx::query_as::<_, model::Device>(&format!(
+    sqlx::query_as::<_, model::Device>(AssertSqlSafe(format!(
         "UPDATE device SET push_provider = $2, push_token = $3, updated_at = clock_timestamp() WHERE id = $1 RETURNING {DEVICE_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(provider)
     .bind(token)
@@ -158,10 +162,10 @@ pub(crate) async fn insert_wrapped_keys<'e>(e: impl PgExecutor<'e>, rows: &[mode
 /// The keys wrapped for a device, all groups or one, by group then key id,
 /// each with its wrapping device's public key.
 pub(crate) async fn keys_for_device<'e>(e: impl PgExecutor<'e>, device_id: Uuid, group_id: Option<Uuid>) -> Result<Vec<model::WrappedKeyCopy>, sqlx::Error> {
-    sqlx::query_as::<_, model::WrappedKeyCopy>(&format!(
+    sqlx::query_as::<_, model::WrappedKeyCopy>(AssertSqlSafe(format!(
         "SELECT {KEY_COPY_COLUMNS} FROM wrapped_key k LEFT JOIN device d ON d.id = k.wrapped_by_device \
          WHERE k.device_id = $1 AND ($2::uuid IS NULL OR k.group_id = $2) ORDER BY k.group_id, k.key_id, k.id"
-    ))
+    )))
     .bind(device_id)
     .bind(group_id)
     .fetch_all(e)
@@ -171,10 +175,10 @@ pub(crate) async fn keys_for_device<'e>(e: impl PgExecutor<'e>, device_id: Uuid,
 /// The rows of one key id, for the listed devices, each with its wrapping
 /// device's public key.
 pub(crate) async fn keys_of<'e>(e: impl PgExecutor<'e>, group_id: Uuid, key_id: i32, devices: &[Uuid]) -> Result<Vec<model::WrappedKeyCopy>, sqlx::Error> {
-    sqlx::query_as::<_, model::WrappedKeyCopy>(&format!(
+    sqlx::query_as::<_, model::WrappedKeyCopy>(AssertSqlSafe(format!(
         "SELECT {KEY_COPY_COLUMNS} FROM wrapped_key k LEFT JOIN device d ON d.id = k.wrapped_by_device \
          WHERE k.group_id = $1 AND k.key_id = $2 AND k.device_id = ANY($3) ORDER BY k.device_id, k.id"
-    ))
+    )))
     .bind(group_id)
     .bind(key_id)
     .bind(devices)
@@ -213,9 +217,9 @@ pub(crate) async fn wrapper_of_key<'e>(e: impl PgExecutor<'e>, group_id: Uuid, k
 
 /// The devices holding a key for the group, with their rows.
 pub(crate) async fn holder_devices<'e>(e: impl PgExecutor<'e>, group_id: Uuid) -> Result<Vec<model::Device>, sqlx::Error> {
-    sqlx::query_as::<_, model::Device>(&format!(
+    sqlx::query_as::<_, model::Device>(AssertSqlSafe(format!(
         "SELECT {DEVICE_COLUMNS} FROM device WHERE id IN (SELECT DISTINCT device_id FROM wrapped_key WHERE group_id = $1) ORDER BY created_at, id"
-    ))
+    )))
     .bind(group_id)
     .fetch_all(e)
     .await
@@ -275,7 +279,7 @@ pub(crate) async fn insert_key_request<'e>(e: impl PgExecutor<'e>, row: &model::
 }
 
 pub(crate) async fn get_key_request<'e>(e: impl PgExecutor<'e>, id: Uuid) -> Result<Option<model::KeyRequest>, sqlx::Error> {
-    sqlx::query_as::<_, model::KeyRequest>(&format!("SELECT {REQUEST_COLUMNS} FROM key_request WHERE id = $1"))
+    sqlx::query_as::<_, model::KeyRequest>(AssertSqlSafe(format!("SELECT {REQUEST_COLUMNS} FROM key_request WHERE id = $1")))
         .bind(id)
         .fetch_optional(e)
         .await
@@ -283,9 +287,9 @@ pub(crate) async fn get_key_request<'e>(e: impl PgExecutor<'e>, id: Uuid) -> Res
 
 /// The device's open request for the group, if any.
 pub(crate) async fn open_key_request<'e>(e: impl PgExecutor<'e>, group_id: Uuid, device_id: Uuid) -> Result<Option<model::KeyRequest>, sqlx::Error> {
-    sqlx::query_as::<_, model::KeyRequest>(&format!(
+    sqlx::query_as::<_, model::KeyRequest>(AssertSqlSafe(format!(
         "SELECT {REQUEST_COLUMNS} FROM key_request WHERE group_id = $1 AND device_id = $2 ORDER BY created_at, id LIMIT 1"
-    ))
+    )))
     .bind(group_id)
     .bind(device_id)
     .fetch_optional(e)

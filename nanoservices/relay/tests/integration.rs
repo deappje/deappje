@@ -16,6 +16,7 @@ use interfaces::{RelayHandler, RelaySender, source};
 use messages::*;
 use relay::handlers::{MAX_VALUE_BYTES, RESTORE_GRACE, WINDOW};
 use relay::{Relay, Schema};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -253,7 +254,7 @@ impl Fx {
     /// Moves a request's `created_at` or `completed_at` a window and an
     /// hour back.
     async fn age_request(&self, column: &str, request_id: Uuid) {
-        sqlx::query(&format!("UPDATE nano_relay.history_request SET {column} = $2 WHERE id = $1"))
+        sqlx::query(AssertSqlSafe(format!("UPDATE nano_relay.history_request SET {column} = $2 WHERE id = $1")))
             .bind(request_id)
             .bind(Utc::now() - WINDOW - Duration::hours(1))
             .execute(self.db.superuser())

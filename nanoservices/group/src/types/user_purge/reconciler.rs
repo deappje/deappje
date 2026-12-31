@@ -22,7 +22,7 @@ use std::time::Duration;
 use basable_core::{BoxError, Ctx};
 use basable_externaleffect::DispatchError;
 use basable_processingobject::{
-    Backoff, Claim, NoAfterComplete, Outcome, Reconciler as ReconcilerTrait, Worker, WorkerConfig,
+    Backoff, Claim, NoAfterComplete, Outcome, Postgres, Reconciler as ReconcilerTrait, Worker, WorkerConfig,
 };
 use messages::PurgeUserDevicesRequest;
 
@@ -49,11 +49,11 @@ where
     }
 }
 
-impl<R> ReconcilerTrait<Spec, Status, Adapter> for Reconciler<R>
+impl<R> ReconcilerTrait<Spec, Status, Postgres<Adapter>> for Reconciler<R>
 where
     R: interfaces::GroupRoutes + Send + Sync + 'static,
 {
-    async fn reconcile(&self, ctx: &Ctx, claim: &mut Claim<Spec, Status, Adapter>) -> Result<Outcome<Status>, BoxError> {
+    async fn reconcile(&self, ctx: &Ctx, claim: &mut Claim<Spec, Status, Postgres<Adapter>>) -> Result<Outcome<Status>, BoxError> {
         // ONE working value; the completion writes the whole row.
         let mut status = claim.object.status.clone();
         let user_id = claim.object.spec.user_id;
@@ -115,7 +115,7 @@ where
 /// per replica, identical policy everywhere. The app starts it and joins it
 /// on shutdown. A purge must finish, so attempts are unbounded and a stuck
 /// one is surfaced by age, never parked.
-pub fn worker<R>(router: &'static R, this: &'static Group) -> Worker<Spec, Status, Adapter, Reconciler<R>, NoAfterComplete>
+pub fn worker<R>(router: &'static R, this: &'static Group) -> Worker<Spec, Status, Postgres<Adapter>, Reconciler<R>, NoAfterComplete>
 where
     R: interfaces::GroupRoutes + Send + Sync + 'static,
 {

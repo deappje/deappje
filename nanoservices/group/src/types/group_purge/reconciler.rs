@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use basable_core::{BoxError, Ctx};
 use basable_processingobject::{
-    Backoff, Claim, NoAfterComplete, Outcome, Reconciler as ReconcilerTrait, Worker, WorkerConfig,
+    Backoff, Claim, NoAfterComplete, Outcome, Postgres, Reconciler as ReconcilerTrait, Worker, WorkerConfig,
 };
 use chrono::Utc;
 use messages::{PurgeGroupBlobsRequest, PurgeGroupKeysRequest, PurgeGroupObjectsRequest};
@@ -64,11 +64,11 @@ enum Drive {
     Done,
 }
 
-impl<R> ReconcilerTrait<Spec, Status, Adapter> for Reconciler<R>
+impl<R> ReconcilerTrait<Spec, Status, Postgres<Adapter>> for Reconciler<R>
 where
     R: interfaces::GroupRoutes + Send + Sync + 'static,
 {
-    async fn reconcile(&self, ctx: &Ctx, claim: &mut Claim<Spec, Status, Adapter>) -> Result<Outcome<Status>, BoxError> {
+    async fn reconcile(&self, ctx: &Ctx, claim: &mut Claim<Spec, Status, Postgres<Adapter>>) -> Result<Outcome<Status>, BoxError> {
         // ONE working value; the completion writes the whole row.
         let mut status = claim.object.status.clone();
         let drive = self.drive(ctx, claim, &mut status).await?;
@@ -105,7 +105,7 @@ where
 {
     /// Does what the group's state still requires and records the counts.
     /// No transaction is open while a request is sent (invariant 7).
-    async fn drive(&self, ctx: &Ctx, claim: &Claim<Spec, Status, Adapter>, status: &mut Status) -> Result<Drive, BoxError> {
+    async fn drive(&self, ctx: &Ctx, claim: &Claim<Spec, Status, Postgres<Adapter>>, status: &mut Status) -> Result<Drive, BoxError> {
         let group_id = claim.object.spec.group_id;
         status.phase = phase::PURGING.to_owned();
 
@@ -150,7 +150,7 @@ where
 /// per replica, identical policy everywhere. The app starts it and joins it
 /// on shutdown. A purge must finish, so attempts are unbounded and a stuck
 /// one is surfaced by age, never parked.
-pub fn worker<R>(router: &'static R, this: &'static Group) -> Worker<Spec, Status, Adapter, Reconciler<R>, NoAfterComplete>
+pub fn worker<R>(router: &'static R, this: &'static Group) -> Worker<Spec, Status, Postgres<Adapter>, Reconciler<R>, NoAfterComplete>
 where
     R: interfaces::GroupRoutes + Send + Sync + 'static,
 {
