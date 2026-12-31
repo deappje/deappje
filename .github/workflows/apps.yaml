@@ -101,10 +101,14 @@ jobs:
 
       # An installed app lives for months: the API changes additively once a
       # build has shipped, so here the check fails the build (build.yaml's
-      # own step stays the scaffold's).
+      # own step stays the scaffold's). The module is proto/ on both sides:
+      # with no input buf reads the whole checkout, Bazel's own output
+      # trees under bazel-* included, and failed on rules_android's protos
+      # there (the first run on dev, 2026-12-31). `main` is named as the
+      # checkout has it: a checkout of dev holds origin/main, no local main.
       - name: Breaking-change check
         if: github.ref == 'refs/heads/dev' && steps.shell.outputs.present == 'true'
-        run: bazel run --config=ci @rules_buf_toolchains//:buf -- breaking --against '.git#branch=main'
+        run: bazel run --config=ci @rules_buf_toolchains//:buf -- breaking proto --against '.git#ref=refs/remotes/origin/main,subdir=proto'
 
       - name: Prune disk cache
         if: success() && steps.shell.outputs.present == 'true'
