@@ -3,6 +3,7 @@
 # that turns the apps on.
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
 load("@rules_multirun//:defs.bzl", "multirun")
+load("//k8s/infra:restart_on_change.bzl", "restart_on_change_test")
 
 # The apps (docs/01-deappje/05-deployment.md, "The apps"): off by default,
 # so `bazel test //...` builds the server, the core's host tests and the web
@@ -39,6 +40,19 @@ config_setting(
     name = "environment_live",
     flag_values = {":environment": "live"},
     visibility = ["//visibility:public"],
+)
+
+# Kratos reads its config once, at start, and a ConfigMap that changes
+# replaces no pod. Its Deployment carries the file's hash in the pod
+# template, and this fails when the two have parted: the preview refused
+# every sign-in after its hostname changed (2026-12-31), and a return URL
+# added to the config would not have taken effect either.
+restart_on_change_test(
+    name = "kratos_restarts_on_config_change",
+    size = "small",
+    annotation = "deappje.nl/kratos-config-sha256",
+    config = "k8s/kratos/configmap.yaml",
+    deployment = "k8s/kratos/deployment.yaml",
 )
 
 exports_files(

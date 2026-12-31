@@ -24,6 +24,10 @@ spec:
         # that names it. Without this the preview refused every sign-in
         # after its move: `return_to` was not the old hostname.
         deappje.nl/public-hostname: TENANT_DOMAIN_PLACEHOLDER
+        # The same for the config's own text: the SHA-256 of
+        # k8s/kratos/configmap.yaml. //:kratos_restarts_on_config_change
+        # fails, naming the value, when the file changed and this did not.
+        deappje.nl/kratos-config-sha256: "732618a6844cd6bb29c0eb82bca387de3c91db9e186ce900b72d39e9b4aef7b8"
     spec:
       automountServiceAccountToken: false
       securityContext:

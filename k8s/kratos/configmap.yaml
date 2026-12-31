@@ -30,8 +30,16 @@ data:
         base_url: http://kratos-admin:4434/
     selfservice:
       default_browser_return_url: https://TENANT_DOMAIN_PLACEHOLDER/
+      # The web client returns to the site. The phones sign in in the system
+      # browser and return to the app by its own scheme: iOS to
+      # deappje://login (ios/application/AppCore.swift), Android to
+      # deappje://auth (android AppModel.kt). Exactly those two, not the
+      # scheme as a prefix. Without them Kratos refuses to start a phone's
+      # sign-in at all ("return_to is not allowed").
       allowed_return_urls:
         - https://TENANT_DOMAIN_PLACEHOLDER/
+        - deappje://login
+        - deappje://auth
       flows:
         registration:
           ui_url: https://TENANT_DOMAIN_PLACEHOLDER/auth/register
