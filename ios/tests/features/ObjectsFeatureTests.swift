@@ -873,7 +873,7 @@ final class ObjectsFeatureTests: XCTestCase {
         _ = try await b.core.join(link: link)
         let pending = try await a.core.pendingKeyRequests().filter { $0.groupId == g }
         XCTAssertEqual(pending.first?.inviteVerified, true)
-        try await a.core.approveKeyRequest(requestId: try XCTUnwrap(pending.first).requestId)
+        try await tap(a, try XCTUnwrap(pending.first))
         _ = try await b.core.sync()
         let atB = await read(b, g, secrets[0].id)
         XCTAssertEqual(atB?.author, userA)

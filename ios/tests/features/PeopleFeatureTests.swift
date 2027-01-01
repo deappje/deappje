@@ -261,11 +261,11 @@ final class PeopleFeatureTests: XCTestCase {
         XCTAssertEqual(modelA.fingerprint, fingerprint)
         XCTAssertNotNil(fingerprint.range(of: "^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$", options: .regularExpression))
         XCTAssertEqual(modelA.deviceId, deviceId)
-        // The QR is what the core says pairs this device: its id and the
-        // hash of its key, for a holder's camera.
+        // The QR is what the core says pairs this device: its id, the hash
+        // of its key and its pairing secret, for a holder's camera.
         let pairing = await a.core.pairingCode()
         XCTAssertEqual(modelA.pairingCode, pairing)
-        XCTAssertNotNil(pairing.range(of: "^deappje://pair/\(deviceId)/[0-9a-f]{64}$", options: .regularExpression), pairing)
+        XCTAssertNotNil(pairing.range(of: "^deappje://pair/\(deviceId)/[0-9a-f]{64}/[0-9a-f]{64}$", options: .regularExpression), pairing)
         XCTAssertEqual(decodeQR(QRCode.image(for: modelA.pairingCode, scale: 6)), pairing)
         XCTAssertEqual(modelA.preferences.uploadQuality, .original)
 

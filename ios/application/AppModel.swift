@@ -912,11 +912,17 @@ public final class AppModel: WakeUpTarget {
         return false
     }
 
-    /// The person compared the fingerprint, or the invite vouched for it.
+    /// A tap on a request as the screen shows it: the core is handed the
+    /// device, its code and the invite's verdict back, and wraps only when
+    /// the server still offers the same under the request. What it
+    /// refuses is said in words, and the list is read again.
     public func approve(_ request: PendingRequestView) async {
         do {
-            try await core.approveKeyRequest(requestId: request.requestId)
+            try await core.approveKeyRequest(requestId: request.requestId, deviceId: request.deviceId, fingerprint: request.fingerprint, inviteVerified: request.inviteVerified)
             pending.removeAll { $0.requestId == request.requestId }
+        } catch let error as ApprovalError {
+            lastError = ErrorText.describe(error)
+            await refreshPending()
         } catch {
             report(error)
         }
@@ -933,10 +939,15 @@ public final class AppModel: WakeUpTarget {
 public enum ApprovalAdvice: Equatable, Sendable {
     /// The invite it came through vouches for it.
     case invite
-    /// No invite: the person compares the code with the other screen.
+    /// A device in the parent group asking for a subgroup: the person
+    /// compares the code with the other screen, and what goes out is
+    /// sealed under the parent's key.
     case compare
     /// The invite's tag does not match: not to be approved.
     case mismatch
+    /// Nothing vouches for it that a tap could seal its keys under: its
+    /// pairing code, scanned or pasted, approves it.
+    case pair
 }
 
 extension PendingRequestView {
@@ -945,7 +956,7 @@ extension PendingRequestView {
         switch inviteVerified {
         case true?: .invite
         case false?: .mismatch
-        case nil: .compare
+        case nil: needsPairing ? .pair : .compare
         }
     }
 }

@@ -41,7 +41,8 @@ final class GroupsFeatureTests: XCTestCase {
         XCTAssertEqual(members[0].role, "admin")
         XCTAssertTrue(isUuid(members[0].id))
         XCTAssertEqual(a.storage.keys(prefix: "k/\(g)/"), ["k/\(g)/1"])
-        XCTAssertEqual(a.storage.get(key: "k/\(g)/1")?.count, 32)
+        // The key, and the device it came from: this one, which minted it.
+        XCTAssertEqual(a.storage.get(key: "k/\(g)/1")?.count, 32 + 16)
         let objects = await a.core.listObjects(groupId: g)
         XCTAssertEqual(objects.count, 1)
         XCTAssertEqual(objects[0].id, profileId)
@@ -81,7 +82,7 @@ final class GroupsFeatureTests: XCTestCase {
         XCTAssertEqual(pending[0].deviceId, deviceOfB)
         XCTAssertEqual(pending[0].fingerprint, fingerprintOfB)
         XCTAssertGreaterThanOrEqual(pending[0].createdAtMs, 0)
-        try await a.core.approveKeyRequest(requestId: pending[0].requestId)
+        try await tap(a, pending[0])
         let none = try await a.core.pendingKeyRequests().filter { $0.groupId == g }
         XCTAssertEqual(none, [])
 

@@ -48,10 +48,14 @@ final class HistoryFeatureTests: XCTestCase {
         XCTAssertEqual(pending[0].platform, "ios")
         XCTAssertEqual(pending[0].deviceId, deviceOfA2)
         XCTAssertEqual(pending[0].fingerprint, fingerprintOfA2)
-        // No invite vouches for a device of one's own: the field is absent
-        // and the fingerprint decides.
+        // No invite vouches for a device of one's own: the field is absent,
+        // and there is nothing a tap could seal its keys under. Its pairing
+        // code carries what is.
         XCTAssertNil(pending[0].inviteVerified)
-        try await a.core.approveKeyRequest(requestId: pending[0].requestId)
+        XCTAssertTrue(pending[0].needsPairing)
+        let codeOfA2 = await a2.core.pairingCode()
+        let paired = try await a.core.approvePairing(scanned: codeOfA2)
+        XCTAssertEqual(paired.count, 1)
 
         let report = try await a2.core.sync()
         XCTAssertEqual(report.keysReceived, [g])

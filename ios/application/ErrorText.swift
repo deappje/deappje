@@ -97,6 +97,22 @@ public enum ErrorText {
         }
     }
 
+    /// Why a tap on Approve approved nothing, in words.
+    public static func describe(_ error: ApprovalError) -> String {
+        switch error {
+        case .Gone:
+            return "That request is no longer waiting: another device answered it, or its device is gone."
+        case let .Changed(_, shown, offered):
+            return "Nothing was approved: the server now offers another device or key under that request (\(offered)) than this screen showed (\(shown)). Do not approve a device whose code keeps changing."
+        case .NeedsPairing:
+            return "Nothing is shared with that device that its keys could be sealed under. Scan its QR, paste its code, or send it an invite link."
+        case let .Failed(kind, code, detail):
+            if kind == "api", code == "unavailable" { return "No connection to the server." }
+            if kind == "not_signed_in" { return "You are signed out." }
+            return detail.isEmpty ? "Approving that device failed." : "Approving that device failed: \(detail)"
+        }
+    }
+
     private static func sentence(_ text: String) -> String {
         guard let first = text.first else { return text }
         let capitalised = first.uppercased() + text.dropFirst()
