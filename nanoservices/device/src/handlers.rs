@@ -485,6 +485,15 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
         tx.commit().await.map_err(db("commit"))?;
         for group_id in groups {
             s.send_device_left_group(ctx, DeviceLeftGroup { group_id, device_id: device.id }).await;
+            // The device that went still has every key of the group it
+            // held, and it may be one that was lost: the holders that
+            // remain, its owner's other devices among them, are asked to
+            // rotate, as after a member's removal. A wake-up is a hurry-up;
+            // the device that did the removing rotates on its own.
+            match self.member_holders(ctx, &s, group_id, &[]).await {
+                Ok(holders) => self.wake_all(ctx, &holders, &Wakeup::Rotate { group_id, gone: device.id }).await,
+                Err(e) => tracing::warn!(group = %group_id, device = %device.id, error = %e, "device removed: rotation not requested"),
+            }
         }
         device_msg(&device)
     }
@@ -506,7 +515,7 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
         // The remaining holders rotate: one of them mints the next key.
         match self.member_holders(ctx, &s, msg.group_id, &[]).await {
             Ok(holders) => {
-                self.wake_all(ctx, &holders, &Wakeup::Rotate { group_id: msg.group_id, removed_user: msg.user_id }).await;
+                self.wake_all(ctx, &holders, &Wakeup::Rotate { group_id: msg.group_id, gone: msg.user_id }).await;
             }
             Err(e) => tracing::warn!(group = %msg.group_id, error = %e, "member removed: rotation not requested"),
         }

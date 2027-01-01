@@ -128,7 +128,11 @@ Kratos sessions authorise API calls and carry no key material. Crates: `hpke`,
 ## Key rotation
 
 On `MemberRemoved`, after deleting the removed user's wrapped keys, `device` pushes a
-`rotate` wake-up to every remaining key-holder device. One of them mints key `n+1`, wraps it for
+`rotate` wake-up to every remaining key-holder device. On `RemoveDeviceRequest` it does the
+same for each group the removed device held a key for (2027-01-01): that device still has
+every key it held, and the one a person removes is often the one they lost. The payload is the
+same (`reason: rotate`, the group), so a client needs nothing new to hear it; whether it
+rotates on it is the core's rule, which so far rotates when a member is gone. One of them mints key `n+1`, wraps it for
 every device listed by `ListDevicesRequest` (holders of key `n`), and calls `PublishWrappedKeysRequest` with the whole
 batch. Two devices racing produce two batches with the same `key_id`; the unique index makes the
 second insert a no-op per row, and since both batches wrap *different* keys under the same id,
@@ -166,7 +170,7 @@ publishes under its id again, which only a device that lacks it would do.
 | MemberRemoved | (void) | delete the wrapped keys and key requests of the user's devices; send `DeviceLeftGroup` per device of the user; push `rotate` to remaining devices |
 | HistoryRequested | (void) | from `relay`: push `history` wake-up (request id, range) to the listed devices, which `relay` chose as the group's holders (every device whose ack is at or above the eviction floor), the requester excluded |
 | HistoryReady | (void) | from `relay`: push `history_ready` wake-up (request id, `through_seq`, `complete`) to the requester device, which hands it to the core and syncs; a dropped one costs nothing, the core reads its request on every sync |
-| RemoveDeviceRequest | Device | the owner removes one of their devices: delete its `wrapped_key` and `key_request` rows and the device; send `DeviceLeftGroup` per group it held a key for |
+| RemoveDeviceRequest | Device | the owner removes one of their devices: delete its `wrapped_key` and `key_request` rows and the device; send `DeviceLeftGroup` per group it held a key for, and push `rotate` to the remaining holder devices of each |
 | PurgeGroupKeysRequest | PurgeResult | from `group`'s purge pass: delete every `wrapped_key` and `key_request` row of the group; answer `remaining`. Idempotent. |
 | PurgeUserDevicesRequest | PurgeResult | from `group`'s account purge: delete every `device`, `wrapped_key` and `key_request` row of the user's devices; answer `remaining`. Idempotent. |
 | CheckDeviceOwnerRequest | DeviceOwnerCheck | from `relay` (2027-01-01): `{ device_id, user_id }` → `{ owned }`, true when the device is registered and that user registered it; a device id nobody registered, a removed one included, is nobody's. The rule every request of this nanoservice applies to its calling device, answered for the nanoservice that keeps a row per device and group |
@@ -259,6 +263,21 @@ What the security review of 2027-01-01 changed:
   refuses a caller who is not a member and lists only holders whose user is one
   (`member_holders`, as the wake-ups always did), `ListKeyRequests` leaves out the groups the
   caller is not in, and `approver_allowed` refuses a non-member whoever's the device is.
+- **Removing a device asks for a rotation.** `RemoveDevice` deleted the rows and told `relay`,
+  and sent no wake-up: only the device that did the removing knew to rotate, and the others
+  went on under keys the removed device holds. It now pushes `rotate` to the remaining holders
+  whose user is a member, per group the device held (`Wakeup::Rotate { group_id, gone }`, where
+  `gone` is the device and, after `MemberRemoved`, the user; it names the event in the effect
+  key and is not sent). With the relay's device check (`02-relay.md`, "Whose a device is") a
+  removed device also gets no row back: an ack of 0 asks this nanoservice, which no longer
+  knows it. **Not done: ending the removed device's Kratos session.** The session is the
+  user's, not the device's; nothing here records which session a device registered under, and
+  `device` has no Kratos adapter (`group` has the one, for `delete_identity`). Revoking it
+  means a session id on the `device` row taken from the validated session at `RegisterDevice`,
+  and a `revoke_session` adapter on the admin API with its simulator and audit. Until then a
+  removed device whose session is still valid (24 hours at most) can register again under a
+  new id, and is a member's device like any other: it pulls ciphertext the rotation has put
+  out of its reach, and can write as its owner.
 - **A fulfilment hands over only keys the fulfilling device holds**
   (`handlers::hands_over_held_keys`, `permission_denied` for the whole batch otherwise). The
   core hands over its keyring, every key of which it holds a row for, so nothing honest changes.
@@ -275,5 +294,7 @@ What the security review of 2027-01-01 changed:
   wrap a member left under the next key id before being removed, or before removing the device
   that published it, does not refuse the next rotation, and no copy of that generation is left;
   a removed member whose key rows are still there (the event lost) lists no devices and no
-  requests and fulfils nothing, and is not listed among the holders.
+  requests and fulfils nothing, and is not listed among the holders; removing a device pushes
+  `rotate` once to each remaining holder of each group it held, and to nobody for a device that
+  held nothing.
 - `effecttest`: both push adapters, including ack loss.

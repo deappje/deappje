@@ -682,3 +682,39 @@ async fn removing_a_device_tells_relay_per_group_it_held() {
     assert_eq!(fx.list_devices(a, a1, g).await.unwrap(), vec![a1]);
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn removing_a_device_asks_the_remaining_holders_to_rotate() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, c) = (user(), user(), user());
+    let (g, h) = (Uuid::new_v4(), Uuid::new_v4());
+    for grp in [g, h] {
+        fx.router.member(a, grp, Role::Admin);
+        fx.router.member(b, grp, Role::Member);
+        fx.router.member(c, grp, Role::Member);
+    }
+    let a1 = fx.device(a, Platform::Ios).await;
+    let lost = fx.device(a, Platform::Android).await; // the phone that was left on a train
+    let b1 = fx.device(b, Platform::Android).await;
+    let c1 = fx.device(c, Platform::Web).await;
+    fx.publish(a, a1, g, 1, &[a1, lost, b1, c1]).await.unwrap();
+    fx.publish(a, a1, h, 1, &[a1, b1]).await.unwrap(); // the lost phone never held h
+    fx.router.not_member(c, g); // c's rows are still here; c is no holder to wake
+
+    fx.remove(a, lost).await.unwrap();
+    let rotate = |device: Uuid| -> Vec<String> {
+        fx.sim.pushes_to(&device.to_string()).into_iter().filter(|p| p.data["reason"] == reason::ROTATE).map(|p| p.data["group_id"].clone()).collect()
+    };
+    assert_eq!(rotate(a1), vec![g.to_string()], "the owner's other device, for the group the lost one held");
+    assert_eq!(rotate(b1), vec![g.to_string()], "and every other member's holder device");
+    assert!(rotate(lost).is_empty(), "the device that went is told nothing");
+    assert!(rotate(c1).is_empty(), "nor a holder whose user is no longer a member");
+    assert_eq!(fx.router.left().iter().map(|l| (l.group_id, l.device_id)).collect::<Vec<_>>(), vec![(g, lost)]);
+
+    // A device that held nothing asks nobody for anything.
+    let spare = fx.device(a, Platform::Web).await;
+    let before = fx.sim.pushes().len();
+    fx.remove(a, spare).await.unwrap();
+    assert_eq!(fx.sim.pushes().len(), before);
+    fx.finish().await;
+}

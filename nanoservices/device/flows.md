@@ -66,6 +66,7 @@ id nobody registered is nobody's, and so is a removed one.
 | `FulfilKeyRequest` | the requesting device | `keys` |
 | `GroupHeadAdvanced` (from `relay`) | every holder device but the writer's, whose user is a member | `head` |
 | `MemberRemoved` (from `group`) | the remaining holder devices | `rotate` |
+| `RemoveDevice` | per group the device held: the remaining holder devices whose user is a member, its owner's others included | `rotate` |
 | `HistoryRequested` (from `relay`) | the devices `relay` listed, the requester excluded | `history` |
 | `HistoryReady` (from `relay`) | the requester device | `history_ready` |
 
@@ -79,7 +80,7 @@ the client polls heads on foreground anyway.
 | Trigger | What goes | `DeviceLeftGroup` to `relay` |
 |---|---|---|
 | `MemberRemoved` | the user's wraps and requests in that group | every device of the user, keys or not (relay may hold a row for a device that acked before its keys came) |
-| `RemoveDevice` | the device's wraps, requests and row | per group the device held a key for |
+| `RemoveDevice` | the device's wraps, requests and row | per group the device held a key for; the remaining holders of each are pushed `rotate` |
 | `PurgeUserDevices` | every device of the user with its wraps and requests | per (group held, device) |
 | `PurgeGroupKeys` | every wrap and request of the group | none: the group is gone, `relay` purges its own |
 

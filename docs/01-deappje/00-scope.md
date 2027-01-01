@@ -70,7 +70,7 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 | Key rotation on removal | include | | Cheap; closes the ex-member hole. |
 | Push tokens (APNs, FCM) | include | silent push on group head advance | Replaces polling. |
 | Key backup / recovery without another member | exclude | | Rejoin via another member's device is the chosen path. |
-| Remove a device | include | the owner drops a lost or dead device; its keys go and `relay` stops asking it for history | Round 7. Since round 12 a dead device blocks nothing beyond the window: the eviction that passes its ack takes its row. |
+| Remove a device | include | the owner drops a lost or dead device; its keys go, `relay` stops asking it for history, and the remaining holders are asked to rotate (2027-01-01); its session is not ended (`02-device.md`) | Round 7. Since round 12 a dead device blocks nothing beyond the window: the eviction that passes its ack takes its row. |
 
 ### Object log
 
