@@ -222,34 +222,36 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
     const { core } = client;
     const erase = forget && client.remember;
     try {
-      // First whether there is a session to end, and its token: nothing is undone if Kratos is out of reach.
-      const token = await logoutToken(http);
       try {
-        // A browser that is not remembered is a device for this one session: signed out, it is no
-        // device of the person's any more, so the server forgets it and it forgets what it held.
-        // While the session still lives: the server takes a device out for its owner only.
-        // A browser told to forget goes the same way, after a last sync for what it had not sent.
-        if (erase) await core.sync().catch(() => {});
-        if (!client.remember || erase) await core.removeDevice(await core.deviceId());
-      } catch {
-        // Not reachable: the device stays listed until it is taken out from another one.
+        // First whether there is a session to end, and its token: nothing is undone if Kratos is out of reach.
+        const token = await logoutToken(http);
+        try {
+          // A browser that is not remembered is a device for this one session: signed out, it is no
+          // device of the person's any more, so the server forgets it and it forgets what it held.
+          // While the session still lives: the server takes a device out for its owner only.
+          // A browser told to forget goes the same way, after a last sync for what it had not sent.
+          if (erase) await core.sync().catch(() => {});
+          if (!client.remember || erase) await core.removeDevice(await core.deviceId());
+        } catch {
+          // Not reachable: the device stays listed until it is taken out from another one.
+        }
+        if (token !== undefined) await endSession(token, http);
+      } catch (e) {
+        setSignOutProblem(stillSignedIn(e));
+        return;
       }
-      if (token !== undefined) await endSession(token, http);
-    } catch (e) {
-      setSignOutProblem(stillSignedIn(e));
-      return;
+      try {
+        // The core's own: the identity it remembered and the shares it ran. Its word to Kratos is
+        // for a session token, which a browser has none of.
+        await core.logout();
+      } catch {
+        // Signed out either way: the cookie's session is over.
+      }
+      if (erase && !(await forgotten(client))) return;
+      showSignIn();
     } finally {
       working.current = false;
     }
-    try {
-      // The core's own: the identity it remembered and the shares it ran. Its word to Kratos is
-      // for a session token, which a browser has none of.
-      await core.logout();
-    } catch {
-      // Signed out either way: the cookie's session is over.
-    }
-    if (erase && !(await forgotten(client))) return;
-    showSignIn();
   };
 
   /**
