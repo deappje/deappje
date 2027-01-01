@@ -220,9 +220,7 @@ fn f98_a_viewer_shares_nothing_and_another_phone_of_the_member_does_not_write() 
     // position is her first phone's to write.
     let a2 = Device::new(&server, 3, ANNA, NOON);
     a2.sync();
-    for request in block_on(a.core.pending_key_requests()).unwrap() {
-        block_on(a.core.approve_key_request(request.request_id)).unwrap();
-    }
+    block_on(a.core.approve_pairing(block_on(a2.core.pairing_code()))).unwrap();
     a2.sync();
     block_on(a.core.share_location(g, NOON + HOUR)).unwrap();
     fix(&a, 0.0, NOON);

@@ -12,6 +12,7 @@ use super::{Core, CoreError, Inner, ObjectView, PendingRequestView};
 use crate::calendar::CalendarEntry;
 use crate::civil::{DAY_MS, Date};
 use crate::export::{ExportBundle, GroupData, Origin};
+use crate::keyring::Shared;
 use crate::keys::KeyExchange;
 use crate::money::{ExpenseShare, PoolBalances};
 use crate::pairing::{PairingCode, PairingError};
@@ -282,20 +283,24 @@ impl Core {
 
     // ---- Pairing ----
 
-    /// What this device's pairing QR says ([`crate::pairing`]): its id and
-    /// the hash of its public key, as text for the shell to draw. A holder
-    /// scans it once the device has asked for keys (it asks at its first
-    /// sync) and hands the text to [`Core::approve_pairing`].
+    /// What this device's pairing QR says ([`crate::pairing`]): its id, the
+    /// hash of its public key and its pairing secret, as text for the
+    /// shell to draw. A holder scans it once the device has asked for keys
+    /// (it asks at its first sync) and hands the text to
+    /// [`Core::approve_pairing`]. The same at every call, for as long as
+    /// the device is registered. It is shown, never sent: see the module.
     pub async fn pairing_code(&self) -> String {
-        let inner = self.inner.lock().await;
-        PairingCode::of(inner.device_id, &inner.device_key.public_key()).text()
+        let mut inner = self.inner.lock().await;
+        let secret = inner.ensure_pairing_secret();
+        PairingCode::of(inner.device_id, &inner.device_key.public_key(), secret).text()
     }
 
     /// The holder's side of a scan (`02-device.md`, "By QR scan"): finds
     /// the open key requests of the device the scanned text names, checks
     /// that the public key each carries hashes to what the text says, and
     /// approves them all (one per group that device asked for and this
-    /// one holds). Answers the requests approved. Nothing is approved on
+    /// one holds), every wrap sealed under the secret the text carries.
+    /// Answers the requests approved. Nothing is approved on
     /// [`PairingError::Mismatch`]: the server offers another key than the
     /// device showed.
     pub async fn approve_pairing(&self, scanned: String) -> Result<Vec<PendingRequestView>, PairingError> {
@@ -313,19 +318,11 @@ impl Core {
         }
         let mut approved = Vec::new();
         for p in theirs {
+            let roster = inner.holders_of_latest(p.request.group_id);
             let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-            kx.approve(&inner.connect, &p.request).await.map_err(CoreError::from)?;
+            kx.approve(&inner.connect, &p.request, Shared::Pairing { secret: &code.secret }, &roster).await.map_err(CoreError::from)?;
             inner.persist_trust(Some(p.request.group_id));
-            approved.push(PendingRequestView {
-                request_id: p.request.id,
-                group_id: p.request.group_id,
-                device_id: p.request.device.id,
-                user_id: p.request.device.user_id,
-                platform: p.request.device.platform,
-                fingerprint: p.fingerprint,
-                invite_verified: p.invite_verified,
-                created_at_ms: p.request.created_at_ms,
-            });
+            approved.push(inner.pending_view(p, &secrets));
         }
         Ok(approved)
     }

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
-import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam } from "../wasm/deappje_core.js";
+import type { Core, ModelServer, ObjectBody, ObjectView, PendingRequestView, SecretsSeam } from "../wasm/deappje_core.js";
 import { type Client, clientOver, openKept } from "./client";
 import { type CoreModule, loadCore } from "./load";
 import { softwareDeviceKey } from "./seams/deviceKey";
@@ -217,13 +217,22 @@ export async function invite(a: Browser, g: string, role = "member"): Promise<st
   return ORIGIN + link;
 }
 
-/** Holder `a` approves the request of `device`, found by its device id. */
+/** A tap on a request as the holder's screen showed it. */
+export function tap(a: Browser, request: PendingRequestView): Promise<void> {
+  return a.core.approveKeyRequest(request.request_id, request.device_id, request.fingerprint, request.invite_verified);
+}
+
+/**
+ * Holder `a` approves the request of `device`, found by its device id: by a tap when the invite it came through
+ * vouches for it (or a parent's key is shared), and by its pairing code when nothing is (`needs_pairing`).
+ */
 export async function approve(a: Browser, device: Browser): Promise<void> {
   const id = await device.core.deviceId();
   const pending = await a.core.pendingKeyRequests();
   const request = pending.find((r) => r.device_id === id);
   expect(request, `a request from ${id}`).toBeDefined();
-  await a.core.approveKeyRequest(request!.request_id);
+  if (request!.needs_pairing) await a.core.approvePairing(await device.core.pairingCode());
+  else await tap(a, request!);
 }
 
 /** `b` joins `a`'s group through an invite and is approved; afterwards `b` holds the key. */

@@ -246,15 +246,24 @@ final class ShellFeatureTests: XCTestCase {
         let received = try await b.core.sync()
         XCTAssertEqual(received.keysReceived, [g])
 
-        // A device of one's own came through no invite: the code decides.
+        // A device of one's own came through no invite: it is listed with
+        // its code, so the person knows which device asks; a tap is told
+        // to scan it, and its pairing code approves it.
         let a2 = try await world.phone(userA)
         _ = try await a2.core.sync()
         await model.refreshPending()
         let fingerprintOfA2 = await a2.core.fingerprint()
         XCTAssertEqual(model.pending.map(\.fingerprint), [fingerprintOfA2])
-        XCTAssertEqual(model.pending[0].advice, .compare)
+        XCTAssertEqual(model.pending[0].advice, .pair)
         XCTAssertEqual(model.pending[0].userId, userA)
         await model.approve(model.pending[0])
+        XCTAssertEqual(model.lastError, "Nothing is shared with that device that its keys could be sealed under. Scan its QR, paste its code, or send it an invite link.")
+        XCTAssertEqual(model.pending.count, 1)
+        let none = try await a2.core.sync()
+        XCTAssertEqual(none.keysReceived, [])
+        let codeOfA2 = await a2.core.pairingCode()
+        let paired = await model.pair(scanned: codeOfA2)
+        XCTAssertTrue(paired)
         XCTAssertEqual(model.pending, [])
         let own = try await a2.core.sync()
         XCTAssertEqual(own.keysReceived, [g])

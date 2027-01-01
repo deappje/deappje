@@ -91,7 +91,7 @@ fun ApprovalsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                             enabled = !state.busy,
                         ) { Text("Scan a device's code") }
                         Text(
-                            "A device of your own shows a square on its This device page. Scanning it approves that device for every group it asked for, after the core checked its key.",
+                            "A device shows a square on its This device page. Scanning it approves that device for every group it asked for, after the core checked its key. The square carries a secret of that device: scan it off its screen, and pass its text along only where nobody else reads it.",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(top = 4.dp),
                         )
@@ -116,16 +116,17 @@ fun ApprovalsScreen(state: UiState, run: Run, snackbar: SnackbarHostState) {
                         Text("Group: ${row.groupName ?: request.groupId}")
                         Text("Code: ${request.fingerprint}", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            when (request.inviteVerified) {
-                                true -> "Came through your invite link: the link vouches for it."
-                                false -> "Claims your invite link but the tag does not match. Do not approve."
-                                null -> "No invite: compare the code with the one on that device's screen before approving, or scan its square."
+                            when {
+                                request.inviteVerified == true -> "Came through your invite link: the link vouches for it."
+                                request.inviteVerified == false -> "Claims your invite link but the tag does not match. Do not approve."
+                                request.needsPairing -> "No invite vouches for it: scan the square on its This device page, or paste its code, to approve it."
+                                else -> "A device in the parent group: compare the code with the one on that device's screen before approving. Only a device that holds the parent's key can open what you approve."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Button(
                             onClick = { run { approve(request.requestId) } },
-                            enabled = request.inviteVerified != false && !state.busy,
+                            enabled = request.inviteVerified != false && !request.needsPairing && !state.busy,
                             modifier = Modifier.padding(top = 8.dp),
                         ) { Text("Approve") }
                     }

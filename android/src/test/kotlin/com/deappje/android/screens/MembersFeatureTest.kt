@@ -262,7 +262,7 @@ class MembersFeatureTest : HostCoreTest() {
         assertEquals("$userA@example", state.email)
         // The page's QR says the core's pairing code, and nothing of the shell's making.
         assertEquals(a.core.pairingCode(), state.pairingCode)
-        assertTrue(state.pairingCode, Regex("^deappje://pair/${state.deviceId}/[0-9a-f]{64}$").matches(state.pairingCode))
+        assertTrue(state.pairingCode, Regex("^deappje://pair/${state.deviceId}/[0-9a-f]{64}/[0-9a-f]{64}$").matches(state.pairingCode))
         assertEquals(state.pairingCode, Decoder().decode(state.pairingQr!!.rows()).text)
 
         // Sign out returns to sign-in; the device stays the device.

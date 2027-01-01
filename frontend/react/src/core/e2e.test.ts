@@ -63,7 +63,8 @@ describe("two browsers share a group through the wasm core", () => {
     expect(pending[0]).toMatchObject({ group_id: g, user_id: USER_B, platform: "web", invite_verified: true });
     expect(pending[0].fingerprint).toBe(await b.fingerprint());
     expect(pending[0].device_id).toBe(await b.deviceId());
-    await a.approveKeyRequest(pending[0].request_id);
+    expect(pending[0].needs_pairing).toBe(false);
+    await a.approveKeyRequest(pending[0].request_id, pending[0].device_id, pending[0].fingerprint, pending[0].invite_verified);
 
     // B syncs: the key arrives and the rows with it.
     report = await b.sync();

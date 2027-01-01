@@ -1,6 +1,12 @@
 //! `device` in memory: the handlers of `nanoservices/device/src/handlers.rs`
 //! rule for rule over maps. Membership is a table the test fills; the
 //! wake-ups the real one pushes are queued per device.
+//!
+//! And a server that lies, for the tests that play one ("A hostile
+//! server" below): it names devices of its own making among a group's
+//! holders, answers a request under another device or key, hands out
+//! wraps nobody made, and reads every wrap it stores. None of that is a
+//! rule of the real service; all of it is within what a server can do.
 
 use std::sync::Mutex;
 use std::collections::{BTreeMap, VecDeque};
@@ -123,6 +129,16 @@ impl Inner {
         ids
     }
 
+    /// The holders that stand: registered, and their user a member.
+    fn member_holders(&self, group_id: Uuid) -> Vec<Uuid> {
+        self.holder_devices(group_id).into_iter().filter(|id| self.stands(group_id, *id)).collect()
+    }
+
+    /// Whether a device is registered and its user a member of the group.
+    fn stands(&self, group_id: Uuid, device_id: Uuid) -> bool {
+        self.devices.get(&device_id).is_some_and(|d| self.role(d.user_id, group_id).is_some())
+    }
+
     fn info(&self, id: Uuid, d: &DeviceRow) -> DeviceInfo {
         DeviceInfo { id, user_id: d.user_id, public_key: d.public_key.clone(), platform: d.platform.clone() }
     }
@@ -184,12 +200,22 @@ impl DevicesModel {
         }
     }
 
-    /// `RemoveDevice`: the device, its keys and its requests go.
+    /// `RemoveDevice`: the device, its keys and its requests go, and the
+    /// member holders that remain in each group it held are told to
+    /// rotate: the device that went still has every key it held.
     pub fn remove_device(&self, device_id: Uuid) {
         let mut inner = self.inner.lock().expect("no poison");
+        let mut groups: Vec<Uuid> = inner.keys.iter().filter(|k| k.device_id == device_id).map(|k| k.group_id).collect();
+        groups.sort();
+        groups.dedup();
         inner.devices.remove(&device_id);
         inner.keys.retain(|k| k.device_id != device_id);
         inner.requests.retain(|_, r| r.device_id != device_id);
+        for group_id in groups {
+            for d in inner.member_holders(group_id) {
+                inner.wake(d, DeviceWakeup::Rotate { group_id });
+            }
+        }
     }
 
     /// `PurgeGroupKeysRequest`: every wrapped key and key request of the
@@ -225,11 +251,56 @@ impl DevicesModel {
         inner.devices.get(&device_id).map(|d| inner.info(device_id, d))
     }
 
-    /// A test's hostile server: reports another public key for a device.
+    // ---- A hostile server ----
+
+    /// Reports another public key for a device.
     pub fn swap_public_key(&self, device_id: Uuid, public_key: [u8; 32]) {
         if let Some(d) = self.inner.lock().expect("no poison").devices.get_mut(&device_id) {
             d.public_key = public_key.to_vec();
         }
+    }
+
+    /// A device row of the server's own making, under any user and any
+    /// key, that no person registered.
+    pub fn plant_device(&self, device_id: Uuid, user_id: Uuid, public_key: [u8; 32], platform: &str) {
+        self.inner.lock().expect("no poison").devices.insert(device_id, DeviceRow { user_id, public_key: public_key.to_vec(), platform: platform.to_owned() });
+    }
+
+    /// A wrapped-key row nobody published: what `GetWrappedKeys` hands the
+    /// device, and what makes `ListDevices` name it a holder. A row already
+    /// there for the device and generation is replaced.
+    pub fn plant_wrap(&self, group_id: Uuid, key_id: u32, device_id: Uuid, wrapped: Vec<u8>, wrapped_by_device: Uuid) {
+        let mut inner = self.inner.lock().expect("no poison");
+        inner.keys.retain(|k| !(k.group_id == group_id && k.key_id == key_id && k.device_id == device_id));
+        let id = crate::ids::random(&mut self.rng.lock().expect("no poison"));
+        let order = inner.next_order;
+        inner.next_order += 1;
+        inner.keys.push(KeyRow { id, group_id, key_id, device_id, wrapped, wrapped_by_device, order });
+    }
+
+    /// A key request nobody made, from any device the server has a row
+    /// of. Answers its id.
+    pub fn plant_request(&self, group_id: Uuid, device_id: Uuid, invite_id: Option<Uuid>, invite_tag: Vec<u8>) -> Uuid {
+        let mut inner = self.inner.lock().expect("no poison");
+        let id = crate::ids::random(&mut self.rng.lock().expect("no poison"));
+        let created_at_ms = inner.now_ms;
+        inner.requests.insert(id, RequestRow { group_id, device_id, invite_id, invite_tag, created_at_ms });
+        id
+    }
+
+    /// Answers an open request under another device from now on: the same
+    /// request id, another device and so another key.
+    pub fn swap_request_device(&self, request_id: Uuid, device_id: Uuid) {
+        if let Some(r) = self.inner.lock().expect("no poison").requests.get_mut(&request_id) {
+            r.device_id = device_id;
+        }
+    }
+
+    /// Every wrap the server stores for a device: it reads them all, its
+    /// own included.
+    pub fn wraps_for(&self, device_id: Uuid) -> Vec<WrappedKey> {
+        let inner = self.inner.lock().expect("no poison");
+        inner.keys.iter().filter(|k| k.device_id == device_id).map(|k| inner.key_msg(k)).collect()
     }
 
     /// Whether calls fail with `Unavailable`.
@@ -279,11 +350,16 @@ impl Devices for DevicesModel {
 
     async fn list_devices(&self, device_id: Uuid, group_id: Uuid) -> Result<Vec<DeviceInfo>, ApiError> {
         let inner = self.call()?;
-        inner.own_device(device_id)?;
+        let (user, _) = inner.own_device(device_id)?;
+        if inner.role(user, group_id).is_none() {
+            return Err(err(Code::PermissionDenied, "not a member of this group"));
+        }
         if !inner.holds(group_id, device_id) {
             return Err(err(Code::PermissionDenied, "the calling device holds no key for this group"));
         }
-        Ok(inner.holder_devices(group_id).into_iter().filter_map(|id| inner.devices.get(&id).map(|d| inner.info(id, d))).collect())
+        // The holders that stand: the key rows a removed member's devices
+        // still have are no standing in the group.
+        Ok(inner.member_holders(group_id).into_iter().filter_map(|id| inner.devices.get(&id).map(|d| inner.info(id, d))).collect())
     }
 
     async fn request_group_keys(&self, device_id: Uuid, group_id: Uuid, invite_id: Option<Uuid>, invite_tag: Option<[u8; 32]>) -> Result<KeyRequest, ApiError> {
@@ -311,10 +387,11 @@ impl Devices for DevicesModel {
 
     async fn list_key_requests(&self, device_id: Uuid) -> Result<Vec<KeyRequest>, ApiError> {
         let inner = self.call()?;
-        inner.own_device(device_id)?;
+        let (user, _) = inner.own_device(device_id)?;
         let mut out = Vec::new();
         for (id, r) in &inner.requests {
             if inner.holds(r.group_id, device_id)
+                && inner.role(user, r.group_id).is_some()
                 && let Ok(msg) = inner.request_msg(*id, r)
             {
                 out.push(msg);
@@ -339,13 +416,21 @@ impl Devices for DevicesModel {
         if !inner.holds(request.group_id, device_id) {
             return Err(err(Code::PermissionDenied, "the calling device holds no key for this group"));
         }
+        // A fulfilment hands over keys the fulfilling device holds itself.
+        if let Some((key_id, _)) = keys.iter().find(|(key_id, _)| !inner.holds_key(request.group_id, *key_id, device_id)) {
+            return Err(err(Code::PermissionDenied, format!("keys: the fulfilling device does not hold key {key_id}")));
+        }
         let Some(requester) = inner.devices.get(&request.device_id).cloned() else {
             inner.requests.remove(&request_id);
             return Err(err(Code::NotFound, "the requesting device is gone"));
         };
         let own = requester.user_id == user;
-        if !own && !matches!(inner.role(user, request.group_id), Some(Role::Admin | Role::Member)) {
-            return Err(err(Code::PermissionDenied, "a viewer approves no other user"));
+        // Nobody who is not a member approves anything, their own device
+        // included; a viewer approves nothing but its own.
+        match inner.role(user, request.group_id) {
+            None => return Err(err(Code::PermissionDenied, "not a member of this group")),
+            Some(Role::Viewer) if !own => return Err(err(Code::PermissionDenied, "a viewer does not approve another user's device")),
+            Some(_) => {}
         }
         if !own && inner.role(requester.user_id, request.group_id).is_none() {
             inner.requests.remove(&request_id);
@@ -381,9 +466,24 @@ impl Devices for DevicesModel {
         if key_id > 1 && !inner.holds_key(group_id, key_id - 1, device_id) {
             return Err(err(Code::FailedPrecondition, "the publishing device does not hold the previous key"));
         }
+        // One publisher per key id. A generation whose publisher is gone,
+        // or whose user is no longer in the group, gives way to a batch
+        // that lands a copy for every device that held one and still
+        // stands: then its rows go and the new publisher is taken. The
+        // first generation never gives way, and a batch that leaves a
+        // standing holder out is refused like any second publisher's.
+        let adopt_it = || err(Code::FailedPrecondition, "this key id was already published by another device; adopt it");
         let existing = inner.keys.iter().filter(|k| k.group_id == group_id && k.key_id == key_id).min_by_key(|k| k.order).map(|k| k.wrapped_by_device);
-        if existing.is_some_and(|other| other != device_id) {
-            return Err(err(Code::FailedPrecondition, "this key id was already published by another device; adopt it"));
+        if let Some(other) = existing.filter(|other| *other != device_id) {
+            if inner.stands(group_id, other) || key_id <= 1 {
+                return Err(adopt_it());
+            }
+            let landing: Vec<Uuid> = wraps.iter().map(|w| w.device_id).filter(|d| inner.stands(group_id, *d) && inner.holds_key(group_id, key_id - 1, *d)).collect();
+            let left_out = inner.keys.iter().any(|k| k.group_id == group_id && k.key_id == key_id && inner.stands(group_id, k.device_id) && !landing.contains(&k.device_id));
+            if left_out {
+                return Err(adopt_it());
+            }
+            inner.keys.retain(|k| !(k.group_id == group_id && k.key_id == key_id));
         }
         for w in &wraps {
             let Some(d) = inner.devices.get(&w.device_id).cloned() else { continue };

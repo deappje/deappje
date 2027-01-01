@@ -78,7 +78,8 @@ class EndToEndTest : HostCoreTest() {
         assertEquals(userB, pending[0].userId)
         assertEquals("android", pending[0].platform)
         assertEquals(true, pending[0].inviteVerified)
-        a.approveKeyRequest(pending[0].requestId)
+        assertFalse("the invite's secret is what the keys are sealed under", pending[0].needsPairing)
+        a.approveKeyRequest(pending[0].requestId, pending[0].deviceId, pending[0].fingerprint, pending[0].inviteVerified)
         assertTrue(a.pendingKeyRequests().isEmpty())
 
         // B receives the key, catches up and reads the post.

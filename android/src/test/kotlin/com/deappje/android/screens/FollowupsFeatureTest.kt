@@ -404,7 +404,7 @@ class FollowupsFeatureTest : HostCoreTest() {
     }
 
     @Test
-    fun `F51 subgroup trust is parent trust - a member added to a subgroup reads it with nobody approving, and a new device follows its parent`() = runBlocking {
+    fun `F51 subgroup trust is parent trust - a member added to a subgroup reads it with nobody approving, and a new device is paired into both`() = runBlocking {
         val (userA, userB) = world.users()
         val a = world.phone(userA)
         val b = world.phone(userB)
@@ -437,13 +437,16 @@ class FollowupsFeatureTest : HostCoreTest() {
         appB.open(Screen.Group(sub))
         assertEquals(listOf("only for the two of us"), appB.state.value.group!!.posts.map { it.text })
 
-        // B's second phone asks for both. One approval into the parent is the only tap: the subgroup follows by itself.
+        // B's second phone asks for both, and each waits for a person: no sync answers a request. The parent's
+        // has nothing a tap could seal its keys under, the subgroup's has the parent's key; scanning the phone's
+        // square pairs it into both at once.
         val b2 = world.phone(userB)
         b2.core.sync()
         appA.refresh()
         val asked = appA.state.value.pending.filter { it.request.deviceId == b2.core.deviceId() }
         assertEquals(listOf("Bob"), asked.map { it.name }.distinct())
-        appA.approve(asked.first { it.request.groupId == g }.request.requestId)
+        assertEquals(setOf(g to true, sub to false), asked.map { it.request.groupId to it.request.needsPairing }.toSet())
+        appA.approvePairing(b2.core.pairingCode())
         b2.core.sync()
         appA.refresh()
         b2.core.sync()

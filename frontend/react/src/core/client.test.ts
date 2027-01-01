@@ -84,7 +84,8 @@ describe("the client's lifetime", () => {
     // What the core holds in memory, as the same browser reads it back: the group's key among it.
     const opened = await openKept({ factory, strings });
     const groupKey = opened.storage.get(opened.storage.keys("k/")[0]);
-    expect(groupKey).toHaveLength(32);
+    // The key and the device that wrapped it (the core's key record since 2027-01-01).
+    expect(groupKey).toHaveLength(48);
     const names = opened.storage.keys("");
     expect(names.length).toBeGreaterThan(2);
     opened.storage.close();

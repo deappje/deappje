@@ -3,8 +3,10 @@ import SwiftUI
 
 /// The key requests this device may approve (docs/01-deappje/02-device.md):
 /// each with the requesting device's fingerprint, and whether the invite it
-/// came through vouches for it. Without an invite the person compares the
-/// code with what the other screen shows.
+/// came through vouches for it. A device no invite vouches for is approved
+/// by its QR or its pasted code, which carry a secret of its own; a
+/// subgroup's request from a device in the parent group by a tap, after
+/// the person compared the code with what the other screen shows.
 struct ApprovalsView: View {
     @Bindable var model: AppModel
     @State private var scanning = false
@@ -24,7 +26,7 @@ struct ApprovalsView: View {
             } header: {
                 Text("Pair a device")
             } footer: {
-                Text("A device shows its QR under This device. Scanning it approves that device for every group it asked for, without comparing codes by eye.")
+                Text("A device shows its QR under This device. Scanning it approves that device for every group it asked for. The QR carries a secret of that device: scan it off its screen, and pass its text along only where nobody else reads it.")
             }
             Section {
                 LabeledContent("This device's code") {
@@ -60,12 +62,16 @@ struct ApprovalsView: View {
                             Label("Compare the code with the other screen", systemImage: "eye")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        case .pair:
+                            Label("No invite vouches for it: scan its QR or paste its code above", systemImage: "qrcode.viewfinder")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         Button("Approve") {
                             Task { await model.approve(request) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(request.advice == .mismatch)
+                        .disabled(request.advice == .mismatch || request.advice == .pair)
                     }
                     .padding(.vertical, 4)
                 }

@@ -132,8 +132,10 @@ impl Inner {
     /// A waiting file is uploaded only once its object names it: between
     /// `attach_file` and the write that carries its reference a sync may
     /// run. It is dropped when its object is gone or names another file
-    /// in the slot. A viewer uploads nothing and holds nothing back: the
-    /// relay refuses the writes, and the files go with their objects.
+    /// in the slot. A file the bucket already holds under its key, byte
+    /// for byte, is uploaded: its PUT landed and the answer never came. A
+    /// viewer uploads nothing and holds nothing back: the relay refuses
+    /// the writes, and the files go with their objects.
     pub(super) async fn upload_queued(&mut self, group_id: Uuid) -> (u32, Vec<(Uuid, CoreError)>, Vec<(Uuid, String)>) {
         let (mut uploaded, mut failed, mut refused) = (0, Vec::new(), Vec::new());
         let mut held = std::collections::BTreeSet::new();
@@ -158,9 +160,10 @@ impl Inner {
                     uploaded += 1;
                 }
                 // The request itself is what storage will not take (a file
-                // over its slot's cap, a slot it does not know): no later
-                // sync changes that.
-                Err(CoreError::Api { code, detail }) if code == "invalid_argument" => {
+                // over its slot's cap, a slot it does not know), or the
+                // slot holds another file, which the bucket never replaces:
+                // no later sync changes that.
+                Err(CoreError::Api { code, detail }) if code == "invalid_argument" || code == "already_exists" => {
                     self.drop_queued_file(group_id, object_id, &slot);
                     refused.push((object_id, detail));
                 }
@@ -288,14 +291,17 @@ impl Core {
     /// The core seals them as the object names them and refuses (`Crypto`)
     /// bytes that are not that file: another picture, a resized copy, or a
     /// file uploaded by a core older than this call, whose seal cannot be
-    /// made again. Open to every role: a viewer serves what it holds,
-    /// which is not writing (`02-group.md`). True when this device
+    /// made again. Refused (`Forbidden`) for a viewer: answering a request
+    /// is the relay's `ClaimHistory` and `PushHistory`, which it takes
+    /// only from a role that writes (since 2027-01-01; a viewer's sync
+    /// names no file in `files_wanted` either). True when this device
     /// uploaded the file and answered the requests; false when there was
     /// none to answer or another holder took them first, and nothing was
     /// sent.
     pub async fn supply_file(&self, group_id: Uuid, object_id: Uuid, bytes: Vec<u8>) -> Result<bool, CoreError> {
         let mut inner = self.inner.lock().await;
         let inner = &mut *inner;
+        inner.may_write(group_id)?;
         let view = inner.view(group_id, object_id).ok_or(CoreError::Unknown { id: object_id })?;
         let file = files_of(&view.body).into_iter().next().ok_or(CoreError::Invalid { reason: "the object names no file".into() })?;
         let content_key: [u8; 32] = file.content_key.as_slice().try_into().map_err(|_| CoreError::Crypto { detail: "a file key is 32 bytes".into() })?;

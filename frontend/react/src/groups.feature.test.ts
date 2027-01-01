@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { addMember, addOwnDevice, failure, invite, newGroup, ofType, ORIGIN, post, profile, syncAll, World } from "./core/testing";
+import { addMember, addOwnDevice, failure, invite, newGroup, ofType, ORIGIN, post, profile, syncAll, tap, World } from "./core/testing";
 
 // Feature suite, "Groups and membership" (docs/01-deappje/03-testing.md).
 
@@ -32,7 +32,8 @@ describe("groups and membership", () => {
     expect(members[0]).toMatchObject({ group_id: g, user_id: A, role: "admin" });
     expect(members[0].id).toMatch(UUID);
     expect(a.storage.keys(`k/${g}/`)).toEqual([`k/${g}/1`]);
-    expect(a.storage.get(`k/${g}/1`)).toHaveLength(32);
+    // The key, and the device it came from: this one, which minted it.
+    expect(a.storage.get(`k/${g}/1`)).toHaveLength(32 + 16);
     const objects = await a.core.listObjects(g);
     expect(objects).toHaveLength(1);
     expect(objects[0]).toMatchObject({ id: profileId, seq: 1, pending: false, body: { type: "GroupProfile", fields: { name: "Us" } } });
@@ -69,7 +70,15 @@ describe("groups and membership", () => {
       fingerprint: await b.core.fingerprint(),
     });
     expect(pending[0].created_at_ms).toBeGreaterThanOrEqual(0);
-    await a.core.approveKeyRequest(pending[0].request_id);
+    // What is approved is what the screen showed: another fingerprint than the request carries is refused.
+    expect(await failure(a.core.approveKeyRequest(pending[0].request_id, pending[0].device_id, "aaaa-aaaa-aaaa", true))).toMatchObject({
+      name: "ApprovalError",
+      kind: "changed",
+      shown: "aaaa-aaaa-aaaa",
+      offered: pending[0].fingerprint,
+    });
+    await tap(a, pending[0]);
+    expect(await failure(tap(a, pending[0]))).toMatchObject({ name: "ApprovalError", kind: "gone" });
     expect((await a.core.pendingKeyRequests()).filter((r) => r.group_id === g)).toEqual([]);
 
     // B syncs: the key, then the rows.

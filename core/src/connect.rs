@@ -123,7 +123,8 @@ struct ConnectErrorBody {
 fn code_of(name: &str, status: u16) -> Code {
     match name {
         "invalid_argument" | "out_of_range" => Code::InvalidArgument,
-        "failed_precondition" | "aborted" | "already_exists" => Code::FailedPrecondition,
+        "failed_precondition" | "aborted" => Code::FailedPrecondition,
+        "already_exists" => Code::AlreadyExists,
         "permission_denied" | "unauthenticated" => Code::PermissionDenied,
         "not_found" => Code::NotFound,
         "unavailable" | "deadline_exceeded" | "canceled" => Code::Unavailable,

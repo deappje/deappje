@@ -4,7 +4,7 @@
 
 use uuid::Uuid;
 
-use super::derived_tests::{ANNA, BOB, CARL, Device, NOON, api_code, two_in_a_group};
+use super::derived_tests::{ANNA, BOB, CARL, Device, NOON, api_code, tap, two_in_a_group};
 use super::*;
 use crate::harness::{ModelServer, ServerPart, block_on};
 use crate::kratos::Identity;
@@ -223,95 +223,90 @@ fn holds(device: &Device, group: Uuid) -> bool {
 }
 
 #[test]
-fn f51_a_subgroups_keys_reach_a_parents_device_without_a_tap() {
+fn f51_a_subgroups_keys_go_out_under_the_parents_key() {
     let (server, a, b, g) = two_in_a_group();
     let sub = block_on(a.core.create_group(Some(g))).unwrap();
     let profile = a.create(sub, None, ObjectBody::GroupProfile(GroupProfile { name: "Side".into(), ..Default::default() }));
     a.sync();
     let device = |d: &Device| block_on(d.core.device_id());
+    let requests_of = |holder: &Device, asking: &Device| -> Vec<PendingRequestView> { block_on(holder.core.pending_key_requests()).unwrap().into_iter().filter(|r| r.device_id == device(asking)).collect() };
 
     // Anna made the subgroup on this phone: adding Bob publishes its key
-    // for his phone, which holds the parent's, at once. Nobody asks,
-    // nobody approves.
+    // for his phone, which holds the parent's, at once, sealed under the
+    // parent's key. Nobody asks, nobody approves.
     block_on(a.core.add_member(sub, BOB, "member".into())).unwrap();
     assert!(server.devices.holders(sub).contains(&device(&b)));
     assert_eq!(server.devices.open_requests(sub), 0);
+    for wrap in server.devices.wraps_for(device(&b)).iter().filter(|k| k.group_id == sub) {
+        assert!(matches!(crate::keyring::WrapForm::of(&wrap.wrapped), Some(crate::keyring::WrapForm::Bound(crate::keyring::Binding::Parent { group_id, key_id: 1 })) if group_id == g));
+    }
     assert_eq!(b.sync().keys_received, vec![sub]);
     b.sync();
     assert!(block_on(b.core.read_object(sub, profile)).is_some());
     assert!(block_on(a.core.pending_key_requests()).unwrap().is_empty());
 
-    // Bob's second phone joins the parent later (Bob approves it there),
-    // so it was no holder when he was added: it asks for the subgroup's
-    // keys, and the next holder to sync answers without a person.
+    // Bob's second phone joins the parent later, so it was no holder when
+    // he was added: it asks for the keys of both. A request is answered by
+    // a person, never by a sync on the server's word that the device holds
+    // the parent's key (it holds none).
     let b2 = Device::new(&server, 3, BOB, NOON);
     b2.sync();
-    let mine: Vec<PendingRequestView> = block_on(b.core.pending_key_requests()).unwrap();
-    assert_eq!(mine.iter().map(|r| r.group_id).collect::<Vec<_>>(), vec![g, sub].into_iter().filter(|x| mine.iter().any(|r| r.group_id == *x)).collect::<Vec<_>>());
-    assert_eq!(mine.len(), 2, "no key of the parent yet: both wait for a person");
-    block_on(b.core.approve_key_request(mine.iter().find(|r| r.group_id == g).unwrap().request_id)).unwrap();
-    assert_eq!(server.devices.open_requests(sub), 1);
     a.sync();
-    assert_eq!(server.devices.open_requests(sub), 0, "Anna's sync answered it");
+    b.sync();
+    assert_eq!((server.devices.open_requests(g), server.devices.open_requests(sub)), (1, 1), "no sync answers a request");
+    let mine = requests_of(&b, &b2);
+    assert_eq!(mine.len(), 2, "{mine:?}");
+    let (of_parent, of_sub) = (mine.iter().find(|r| r.group_id == g).unwrap(), mine.iter().find(|r| r.group_id == sub).unwrap());
+    // The parent's request has nothing a tap could bind its keys to: that
+    // phone is paired. The subgroup's has the parent's key.
+    assert_eq!((of_parent.needs_pairing, of_sub.needs_pairing), (true, false));
+    assert_eq!(tap(&b, of_parent), Err(ApprovalError::NeedsPairing { device_id: device(&b2) }));
+    tap(&b, of_sub).unwrap();
+    assert_eq!(server.devices.open_requests(sub), 0);
+    // Approved, and still closed to it: the subgroup's key is sealed under
+    // the parent's, which that phone does not hold yet. It waits, and its
+    // sync says so.
+    let report = block_on(b2.core.sync()).unwrap();
+    assert!(report.keys_received.is_empty(), "{report:?}");
+    assert_eq!(report.failures, vec![SyncFailure { group_id: Some(sub), kind: SyncFailureKind::NoKey }]);
+    assert!(!holds(&b2, sub));
+    assert_eq!(block_on(b.core.approve_pairing(block_on(b2.core.pairing_code()))).unwrap().len(), 1);
     let received = b2.sync().keys_received;
-    assert!(received.contains(&g) && received.contains(&sub), "{received:?}");
+    assert!(received.contains(&g) && received.contains(&sub), "the parent's key, and with it the subgroup's: {received:?}");
     assert!(holds(&b2, sub));
 
     // Carl joins the parent and Bob adds him to the subgroup. Bob's phone
     // did not mint the subgroup's key, so nothing is published; Carl's
-    // phone asks, and a holder that lists its requests answers it there
-    // and is shown nothing to approve.
+    // phone asks, and a holder's person approves it with a tap.
     let c = Device::new(&server, 4, CARL, NOON);
     super::derived_tests::join(&a, &c, g);
     block_on(b.core.add_member(sub, CARL, "member".into())).unwrap();
     assert!(!server.devices.holders(sub).contains(&device(&c)));
     c.sync();
+    a.sync();
     assert_eq!(server.devices.open_requests(sub), 1);
-    assert!(block_on(a.core.pending_key_requests()).unwrap().is_empty());
-    assert_eq!(server.devices.open_requests(sub), 0);
+    let waiting = requests_of(&a, &c);
+    assert_eq!(waiting.iter().map(|r| (r.group_id, r.needs_pairing)).collect::<Vec<_>>(), vec![(sub, false)]);
+    assert_eq!(server.devices.open_requests(sub), 1, "listing answers nothing");
+    tap(&a, &waiting[0]).unwrap();
     assert_eq!(c.sync().keys_received, vec![sub]);
 
-    // A device that does not hold the parent's key is a person's to
-    // approve, in the subgroup as in the parent; once it holds the
-    // parent's, the subgroup follows. A key that is not the one pinned
-    // for it is never answered.
+    // A viewer of the subgroup answers nobody else's device: the server
+    // refuses it, and the request waits for a holder that may.
+    block_on(a.core.set_member_role(sub, BOB, "viewer".into())).unwrap();
     let c2 = Device::new(&server, 5, CARL, NOON);
     c2.sync();
-    a.sync();
-    let waiting = block_on(a.core.pending_key_requests()).unwrap();
-    assert_eq!(waiting.len(), 2, "{waiting:?}");
-    block_on(a.core.approve_key_request(waiting.iter().find(|r| r.group_id == g).unwrap().request_id)).unwrap();
-    let real = crate::shell::DeviceKeyExt::public_key(&*c2.key);
-    server.devices.swap_public_key(device(&c2), [9; 32]);
-    let waiting = block_on(a.core.pending_key_requests()).unwrap();
-    assert_eq!(waiting.iter().map(|r| r.group_id).collect::<Vec<_>>(), vec![sub], "another key than the one Anna pinned");
+    let asked = requests_of(&b, &c2);
+    let of_sub = asked.iter().find(|r| r.group_id == sub).unwrap();
+    assert!(matches!(tap(&b, of_sub), Err(ApprovalError::Failed { ref kind, code: Some(ref code), .. }) if kind == "api" && code == "permission_denied"));
     assert_eq!(server.devices.open_requests(sub), 1);
-    server.devices.swap_public_key(device(&c2), real);
-    assert!(block_on(a.core.pending_key_requests()).unwrap().is_empty());
-    let received = c2.sync().keys_received;
-    assert!(received.contains(&g) && received.contains(&sub), "{received:?}");
-
-    // A viewer of the subgroup answers nobody else's device: the request
-    // waits for a holder that may.
-    block_on(a.core.set_member_role(sub, BOB, "viewer".into())).unwrap();
-    let c3 = Device::new(&server, 6, CARL, NOON);
-    super::derived_tests::pair(&c, &c3);
-    c3.sync();
-    assert!(holds(&c3, g));
-    if !holds(&c3, sub) {
-        b.sync();
-        b2.sync();
-        assert_eq!(server.devices.open_requests(sub), 1, "a viewer's sync leaves it");
-        a.sync();
-        assert_eq!(server.devices.open_requests(sub), 0);
-        c3.sync();
-    }
-    assert!(holds(&c3, sub));
+    super::derived_tests::pair(&c, &c2);
+    assert!(holds(&c2, g) && holds(&c2, sub), "Carl's own phone pairs it into both");
 
     // With a second generation the keys cannot be published in one call,
     // so nothing is: no device is left with half of them. The device
-    // asks, a holder answers with every generation, and it reads what was
-    // written under each.
+    // asks, a holder's person approves, every generation goes out under
+    // the parent's key, and it reads what was written under each.
     block_on(a.core.remove_member(sub, CARL)).unwrap();
     block_on(a.core.rotate_keys(sub)).unwrap();
     let later = a.create(sub, None, post("under the second key"));
@@ -319,7 +314,9 @@ fn f51_a_subgroups_keys_reach_a_parents_device_without_a_tap() {
     block_on(a.core.add_member(sub, CARL, "member".into())).unwrap();
     assert!(!server.devices.holders(sub).contains(&device(&c)));
     c.sync();
-    a.sync();
+    let waiting = requests_of(&a, &c);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    tap(&a, &waiting[0]).unwrap();
     c.sync();
     c.sync();
     assert!(block_on(c.core.read_object(sub, profile)).is_some() && block_on(c.core.read_object(sub, later)).is_some());
@@ -451,8 +448,10 @@ fn f53_a_sync_mints_the_next_key_when_a_member_is_gone() {
     assert_eq!(newest_key_id(&server, g), 3);
 
     // An admin's removal followed by the screen's `rotate_keys` is one
-    // rotation, not two; a member taking one of their own devices out is
-    // none (that is `remove_device`'s answer, a person's call).
+    // rotation, not two. A member taking one of their own devices off the
+    // account brings one as well: the device that went still has every
+    // key it held, and it may be one that was lost. The holder that saw
+    // it hold the key mints, at its next sync; the other receives.
     let e = Device::new(&server, 5, Uuid::from_u128(0xE0), NOON);
     super::derived_tests::join(&a, &e, g);
     b.sync();
@@ -464,7 +463,11 @@ fn f53_a_sync_mints_the_next_key_when_a_member_is_gone() {
     let b2 = Device::new(&server, 6, BOB, NOON);
     super::derived_tests::pair(&b, &b2);
     assert_eq!(block_on(b.core.remove_device(device(&b2))).unwrap(), vec![g]);
-    assert!(a.sync().keys_rotated.is_empty() && b.sync().keys_rotated.is_empty());
+    assert!(server.devices.take_wakeups(device(&a)).contains(&crate::harness::DeviceWakeup::Rotate { group_id: g }), "the remaining holders are told");
+    assert_eq!(b.sync().keys_rotated, vec![g]);
+    let report = a.sync();
+    assert_eq!((report.keys_received.clone(), report.keys_rotated.clone()), (vec![g], vec![]), "{report:?}");
+    assert!(b.sync().keys_rotated.is_empty(), "once");
 
     // The device keeps who was here under the latest key across restarts.
     let f = Device::new(&server, 7, Uuid::from_u128(0xF0), NOON);
@@ -797,8 +800,10 @@ fn f37_a_file_that_expired_from_the_bucket_is_put_back_by_a_holder() {
     assert!(b.sync().files_answered.is_empty());
     assert_eq!(block_on(b.core.download_file(g, photo, file.clone())).unwrap(), picture);
 
-    // A viewer serves what it holds: Bob, read-only now, puts the file
-    // back for Anna, whose request survived a restart of her phone.
+    // A viewer answers no request: the relay takes an answer only from a
+    // role that writes, so Bob, read-only now, is told of no file to put
+    // back and is refused when he tries. Anna's request, which survived a
+    // restart of her phone, waits; a member again, Bob answers it.
     block_on(a.core.set_member_role(g, BOB, "viewer".into())).unwrap();
     server.advance(crate::harness::FILE_LIFETIME_MS);
     server.expire_files();
@@ -806,6 +811,11 @@ fn f37_a_file_that_expired_from_the_bucket_is_put_back_by_a_holder() {
     let reopened = a.reopened(&server);
     assert!(block_on(reopened.request_file(g, photo)).unwrap());
     assert_eq!(server.relay.open_requests(g), 1, "the request was kept, not made again");
+    assert!(b.sync().files_wanted.is_empty(), "a viewer is asked for nothing");
+    assert!(matches!(block_on(b.core.supply_file(g, photo, picture.clone())), Err(CoreError::Forbidden { .. })));
+    assert!(!server.bucket_has(&key));
+    assert_eq!(server.relay.open_requests(g), 1, "and the request stands");
+    block_on(a.core.set_member_role(g, BOB, "member".into())).unwrap();
     assert_eq!(b.sync().files_wanted.len(), 1);
     assert!(block_on(b.core.supply_file(g, photo, picture.clone())).unwrap());
     let report = block_on(reopened.sync()).unwrap();

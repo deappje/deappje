@@ -25,12 +25,14 @@
 //! settle up), [`polls`] (tallies), [`unread`] (counts against this
 //! device's markers), [`export`] (the bundle a person reads without the
 //! app, a [`zip`] written by hand), [`pairing`] (what a device's QR says),
-//! [`location`] (when a fix is written, which positions show).
+//! [`approval`] (why a tap approved nothing), [`location`] (when a fix is
+//! written, which positions show).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod api;
+pub mod approval;
 pub mod calendar;
 pub mod civil;
 pub mod connect;

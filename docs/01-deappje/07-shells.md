@@ -34,7 +34,7 @@ scrolling bar under the group's title; the browser as a side list.
 | Group: Map | the group's recommendations (venues) by category with comments and reactions, as a list (F84) and as pins; who shares their position now, and sharing one's own for a set time; the map on the project's own tiles, picking a place, the look (`08-map.md`, F94-F99) | objects 80, 81; the map and location calls |
 | Members | members with roles; an admin changes a role and removes a member (then rotates the keys); one's own profile; leave (F85) | `listMembers`, `setMemberRole`, `removeMember`, `rotateKeys`, `leaveGroup`, object 2 |
 | Invite | role, expiry, uses; the link, its QR, the share sheet or copy (F86) | `createInvite` |
-| Approvals | pending key requests with fingerprint and whether the invite vouches; approve; on a phone, scan a device's QR (F62, F89) | `pendingKeyRequests`, `approveKeyRequest`, the pairing calls |
+| Approvals | pending key requests with fingerprint and whether the invite vouches; approve, where the invite vouches or the request is a subgroup's; any other device by its code: on a phone, scan its QR, everywhere paste it (F62, F89) | `pendingKeyRequests`, `approveKeyRequest`, the pairing calls |
 | Group settings | name, description, avatar, kind, message retention; upload quality for this group; export this group (F87, F89) | object 1; export |
 | This device | fingerprint and its QR; upload quality default; export everything; sign out (F87) | `fingerprint`, `deviceId`, `logout`; export |
 
@@ -75,6 +75,15 @@ Set on 2026-11-06 from the three first passes, which had each chosen differently
   only. An invite is offered to admins only.
 - **An album without a cover** shows a placeholder, not a photo of the shell's choosing.
 - **QR**: an invite's QR is its link; the device page's QR is the core's `pairingCode()`.
+  Since 2027-01-01 that code carries a secret of the device (`02-device.md`): a shell shows
+  it and offers it to copy, and never sends or logs it.
+- **An approval is of what the screen showed** (2027-01-01): `approveKeyRequest` takes the
+  request's id and the `device_id`, `fingerprint` and `invite_verified` of the
+  `PendingRequestView` the person looked at, and fails with an `ApprovalError` a shell words:
+  `gone`, `changed` (the server offers another device or key under the request than was
+  shown: say both fingerprints, approve nothing), `needs_pairing` (nothing is shared with
+  that device; scan or paste its code, or send it a link) and `failed`. A request with
+  `needs_pairing` offers no tap.
 - **The ninth section is called Map** (round 26); its list is headed Recommendations.
 
 ## Order

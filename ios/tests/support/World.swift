@@ -167,12 +167,24 @@ public func invite(_ a: Phone, _ g: Uuid, role: String = "member") async throws 
     return World.origin + link
 }
 
-/// Holder `a` approves the request of `device`, found by its device id.
+/// A tap on a request as the holder's screen showed it.
+public func tap(_ a: Phone, _ request: PendingRequestView) async throws {
+    try await a.core.approveKeyRequest(requestId: request.requestId, deviceId: request.deviceId, fingerprint: request.fingerprint, inviteVerified: request.inviteVerified)
+}
+
+/// Holder `a` approves the request of `device`, found by its device id: by
+/// a tap when the invite it came through vouches for it (or a parent's key
+/// is shared), and by its pairing code when nothing is (`needsPairing`).
 public func approve(_ a: Phone, _ device: Phone) async throws {
     let id = await device.core.deviceId()
     let pending = try await a.core.pendingKeyRequests()
     guard let request = pending.first(where: { $0.deviceId == id }) else { throw Unexpected("no request from \(id) in \(pending)") }
-    try await a.core.approveKeyRequest(requestId: request.requestId)
+    if request.needsPairing {
+        let code = await device.core.pairingCode()
+        _ = try await a.core.approvePairing(scanned: code)
+    } else {
+        try await tap(a, request)
+    }
 }
 
 /// `b` joins `a`'s group through an invite and is approved; afterwards `b`

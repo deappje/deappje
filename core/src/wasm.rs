@@ -184,6 +184,11 @@ export interface PendingRequestView {
     /** Whether the invite it came through vouches for it; absent when it came through none this device knows. */
     invite_verified?: boolean;
     created_at_ms: number;
+    /**
+     * Whether `approveKeyRequest` cannot approve it (`needs_pairing`): no invite this device holds vouches for it
+     * and the group is no subgroup whose parent's key this device holds. Approve that device with its pairing code.
+     */
+    needs_pairing: boolean;
 }
 
 export interface InvalidWrite {
@@ -594,6 +599,24 @@ export interface PairingError extends Error {
     offered?: string;
 }
 
+/**
+ * How `approveKeyRequest` refuses (its `name` is `ApprovalError`; a failure to approve a request that was as
+ * shown is a `CoreError` like any other).
+ */
+export interface ApprovalError extends Error {
+    /**
+     * The request is no longer open; the server now offers another device, key or invite under it than the screen
+     * showed; nothing is shared with the asking device that its keys could be sealed under (use its pairing code).
+     */
+    kind: "gone" | "changed" | "needs_pairing";
+    /** The device the screen showed, but for `gone`. */
+    device_id?: string;
+    /** `changed` only: the fingerprint the screen showed. */
+    shown?: string;
+    /** `changed` only: the fingerprint of the key the request carries now. */
+    offered?: string;
+}
+
 /** How a Core method fails: `kind` is the core's error variant, `code` the server's answer for an `api` one. */
 export interface CoreError extends Error {
     kind: "api" | "not_signed_in" | "no_key" | "invalid" | "forbidden" | "unknown" | "login" | "link" | "crypto" | "pin" | "newer_object";
@@ -841,6 +864,7 @@ fn pending_to_js(p: &PendingRequestView) -> JsValue {
         .set("fingerprint", p.fingerprint.as_str())
         .opt("invite_verified", p.invite_verified)
         .ms("created_at_ms", p.created_at_ms)
+        .set("needs_pairing", p.needs_pairing)
         .done()
 }
 
@@ -942,6 +966,31 @@ fn pairing_error(e: crate::pairing::PairingError) -> JsValue {
     };
     let error = js_sys::Error::new(&message);
     error.set_name("PairingError");
+    let set = |name: &str, value: &str| Reflect::set(&error, &JsValue::from_str(name), &JsValue::from_str(value)).expect("an Error takes a property");
+    set("kind", kind);
+    if let Some(device_id) = device_id {
+        set("device_id", &device_id.to_string());
+    }
+    if let Some((shown, offered)) = fingerprints {
+        set("shown", &shown);
+        set("offered", &offered);
+    }
+    error.into()
+}
+
+/// A refused tap as the shell catches it: an `Error` named
+/// `ApprovalError` with its `kind`; a failed approval is a `CoreError`.
+fn approval_error(e: crate::approval::ApprovalError) -> JsValue {
+    use crate::approval::ApprovalError;
+    let message = e.to_string();
+    let (kind, device_id, fingerprints) = match e {
+        ApprovalError::Gone => ("gone", None, None),
+        ApprovalError::Changed { device_id, shown, offered } => ("changed", Some(device_id), Some((shown, offered))),
+        ApprovalError::NeedsPairing { device_id } => ("needs_pairing", Some(device_id), None),
+        ApprovalError::Failed { kind, code, detail } => return core_error(&kind, code, &detail),
+    };
+    let error = js_sys::Error::new(&message);
+    error.set_name("ApprovalError");
     let set = |name: &str, value: &str| Reflect::set(&error, &JsValue::from_str(name), &JsValue::from_str(value)).expect("an Error takes a property");
     set("kind", kind);
     if let Some(device_id) = device_id {
@@ -1215,23 +1264,28 @@ impl WasmCore {
         Ok(join_to_js(&self.inner.join(link).await.map_err(js_error)?))
     }
 
-    /// The key requests this device may approve: the ones that need a
-    /// person. A subgroup's request from a device that holds the parent's
-    /// key is answered here and is not in the list.
+    /// The key requests this device may approve, every one of them a
+    /// person's to decide; `needs_pairing` says which a tap cannot.
     #[wasm_bindgen(js_name = pendingKeyRequests, unchecked_return_type = "PendingRequestView[]")]
     pub async fn pending_key_requests(&self) -> Result<JsValue, JsValue> {
         Ok(list(&self.inner.pending_key_requests().await.map_err(js_error)?, pending_to_js))
     }
 
-    /// Approves a request: the person compared the fingerprint, or the
-    /// invite vouched for it.
+    /// Approves a request as the screen showed it: the `device_id`,
+    /// `fingerprint` and `invite_verified` of its `PendingRequestView`,
+    /// handed back. Rejects with an `ApprovalError` when the request is
+    /// gone, when the server now offers another device, key or invite
+    /// under it, or when nothing is shared with the asking device that
+    /// its keys could be sealed under (`needs_pairing`: use
+    /// `approvePairing`); with a `CoreError` when approving itself failed.
     #[wasm_bindgen(js_name = approveKeyRequest, unchecked_return_type = "undefined")]
-    pub async fn approve_key_request(&self, request_id: String) -> Result<JsValue, JsValue> {
-        self.inner.approve_key_request(id(&request_id, "requestId")?).await.map_err(js_error)?;
+    pub async fn approve_key_request(&self, request_id: String, device_id: String, fingerprint: String, invite_verified: Option<bool>) -> Result<JsValue, JsValue> {
+        self.inner.approve_key_request(id(&request_id, "requestId")?, id(&device_id, "deviceId")?, fingerprint, invite_verified).await.map_err(approval_error)?;
         Ok(done())
     }
 
-    /// Mints the next key generation for the group (after a removal).
+    /// Mints the next key generation for the group (after a removal); a
+    /// `CoreError` when it could not be published and none was adopted.
     #[wasm_bindgen(js_name = rotateKeys, unchecked_return_type = "undefined")]
     pub async fn rotate_keys(&self, group_id: String) -> Result<JsValue, JsValue> {
         self.inner.rotate_keys(id(&group_id, "groupId")?).await.map_err(js_error)?;
@@ -1448,7 +1502,8 @@ impl WasmCore {
     // ---- Pairing ----
 
     /// What this device's pairing QR says: `deappje://pair/<device
-    /// id>/<hash of its public key>`, for the shell to draw.
+    /// id>/<hash of its public key>/<its pairing secret>`, for the shell
+    /// to draw. To be shown, not sent.
     #[wasm_bindgen(js_name = pairingCode, unchecked_return_type = "string")]
     pub async fn pairing_code(&self) -> JsValue {
         JsValue::from_str(&self.inner.pairing_code().await)
@@ -1456,7 +1511,8 @@ impl WasmCore {
 
     /// The holder's side of a scan: approves the open key requests of the
     /// device the scanned text names, when the key each carries hashes to
-    /// what the text says. Rejects with a `PairingError` when the text is
+    /// what the text says, every wrap sealed under the secret the text
+    /// carries. Rejects with a `PairingError` when the text is
     /// no code, the device has no request, or the server offers another
     /// key (nothing is approved then); with a `CoreError` when approving
     /// itself failed.

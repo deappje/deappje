@@ -802,7 +802,8 @@ describe("derivations on the screens", () => {
     // Anna's second device signs in and registers; its code is what its own page shows.
     const a2 = await world.browser(A);
     const code = await a2.core.pairingCode();
-    expect(code).toBe(`deappje://pair/${await a2.core.deviceId()}/${code.split("/").at(-1)}`);
+    // The device, the hash of its key, and its pairing secret.
+    expect(code).toMatch(new RegExp(`^deappje://pair/${await a2.core.deviceId()}/[0-9a-f]{64}/[0-9a-f]{64}$`));
 
     open(a, "/approvals");
     await screen.findByText("No device is waiting for keys.");
@@ -821,7 +822,8 @@ describe("derivations on the screens", () => {
     // After its first sync it has asked, in both groups: one paste approves both.
     await a2.core.sync();
     focus();
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByText("No invite vouches for it: paste its pairing code below.")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     paste(code);
     const fingerprint = await a2.core.fingerprint();
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(`Approved: the web device ${fingerprint}, for 2 groups.`));

@@ -4,8 +4,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { App, OFFLINE, sessionOf, Shell } from "./App";
 import type { ObjectBody } from "./core";
 import { body } from "./core/objects";
-import { addMember, failure, invite, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
-import { Approvals } from "./screens/Approvals";
+import { addMember, failure, invite, newGroup, ofType, post, profile, syncAll, tap, World } from "./core/testing";
+import { approvalRefusal, Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
 import { SignIn } from "./screens/SignIn";
 import { focus, go, indicator, leave, open, PNG, Screen } from "./screens/testing";
@@ -101,14 +101,22 @@ describe("screens", () => {
     expect((await a.core.pendingKeyRequests()).filter((r) => r.group_id === g)).toEqual([]);
     expect((await b.core.sync()).keys_received).toEqual([g]);
 
-    // A device of one's own came through no invite: the fingerprint decides.
+    // A device of one's own came through no invite: it is listed with its fingerprint, so the person knows
+    // which device asks, and it is approved by its pairing code, not by a tap.
     const a2 = await world.browser(A);
     await a2.core.sync();
     focus();
     const own = (await screen.findByText(await a2.core.fingerprint())).closest("li")!;
-    expect(within(own).getByText("No invite: compare the fingerprint with what the device shows.")).toBeDefined();
+    expect(within(own).getByText("No invite vouches for it: paste its pairing code below.")).toBeDefined();
     expect(within(own).getByText(new RegExp(`device of ${A}`))).toBeDefined();
-    fireEvent.click(within(own).getByRole("button", { name: "Approve" }));
+    expect(within(own).queryByRole("button", { name: "Approve" })).toBeNull();
+    // What a tap would be told, in words.
+    expect(approvalRefusal(await failure(tap(a, (await a.core.pendingKeyRequests())[0])))).toBe(
+      "Nothing is shared with that device that its keys could be sealed under. Paste its pairing code below, or send it an invite link.",
+    );
+    const form = within(screen.getByRole("form", { name: "Approve a device by its pairing code" }));
+    fireEvent.change(form.getByLabelText("The device's pairing code"), { target: { value: await a2.core.pairingCode() } });
+    fireEvent.click(form.getByRole("button", { name: "Approve the device" }));
     await screen.findByText("No device is waiting for keys.");
     expect((await a2.core.sync()).keys_received).toEqual([g]);
     a.dispose();

@@ -449,6 +449,41 @@ fn a_viewers_push_is_refused_for_good_and_the_sync_goes_on() {
     assert_eq!(a.live(w.group), b.live(w.group));
 }
 
+/// The relay takes an answer to a history request only from a role that
+/// writes (2027-01-01): a viewer holds the group's key, and could seal
+/// anything as the group's history. A viewer's device that comes to serve
+/// all the same (its core has not heard of its role yet) is refused, and
+/// that stops nothing: its own sync goes on, and the request is there for
+/// a holder that may answer it.
+#[test]
+fn a_viewer_that_comes_to_serve_history_is_refused_and_nothing_waits_on_it() {
+    let w = World::new(31);
+    let (mut a, mut v) = (w.device(1, 1), w.device(2, 2));
+    let posts: Vec<Uuid> = (0..3).map(|i| a.post(w.group, &format!("post {i}"))).collect();
+    a.sync(&w.model, w.group);
+    v.sync(&w.model, w.group);
+    w.model.evict();
+    assert!(w.model.log(w.group).is_empty(), "every device acked: the rows went");
+    w.model.add_member(w.group, v.user, Role::Viewer);
+    let mut b = w.device(3, 3);
+    let events = b.sync(&w.model, w.group);
+    assert!(matches!(events.as_slice(), [Event::HistoryRequested { .. }]), "{events:?}");
+
+    assert_eq!(v.serve(&w.model, w.group), vec![], "refused, and no error of the sync");
+    assert!(w.model.log(w.group).is_empty(), "nothing of the viewer's went into the log");
+    assert_eq!(w.model.open_requests(w.group), 1, "the request stands");
+    assert_eq!(v.sync(&w.model, w.group), vec![], "the viewer's own sync goes on");
+    assert_eq!(v.phase(w.group), Phase::Holder);
+
+    let served = a.serve(&w.model, w.group);
+    assert!(matches!(served.as_slice(), [Event::HistoryServed { rows: 3, .. }]), "{served:?}");
+    let events = b.sync(&w.model, w.group);
+    assert!(events.contains(&Event::BecameHolder), "{events:?}");
+    for p in &posts {
+        assert!(b.read::<Post>(w.group, *p).is_some());
+    }
+}
+
 /// A viewer's device derives deletes too (a child of a tombstoned parent
 /// is dead): the relay refuses them, the tombstone stays on the device,
 /// and nothing is reported as a write of its person.

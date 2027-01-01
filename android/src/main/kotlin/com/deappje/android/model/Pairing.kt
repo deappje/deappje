@@ -1,5 +1,6 @@
 package com.deappje.android.model
 
+import uniffi.deappje_core.ApprovalException
 import uniffi.deappje_core.PairingException
 
 /**
@@ -24,6 +25,18 @@ suspend fun AppModel.approvePairing(scanned: String) = act {
     } catch (e: PairingException) {
         notice(pairingRefusal(e))
     }
+}
+
+/** Why a tap on Approve approved nothing, in words. */
+internal fun approvalRefusal(e: ApprovalException): String = when (e) {
+    is ApprovalException.Gone ->
+        "That request is no longer waiting: another device answered it, or its device is gone."
+    is ApprovalException.Changed ->
+        "Not approved. The server now offers another device or key under that request (${e.offered}) than this screen showed (${e.shown}). Someone may be in between: look at the list again, and approve nothing whose code keeps changing."
+    is ApprovalException.NeedsPairing ->
+        "Nothing is shared with that device that its keys could be sealed under. Scan the square on its This device page, paste its code, or send it an invite link."
+    is ApprovalException.Failed ->
+        if (e.kind == "api" && e.code == "unavailable") "The server cannot be reached, so nothing was approved." else "Approving did not go through: ${e.detail}"
 }
 
 /** Why a scan approved nothing, in words. */

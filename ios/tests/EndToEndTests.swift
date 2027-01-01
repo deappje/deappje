@@ -55,7 +55,8 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(pending[0].inviteVerified, true)
         let fingerprintOfB = await b.core.fingerprint()
         XCTAssertEqual(pending[0].fingerprint, fingerprintOfB)
-        try await a.core.approveKeyRequest(requestId: pending[0].requestId)
+        XCTAssertFalse(pending[0].needsPairing, "the invite's secret is what the keys are sealed under")
+        try await a.core.approveKeyRequest(requestId: pending[0].requestId, deviceId: pending[0].deviceId, fingerprint: pending[0].fingerprint, inviteVerified: pending[0].inviteVerified)
         let afterApproval = try await a.core.pendingKeyRequests()
         XCTAssertTrue(afterApproval.isEmpty)
 

@@ -44,7 +44,8 @@ class GroupsFeatureTest : HostCoreTest() {
         assertEquals(Triple(g, userA, "admin"), Triple(members[0].groupId, members[0].userId, members[0].role))
         assertTrue(uuid.matches(members[0].id))
         assertEquals(listOf("k/$g/1"), a.storage.keys("k/$g/"))
-        assertEquals(32, a.storage.get("k/$g/1")!!.size)
+        // The key, and the device it came from: this one, which minted it.
+        assertEquals(32 + 16, a.storage.get("k/$g/1")!!.size)
         val objects = a.core.listObjects(g)
         assertEquals(1, objects.size)
         assertEquals(profileId, objects[0].id)
@@ -82,7 +83,7 @@ class GroupsFeatureTest : HostCoreTest() {
         assertEquals(b.core.deviceId(), request.deviceId)
         assertEquals(b.core.fingerprint(), request.fingerprint)
         assertTrue(request.createdAtMs >= 0)
-        a.core.approveKeyRequest(request.requestId)
+        tap(a, request)
         assertTrue(a.core.pendingKeyRequests().none { it.groupId == g })
 
         // B syncs: the key, then the rows.
