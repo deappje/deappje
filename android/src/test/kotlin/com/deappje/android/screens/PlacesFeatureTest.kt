@@ -11,6 +11,7 @@ import com.deappje.android.model.VenueForm
 import com.deappje.android.model.comment
 import com.deappje.android.model.deleteVenue
 import com.deappje.android.model.form
+import com.deappje.android.model.isWebAddress
 import com.deappje.android.model.react
 import com.deappje.android.model.saveVenue
 import com.deappje.android.model.showSection
@@ -19,6 +20,7 @@ import com.deappje.android.newGroup
 import com.deappje.android.ofType
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.deappje_core.Geo
@@ -29,6 +31,15 @@ import uniffi.deappje_core.VenueCategory
 /** Feature suite, "Screens": places, a list by category and no map (docs/01-deappje/07-shells.md). */
 class PlacesFeatureTest : HostCoreTest() {
     private val world = World(24)
+
+    @Test
+    fun `a venue's link opens only when it is a web address`() {
+        for (web in listOf("https://example.com/menu", "http://example.com", "  HTTPS://Example.com/a?b=c "))
+            assertTrue(web, isWebAddress(web))
+        // What a member could write to make the card start something else on the phone.
+        for (other in listOf("tel:+31201234567", "intent://scan/#Intent;scheme=zxing;end", "file:///sdcard/x", "javascript:alert(1)", "market://details?id=x", "deappje://join/abc", "content://media/1", "https://", "example.com", ""))
+            assertFalse(other, isWebAddress(other))
+    }
 
     @Test
     fun `F84 places - venues by category, adding one shows it, a comment and a reaction under it`() = runBlocking {

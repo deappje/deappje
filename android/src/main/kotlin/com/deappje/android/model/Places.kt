@@ -21,7 +21,22 @@ data class VenueRow(
     val pending: Boolean,
     val comments: List<CommentRow>,
     val reactions: List<ReactionRow>,
-)
+) {
+    /**
+     * Whether the card may open [url]. A member wrote it, so only a web
+     * address opens; anything else (a dialler, another app's own scheme, a
+     * file, an intent) is shown as text and goes nowhere.
+     */
+    val opensAsWebsite: Boolean
+        get() = isWebAddress(url)
+}
+
+/** Whether [url] is an http or https address with something after the scheme. */
+fun isWebAddress(url: String): Boolean {
+    val text = url.trim()
+    val scheme = text.substringBefore("://", "").lowercase()
+    return (scheme == "https" || scheme == "http") && text.length > scheme.length + 3
+}
 
 /** The venues of one category. */
 data class PlaceGroup(val category: VenueCategory, val venues: List<VenueRow>)

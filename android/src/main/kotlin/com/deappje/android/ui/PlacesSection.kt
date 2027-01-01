@@ -78,8 +78,13 @@ private fun VenueCard(group: GroupState, venue: VenueRow, run: Run, onEdit: () -
             if (venue.notes.isNotBlank()) Text(venue.notes, style = MaterialTheme.typography.bodyMedium)
             venue.geo?.let { Text("At %.5f, %.5f".format(it.lat, it.lng), style = MaterialTheme.typography.bodySmall) }
             Text(listOfNotNull("recommended by ${venue.authorName}", if (venue.pending) "sending" else null).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+            // A member wrote this link, so the card shows it as it is, and
+            // only a web address opens: any other scheme (a dialler, another
+            // app's own, a file) stays text a person can read and copy.
+            val web = venue.opensAsWebsite
+            if (venue.url.isNotBlank()) Text(venue.url, style = MaterialTheme.typography.bodySmall)
             Row {
-                if (venue.url.isNotBlank()) {
+                if (web) {
                     TextButton(onClick = {
                         try {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(venue.url)))
