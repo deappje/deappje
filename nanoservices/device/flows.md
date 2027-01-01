@@ -43,7 +43,9 @@ holders: all one handler, with these rules in order.
    Unless that device no longer stands (`publisher_stands`: it is gone, or
    its user is no longer a member): then its generation is deleted whole,
    in the transaction that inserts this batch, and this device is the
-   publisher.
+   publisher. Two bounds: never key 1, and only for a batch that lands a
+   copy for every device that held the old generation and still stands
+   (`replaces_whole`), so giving way takes nobody's row.
 4. A wrap lands for a device that is registered, whose user is a member,
    and, for a rotation, that holds the previous key; the rest of the batch
    is dropped and the answer shows what landed.
@@ -102,3 +104,4 @@ the client polls heads on foreground anyway.
 | 12 | A key id whose only rows were left by a member since removed, or by a device since removed | same | The stale generation is deleted and the batch accepted: a publisher that is gone blocks nobody |
 | 13 | A fulfilment with a key id the fulfilling device holds no copy of | `handle_fulfil_key_request_request` | `PermissionDenied` for the whole batch; nothing lands, the request stays open |
 | 14 | A removed member whose key rows are still there (`MemberRemoved` lost) | `handle_list_devices_request`, `handle_list_key_requests_request`, `approver_allowed` | `PermissionDenied` on the holder list, an empty request list, no fulfilment even for its own device; members do not see its devices among the holders |
+| 15 | A generation every device holds, whose publisher is gone, published again by a device that lacks it, for itself or for some | same | `FailedPrecondition`: the batch leaves a standing holder without a copy, so nothing gives way. Key 1 gives way to no batch |

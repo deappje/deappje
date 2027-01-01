@@ -148,11 +148,27 @@ wrapped the copy. Without this a member who expected to be removed could publish
 id with one wrap for someone else's device: the removal deleted only the rows wrapped *for* the
 removed user's devices, that row stayed, it named a publisher nobody could adopt from, and
 every rotation after it was refused, so the group went on encrypting under the key the removed
-member holds. What is dropped is by definition not a key the group was given by a device that
-stands; a device that had taken it into its keyring still holds it locally, which is the
-core's to mend (it re-reads its wraps, or rotates once more). A generation published by a
-member who was later removed and that everyone holds is not touched by this until somebody
-publishes under its id again, which only a device that lacks it would do.
+member holds.
+
+Giving way is bounded twice, because a publisher that no longer stands is also the ordinary
+state of a generation the group lives on: the phone that published it was replaced, or the
+member who rotated has left since.
+
+- **It takes no holder's copy.** The new batch must land a wrap for every device that holds the
+  old generation, is registered and whose user is a member; a batch that leaves one of them out
+  is refused like any second publisher (`adopt it`). An honest rotation wraps for every holder
+  `ListDevices` names, which covers them. Without this bound a member could give a second
+  device of their own every key but the latest and publish the latest again for that device
+  alone: every other device would lose its row, and with it its standing as a holder of that
+  generation, so nobody could rotate past it or hand it to a joiner.
+- **Never key 1.** The first generation has none before it to say who may publish (a rotation
+  is published by a holder of the previous key; a first key by any member's device), so it
+  stays its publisher's whether that device stands or not. It cannot be squatted either: a
+  group's id is the server's, and its creator is its only member when key 1 is published.
+
+What goes is the server's rows. A device that had taken the old generation into its keyring
+still holds that key locally and skips the new wrap under the same id, which is the core's to
+mend (it re-reads its wraps and takes the copy whose wrapper changed, or rotates once more).
 
 ## Messages
 
@@ -251,10 +267,13 @@ What the code settled beyond the text above (`nanoservices/device`, 2026-10-30):
 What the security review of 2027-01-01 changed:
 
 - **A key generation whose publisher no longer stands gives way** ("Key rotation";
-  `handlers::publisher_allowed` answers `Keep`, `Replace` or the refusal, `publisher_stands`
-  asks `group` about the recorded publisher's user, and `delete_generation_published_by` is one
-  statement that drops the generation only if its publisher is still the one that was checked,
-  so a generation another device published in between is never the one that goes).
+  `handlers::publisher_allowed` answers `Keep`, `Replace` or the refusal, and never `Replace`
+  for key 1; `publisher_stands` asks `group` about the recorded publisher's user;
+  `replaces_whole` is the bound that no standing holder is left out; and
+  `delete_generation_published_by` is one statement that drops the generation only if its
+  publisher is still the one that was checked, so a generation another device published in
+  between is never the one that goes. It answers whose copies went, and a copy that landed for
+  a device the check had not seen rolls the publish back as `unavailable`).
 - **Key rows are no membership.** `ListDevices`, `ListKeyRequests` and a fulfilment for one's
   own device were answered on the calling device's `wrapped_key` rows alone. Those rows go with
   `MemberRemoved`, which `group` sends after its commit and nobody retries, so a removal whose
@@ -293,6 +312,8 @@ What the security review of 2027-01-01 changed:
   once; two racing `PublishWrappedKeysRequest`s for the same key id end with one wrapper; a
   wrap a member left under the next key id before being removed, or before removing the device
   that published it, does not refuse the next rotation, and no copy of that generation is left;
+  a generation every device holds, whose publisher was removed, is not given up to a batch that
+  leaves a holder out, and key 1 is given up to nobody;
   a removed member whose key rows are still there (the event lost) lists no devices and no
   requests and fulfils nothing, and is not listed among the holders; removing a device pushes
   `rotate` once to each remaining holder of each group it held, and to nobody for a device that

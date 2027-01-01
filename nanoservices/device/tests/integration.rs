@@ -464,6 +464,52 @@ async fn a_generation_whose_publisher_is_gone_gives_way() {
 }
 
 #[tokio::test]
+async fn giving_way_takes_no_holders_copy() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, c, d) = (user(), user(), user(), user());
+    let g = Uuid::new_v4();
+    for (u, role) in [(a, Role::Admin), (b, Role::Member), (c, Role::Viewer), (d, Role::Member)] {
+        fx.router.member(u, g, role);
+    }
+    let a1 = fx.device(a, Platform::Ios).await;
+    let b1 = fx.device(b, Platform::Android).await;
+    let c1 = fx.device(c, Platform::Android).await;
+    fx.publish(a, a1, g, 1, &[a1, b1, c1]).await.unwrap();
+    fx.publish(a, a1, g, 2, &[a1, b1, c1]).await.unwrap();
+
+    // The usual state of a group that has lived a while: the phone that
+    // published its keys was replaced. Both generations are the group's,
+    // held by every device, and their publisher no longer stands.
+    fx.remove(a, a1).await.unwrap();
+    assert_eq!(fx.wrappers(g, 2).await, vec![a1]);
+
+    // c gives a second device of its own key 1 only, so that device holds
+    // the generation before 2 and not 2: what a rotating device looks like.
+    let c2 = fx.device(c, Platform::Web).await;
+    let own = fx.request_keys(c, c2, g).await.unwrap();
+    fx.fulfil(c, c1, own.id, &[1]).await.unwrap();
+
+    // It does not take generation 2 from the devices that hold it: a batch
+    // that leaves one of them out is refused like any second publisher.
+    assert_eq!(code_of(&fx.publish(c, c2, g, 2, &[c2]).await.unwrap_err()), Code::FailedPrecondition, "b1 and c1 would lose their copy");
+    assert_eq!(code_of(&fx.publish(c, c2, g, 2, &[c2, c1]).await.unwrap_err()), Code::FailedPrecondition, "b1 would");
+    assert_eq!(fx.key_rows(g, 2).await, 2, "generation 2 is where it was");
+    assert_eq!(fx.wrappers(g, 2).await, vec![a1]);
+    assert_eq!(fx.keys_of(b, b1, Some(g)).await, vec![(g, 1), (g, 2)]);
+
+    // Nor does key 1 ever give way: nothing before it says who may publish.
+    let d1 = fx.device(d, Platform::Web).await; // a member's device nobody approved
+    assert_eq!(code_of(&fx.publish(d, d1, g, 1, &[d1]).await.unwrap_err()), Code::FailedPrecondition);
+    assert_eq!(code_of(&fx.publish(d, d1, g, 1, &[d1, b1, c1, c2]).await.unwrap_err()), Code::FailedPrecondition, "not even for everyone");
+    assert_eq!(fx.wrappers(g, 1).await.len(), 2, "a1's copies and the one c1 handed c2");
+    assert_eq!(code_of(&fx.list_devices(d, d1, g).await.unwrap_err()), Code::PermissionDenied, "d1 made itself no holder");
+
+    // The rotation that is due still goes: b1, a holder of 2, publishes 3.
+    assert_eq!(fx.publish(b, b1, g, 3, &[b1, c1]).await.unwrap().len(), 2);
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn a_fulfilment_hands_over_only_keys_the_fulfiller_holds() {
     let Some(fx) = fx().await else { return };
     let (a, b) = (user(), user());

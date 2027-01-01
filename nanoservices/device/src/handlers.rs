@@ -96,8 +96,14 @@ pub(crate) enum Generation {
     /// None yet, or this device's own: the batch joins them.
     Keep,
     /// Another device's, which no longer stands (`publisher_stands`): the
-    /// generation is dropped whole and this batch is the generation.
+    /// generation is dropped whole and this batch is the generation,
+    /// provided it leaves no standing holder without a copy
+    /// (`replaces_whole`).
     Replace(Uuid),
+}
+
+fn adopt_it() -> AppError {
+    AppError::failed_precondition("this key id was already published by another device; adopt it")
 }
 
 /// The rotation rule: a key id is published by one device. A batch whose
@@ -108,13 +114,25 @@ pub(crate) enum Generation {
 /// it that they do not already hold, so the generation it left would block
 /// every later one (a member about to be removed could leave one wrap
 /// under the next key id and the group would never rotate again). Such a
-/// generation gives way to the new publisher.
-pub(crate) fn publisher_allowed(existing_wrapper: Option<Uuid>, wrapper_stands: bool, publisher: Uuid) -> Result<Generation, AppError> {
+/// generation gives way to the new publisher. Never the first: key 1 has
+/// no generation before it to say who may publish, so it stays its
+/// publisher's, standing or not.
+pub(crate) fn publisher_allowed(key_id: i32, existing_wrapper: Option<Uuid>, wrapper_stands: bool, publisher: Uuid) -> Result<Generation, AppError> {
     match existing_wrapper {
-        Some(other) if other != publisher && wrapper_stands => Err(AppError::failed_precondition("this key id was already published by another device; adopt it")),
+        Some(other) if other != publisher && (wrapper_stands || key_id <= 1) => Err(adopt_it()),
         Some(other) if other != publisher => Ok(Generation::Replace(other)),
         _ => Ok(Generation::Keep),
     }
+}
+
+/// Whether a batch may stand in for a generation that gives way: it lands
+/// a copy for every device that held one and still stands. A generation
+/// the group lives on usually has a publisher that is gone (a phone that
+/// was replaced, a member who left after rotating), and giving way must
+/// not be a way to take its rows from the devices that hold it: a member
+/// who left one of them out is refused like any second publisher.
+pub(crate) fn replaces_whole(standing_holders: &[Uuid], landing: &[Uuid]) -> bool {
+    standing_holders.iter().all(|d| landing.contains(d))
 }
 
 /// The hand-over rule: a fulfilment carries keys the fulfilling device
@@ -416,7 +434,7 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
             Some(other) if other != publisher.id => self.publisher_stands(ctx, &s, msg.group_id, other).await?,
             _ => true,
         };
-        let generation = publisher_allowed(wrapper, wrapper_stands, publisher.id)?;
+        let generation = publisher_allowed(msg.key_id, wrapper, wrapper_stands, publisher.id)?;
 
         // A wrap lands only for a registered device whose user is a member,
         // and, for a rotation, that holds the previous key; the rest of the
@@ -456,12 +474,45 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
                 created_at: now,
             });
         }
+        // A generation that gives way loses no standing holder its copy:
+        // every device that holds it, is registered and whose user is a
+        // member is in what this batch lands. Copies of devices that do not
+        // stand go with it.
+        let landing: Vec<Uuid> = rows.iter().map(|r| r.device_id).collect();
+        let mut replaced_for = landing.clone();
+        if let Generation::Replace(_) = generation {
+            let held_by = repo::holders_of_key(&*self.pool, msg.group_id, msg.key_id).await.map_err(db("generation holders"))?;
+            let others: Vec<Uuid> = held_by.into_iter().filter(|d| !landing.contains(d)).collect();
+            let mut left_out = Vec::new();
+            for d in repo::devices_by_id(&*self.pool, &others).await.map_err(db("devices"))? {
+                let role = match roles.get(&d.user_id) {
+                    Some(r) => *r,
+                    None => {
+                        let r = self.role(ctx, &s, d.user_id, msg.group_id).await?;
+                        roles.insert(d.user_id, r);
+                        r
+                    }
+                };
+                if role.is_some() {
+                    left_out.push(d.id);
+                }
+            }
+            if !replaces_whole(&left_out, &landing) {
+                return Err(adopt_it());
+            }
+            replaced_for.extend(others);
+        }
         let mut tx = self.pool.begin().await.map_err(db("begin"))?;
         if let Generation::Replace(gone) = generation {
             // Every copy of the generation, whoever wrapped it: it is a key
             // the group cannot have been given by a device that stands.
             let dropped = repo::delete_generation_published_by(&mut *tx, msg.group_id, msg.key_id, gone).await.map_err(db("drop generation"))?;
-            tracing::info!(group = %msg.group_id, key_id = msg.key_id, publisher = %gone, dropped, "a generation whose publisher is gone gave way to a new one");
+            if dropped.iter().any(|d| !replaced_for.contains(d)) {
+                // A copy landed for another device between the check and
+                // here: nothing is dropped, and the caller's next try sees it.
+                return Err(AppError::unavailable("device: the generation changed while it was being replaced; try again"));
+            }
+            tracing::info!(group = %msg.group_id, key_id = msg.key_id, publisher = %gone, dropped = dropped.len(), "a generation whose publisher is gone gave way to a new one");
         }
         repo::insert_wrapped_keys(&mut *tx, &rows).await.map_err(db("insert keys"))?;
         tx.commit().await.map_err(db("commit"))?;
@@ -598,11 +649,21 @@ mod tests {
     #[test]
     fn one_publisher_per_key_id() {
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        assert_eq!(publisher_allowed(None, true, a).unwrap(), Generation::Keep, "the first publisher");
-        assert_eq!(publisher_allowed(Some(a), true, a).unwrap(), Generation::Keep, "the same device again");
-        assert_eq!(publisher_allowed(Some(a), true, b).unwrap_err().code(), Code::FailedPrecondition);
-        assert_eq!(publisher_allowed(Some(a), false, b).unwrap(), Generation::Replace(a), "a publisher that is gone blocks nobody");
-        assert_eq!(publisher_allowed(Some(a), false, a).unwrap(), Generation::Keep, "one's own rows are never replaced");
+        assert_eq!(publisher_allowed(2, None, true, a).unwrap(), Generation::Keep, "the first publisher");
+        assert_eq!(publisher_allowed(2, Some(a), true, a).unwrap(), Generation::Keep, "the same device again");
+        assert_eq!(publisher_allowed(2, Some(a), true, b).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(publisher_allowed(2, Some(a), false, b).unwrap(), Generation::Replace(a), "a publisher that is gone blocks nobody");
+        assert_eq!(publisher_allowed(2, Some(a), false, a).unwrap(), Generation::Keep, "one's own rows are never replaced");
+        assert_eq!(publisher_allowed(1, Some(a), false, b).unwrap_err().code(), Code::FailedPrecondition, "the first key never gives way");
+        assert_eq!(publisher_allowed(1, None, true, a).unwrap(), Generation::Keep);
+    }
+
+    #[test]
+    fn a_generation_gives_way_only_to_a_batch_that_leaves_no_holder_out() {
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        assert!(replaces_whole(&[], &[a]), "nobody standing held it");
+        assert!(replaces_whole(&[b], &[a, b, c]));
+        assert!(!replaces_whole(&[b, c], &[a, b]), "c would lose its copy");
     }
 
     #[test]
