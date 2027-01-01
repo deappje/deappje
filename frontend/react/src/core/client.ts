@@ -1,9 +1,10 @@
 import type { ClockSeam, Core, DeviceKeySeam, RandomSeam, SecretsSeam, StorageSeam, TransportSeam } from "../wasm/deappje_core.js";
 import type { CoreModule } from "./load";
 import { systemClock } from "./seams/clock";
-import { type DeviceKeyKind, forgetDeviceSecret, newDeviceSecret, rememberedDeviceSecret, softwareDeviceKey } from "./seams/deviceKey";
+import { type DeviceKeyKind, forgetDeviceSecret, newDeviceSecret, rememberedDeviceSecret, sealingKey, softwareDeviceKey } from "./seams/deviceKey";
+import { sealingWith } from "./seams/sealed";
 import { webRandom } from "./seams/random";
-import { memorySecrets, storedSecrets } from "./seams/secrets";
+import { memorySecrets, SECRET_PREFIX, storedSecrets } from "./seams/secrets";
 import { eraseIndexedDbStorage, memoryStorage, openIndexedDbStorage, type PersistentStorage } from "./seams/storage";
 import { fetchTransport } from "./seams/transport";
 
@@ -154,16 +155,27 @@ export function clientOver(module: CoreModule, seams: Seams, kept?: Kept): Clien
  */
 export async function openClient(module: CoreModule, { remember, origin }: { remember: boolean; origin: string }): Promise<Client> {
   const transport = fetchTransport(origin);
-  if (!remember) {
+  // Nothing is kept unsealed: where the page has no WebCrypto (it is not served over https), the browser is one for the session.
+  if (!remember || !globalThis.crypto?.subtle) {
     return clientOver(module, { transport, storage: memoryStorage(), secrets: memorySecrets(), deviceKey: softwareDeviceKey(module, newDeviceSecret()), random: webRandom, clock: systemClock, origin });
   }
   const { storage, secret } = await openKept();
   return clientOver(module, { transport, storage, secrets: storedSecrets(localStorage), deviceKey: softwareDeviceKey(module, secret), random: webRandom, clock: systemClock, origin }, storage);
 }
 
-/** What a remembered browser keeps in IndexedDB, opened: the core's store and the device secret, minted on first use. */
-export async function openKept(factory: IDBFactory = indexedDB): Promise<{ storage: PersistentStorage; secret: Uint8Array }> {
-  const [storage, secret] = await Promise.all([openIndexedDbStorage(undefined, factory), rememberedDeviceSecret(factory)]);
+/**
+ * What a remembered browser keeps in IndexedDB, opened: the sealing key,
+ * and under it the core's store and the device secret, each made on first
+ * use. When the secret that was kept no longer opens (the browser lost
+ * its sealing key), nothing sealed under it does: the browser is a new
+ * device with an empty store, and the id the core kept for the old one in
+ * `strings` is dropped with it, so the new key is never offered under the
+ * old device's id.
+ */
+export async function openKept({ factory = indexedDB, strings = localStorage, subtle = crypto.subtle }: { factory?: IDBFactory; strings?: Pick<Storage, "removeItem">; subtle?: SubtleCrypto } = {}): Promise<{ storage: PersistentStorage; secret: Uint8Array }> {
+  const sealing = sealingWith(await sealingKey(factory, subtle), subtle);
+  const [storage, { secret, lost }] = await Promise.all([openIndexedDbStorage(sealing, undefined, factory), rememberedDeviceSecret(sealing, factory)]);
+  if (lost) strings.removeItem(`${SECRET_PREFIX}device_id`);
   return { storage, secret };
 }
 
@@ -172,7 +184,8 @@ const KEPT_STRINGS = "deappje.";
 
 /**
  * Forgets this browser: erases what "Remember this browser" kept. The
- * device secret first, then the core's store (every row and every group
+ * device secret and the sealing key first, after which nothing that is
+ * left can be opened, then the core's store (every row and every group
  * key), then what the app kept in `localStorage`: the core's secrets (the
  * device id, who last signed in), the choice to be remembered and the
  * preferences, which name groups. After it the browser is a new device

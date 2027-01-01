@@ -268,7 +268,10 @@ browser is a bug in a shell.
   is Sign in with Basable (round 17), so pairing is the one QR the phone scans. Browser storage: object and blob ciphertext at rest in the Origin Private File System
   (files byte for byte as the bucket holds them, so the browser can re-upload them), decrypted into
   memory by the core at startup; the device key is a non-extractable WebCrypto key to which the
-  core delegates the X25519 step of HPKE; `navigator.storage.persist()` is requested; eviction by
+  core delegates the X25519 step of HPKE (not built: the core's `DeviceKey` seam cannot wait for
+  WebCrypto, so the shell holds the secret in software and, since 2027-01-01, keeps it and the
+  store in IndexedDB sealed under a non-extractable WebCrypto key; `frontend/react/README.md`,
+  "Remember this browser"); `navigator.storage.persist()` is requested; eviction by
   the browser only costs a dropped hold, a re-pair, or a history request. The core is a `core/`
   crate in this repository's Bazel workspace (sync, local store, conflict rebase, the note CRDT,
   keyring, crypto, schemas), built to wasm for the web client in the same workflow and, through

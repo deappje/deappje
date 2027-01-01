@@ -163,6 +163,14 @@ store and the core's secrets, after the browser took itself out of the person's 
 (`removeDevice` of itself, which the core already had) and sent what it had not sent.
 "Sign out" alone still keeps a remembered browser for the next sign-in, and says so.
 
+**What a remembered browser keeps is sealed** (2027-01-01, the same review): the device
+secret and the store's rows, the group keys among them, were plain bytes in IndexedDB. They
+are AES-256-GCM ciphertext now, under a non-extractable WebCrypto key the browser keeps in
+IndexedDB and fetches once at open (`frontend/react/src/core/seams/sealed.ts`). It is the
+part of the design's "non-extractable WebCrypto key" the seams allow today: the values at
+rest are no longer the keys, but the secret is still in the page's memory while the app is
+open. The rest waits, as before, on a `DeviceKey` seam that can wait in the core.
+
 **Left in the core**, reported by the shells; none stops a screen:
 
 - No value says who last edited it, so the timeline names nobody for a ticked todo and
@@ -178,7 +186,8 @@ store and the core's secrets, after the browser took itself out of the person's 
 **Left per shell:**
 
 - Web: `taken_at` from a JPEG only; a kept file lives only as long as the tab; the
-  non-extractable key, OPFS and a worker still wait on the core's seams. Its positions
+  non-extractable device key (its secret is sealed at rest since 2027-01-01, above), OPFS
+  and a worker still wait on the core's seams. Its positions
   scenario stands in for the phone, since the browser's core has no sharing call a test
   could use.
 - Android: Compose is not rendered in tests (the model is tested, the preview APK is

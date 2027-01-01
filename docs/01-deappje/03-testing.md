@@ -402,6 +402,12 @@ browser is opened as the app opens one, over fake-indexeddb and `localStorage`)
   is left of it. Sign out alone keeps the device, its secret and its store; unticking
   Remember on the sign-in screen then erases them and says the device may still be listed.
 - A deleted account leaves nothing in a remembered browser.
+- Sealed at rest (the seams' unit tests and the client's): after a group is made and synced,
+  no value in either database is plain bytes, none holds the group key or the device
+  secret, and the sealing key cannot be exported, also as IndexedDB hands it back; the same
+  browser reads everything back; a row under another name or another key does not open and
+  is dropped; what an earlier version kept as plain bytes is read and sealed in place; a
+  browser without its sealing key is a new device with an empty store and no device id.
 
 **Derivations** (the core's, F70-F79, `07-shells.md`, "Order": what a screen shows that no
 object holds comes from one call of the core, the same on every device; the core's own suite

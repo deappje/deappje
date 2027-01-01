@@ -90,12 +90,12 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
         </dd>
         <dt>Device key</dt>
         <dd>
-          X25519 in software, {client.deviceKey === "software-indexeddb" ? "kept in this browser's storage" : "in memory for this tab"}.{" "}
+          X25519 in software, {client.deviceKey === "software-indexeddb" ? "kept in this browser's storage, sealed with a key the browser does not give out" : "in memory for this tab"}.{" "}
           {webCrypto === true && "This browser could hold it as a non-extractable WebCrypto key; the core's key seam has to become asynchronous first."}
           {webCrypto === false && "This browser has no WebCrypto X25519."}
         </dd>
         <dt>Local store</dt>
-        <dd>{client.storage === "indexeddb" ? "IndexedDB, read into memory at start, written through." : "Memory: gone when the tab closes."}</dd>
+        <dd>{client.storage === "indexeddb" ? "IndexedDB, every row sealed with the same key, read into memory at start, written through." : "Memory: gone when the tab closes."}</dd>
       </dl>
       <label className="quality">
         Upload quality

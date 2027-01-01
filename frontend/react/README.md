@@ -41,7 +41,8 @@ src/
     objects.ts     every object type's fields in the core's names, typed
     session.ts     how the cookie session reaches the core and how it is ended;
                    "remember this browser"
-    seams/         random, clock, secrets, deviceKey, storage, transport
+    seams/         random, clock, secrets, deviceKey, storage, transport;
+                   sealed.ts seals what a remembered browser keeps
     testing.ts     the tests' world: browsers over the wasm ModelServer
     e2e.test.ts    two browsers over the wasm ModelServer
   media/
@@ -133,8 +134,8 @@ rejects with an `Error` whose `kind` names the core's error variant
 | Random | `crypto.getRandomValues` | the same (Node has it) |
 | Clock | `Date.now()` | a fixed clock |
 | Secrets | `localStorage` when remembered, memory otherwise | memory |
-| DeviceKey | the core's own `SoftwareDeviceKey` over 32 secret bytes: in memory for the session, in IndexedDB when remembered | the same, from a chosen secret |
-| Storage | IndexedDB, read whole into memory before the core opens, written through behind every `put`/`delete` | memory; IndexedDB through `fake-indexeddb` |
+| DeviceKey | the core's own `SoftwareDeviceKey` over 32 secret bytes: in memory for the session, in IndexedDB when remembered, sealed there | the same, from a chosen secret |
+| Storage | IndexedDB, every row sealed, opened whole into memory before the core opens, sealed and written through behind every `put`/`delete` | memory; IndexedDB through `fake-indexeddb` |
 | Transport | `fetch` with the cookie for the origin, none for a presigned bucket URL | the wasm `ModelServer`, which is a Transport |
 
 **Sign-in** is Kratos's browser flow: "Sign in with Basable" goes to
@@ -169,9 +170,35 @@ flow and the logout answer as written here, and `whoami` is 401 after.
 the device secret (IndexedDB `deappje-device`), the core's store with
 every group key and every row (IndexedDB `deappje`), and in `localStorage`
 the core's secrets (the device id, who last signed in, the cookie marker),
-the choice itself and the preferences, all under `deappje.`. Whoever
-opens that profile has them, so a remembered browser is for a computer
-that is one's own, and there are three ways to make it forget
+the choice itself and the preferences, all under `deappje.`.
+
+The secret and every row of the store are **sealed** before they reach
+IndexedDB (`seams/sealed.ts`, 2027-01-01; they were plain bytes before):
+AES-256-GCM under a key the browser makes on first use with
+`extractable: false` and keeps in `deappje-device` as a CryptoKey, a
+nonce per value, the value's name authenticated with it so a row put
+under another name does not open. The key is fetched once at open and
+everything is opened into memory before the core starts, as before; a
+write is sealed behind the seam's answer, in order. What an earlier
+version kept as plain bytes is read and sealed where it lies. A browser
+that can no longer read its key (a profile restored where its keys do not
+follow) opens nothing: it drops the rows, makes a new secret and drops
+the device id the core kept, so it starts as a new device. The rows'
+names (`k/<group>/<n>`, ids of groups and objects) and `localStorage`
+are not sealed; no key is in them. Where the page has no WebCrypto (not
+https) nothing is kept at all: the browser is one for the session.
+
+This is what the seams allow without the core changing, and it is less
+than the design asks for. It keeps the secret and the group keys out of
+anything that reads the databases' values: a developer tool, a storage
+export, a script that copies IndexedDB elsewhere gets ciphertext and a
+key it cannot read out. It does not keep them from a script that runs in
+the app's origin while a person uses it, which can ask the browser to
+open them as the app does and can use the core itself; nor, in a browser
+that writes its CryptoKeys into the profile unprotected, from whoever
+reads the profile's files and knows their format. So a remembered browser
+is still for a computer that is one's own, and there are three ways to
+make it forget
 (`forgetBrowser` in `client.ts`, called by `App.tsx`), each erasing all
 three:
 
@@ -308,8 +335,13 @@ Two things the design asks for wait on the core's seams: a
 **non-extractable WebCrypto X25519 key** needs `DeviceKey::dh_bytes` to be
 asynchronous (`crypto.subtle.deriveBits` returns a Promise), and
 **OPFS** on the main thread is as asynchronous as IndexedDB. Until then the
-key is held in software and the store is write-behind, as described above;
-the "This browser" page says so.
+key is held in software, sealed at rest under a WebCrypto key that is
+non-extractable, and the store is write-behind, as described above; the
+"This browser" page says so. With a `DeviceKey` that can wait, the device's
+private half would never be in the page's memory or in the wasm's; the
+group keys still would be while the app is open, since the core reads them
+from the `Storage` seam as bytes, and keeping those from a script in the
+origin would take the core in a worker of its own.
 
 ## Dependencies
 

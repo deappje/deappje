@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { App, FORGOTTEN, type Session, sessionOf } from "./App";
 import { setRemembered } from "./core";
 import { openKept } from "./core/client";
-import { addOwnDevice, type Browser, kratosModel, newGroup, post, World } from "./core/testing";
+import { addOwnDevice, type Browser, kratosModel, newGroup, post, SUBTLE, World } from "./core/testing";
 import { leave } from "./screens/testing";
 
 // Feature suite, the browser's own: "Remember this browser" and what is
@@ -60,7 +60,7 @@ async function rememberedDevice(name: string): Promise<{ A: string; a: Browser; 
 async function nothingKept(r: Remembered) {
   expect(await factory.databases()).toEqual([]);
   expect(keptStrings()).toEqual([]);
-  const again = await openKept(factory);
+  const again = await openKept({ factory, subtle: SUBTLE });
   expect(again.secret).not.toEqual(r.deviceSecret);
   expect(again.storage.keys("")).toEqual([]);
   again.storage.close();

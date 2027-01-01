@@ -1,3 +1,4 @@
+import { webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,9 @@ export function loadCoreForTests(): Promise<CoreModule> {
   const wasm = join(dirname(fileURLToPath(import.meta.url)), "..", "wasm", "deappje_core_bg.wasm");
   return loadCore(readFile(wasm).then((bytes) => new Uint8Array(bytes)));
 }
+
+/** WebCrypto for a test: Node's own, also under jsdom, whose `crypto` has no `subtle`. */
+export const SUBTLE = webcrypto.subtle as SubtleCrypto;
 
 /** Bytes from hex. */
 export function hex(s: string): Uint8Array {
@@ -151,7 +155,7 @@ export class World {
    */
   async remembered(factory: IDBFactory, strings: StringStore, userId?: string): Promise<{ client: Client; core: Core; deviceSecret: Uint8Array }> {
     const n = ++this.n;
-    const { storage, secret } = await openKept(factory);
+    const { storage, secret } = await openKept({ factory, strings, subtle: SUBTLE });
     const client = clientOver(this.module, { transport: this.server, storage, secrets: storedSecrets(strings), deviceKey: softwareDeviceKey(this.module, secret), random: webRandom, clock: this.clock, origin: ORIGIN }, storage);
     this.clients.push(client);
     if (userId) {
