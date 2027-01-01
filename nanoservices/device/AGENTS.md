@@ -27,7 +27,7 @@ and dropped. `APNS_HOST` picks Apple's sandbox for a development build.
 | File | Responsibility |
 |---|---|
 | `src/lib.rs` | The `Device` struct, its constructor (pools, providers, calls), the schema marker, and its `basable_app::Component` impl: `loops()` lists every worker and ticker it runs (none for a plain executor). |
-| `src/handlers.rs` | `impl DeviceHandler<R>`: one `handle_<snake_message>` per handled message. Every request names the calling device, which must be the caller's (`own_device`); the rules (`publisher_allowed`, `approver_allowed`) are pure functions with unit tests. |
+| `src/handlers.rs` | `impl DeviceHandler<R>`: one `handle_<snake_message>` per handled message. Every request names the calling device, which must be the caller's (`own_device`); the rules (`publisher_allowed`, `approver_allowed`, `hands_over_held_keys`) are pure functions with unit tests. |
 | `src/push.rs` | The wake-ups: `reason::*` (the payload constants), `Wakeup` (payload and effect key per device), `wake`/`wake_all` (the one dispatch path, `Unfenced`, a dead token forgotten) and `member_holders` (a group's holder devices whose user is still a member). |
 | `src/repository.rs` / `src/model.rs` | Typed sqlx queries over this nanoservice's pool; the row structs. |
 | `src/effects.rs` | One `Call` per external call with its strategy literal; `send` is the only dispatch path. |

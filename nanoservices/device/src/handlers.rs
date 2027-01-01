@@ -90,14 +90,41 @@ fn wrapped_key_msg(k: &model::WrappedKeyCopy) -> messages::WrappedKey {
     }
 }
 
+/// What a publish does to the rows its key id already has.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Generation {
+    /// None yet, or this device's own: the batch joins them.
+    Keep,
+    /// Another device's, which no longer stands (`publisher_stands`): the
+    /// generation is dropped whole and this batch is the generation.
+    Replace(Uuid),
+}
+
 /// The rotation rule: a key id is published by one device. A batch whose
 /// key id already has rows from another device is refused, since the two
 /// batches wrap different keys under one name; the loser re-reads and
-/// adopts.
-pub(crate) fn publisher_allowed(existing_wrapper: Option<Uuid>, publisher: Uuid) -> Result<(), AppError> {
+/// adopts. Unless that device no longer stands, because it is gone or its
+/// user is no longer a member of the group: nobody can adopt a key from
+/// it that they do not already hold, so the generation it left would block
+/// every later one (a member about to be removed could leave one wrap
+/// under the next key id and the group would never rotate again). Such a
+/// generation gives way to the new publisher.
+pub(crate) fn publisher_allowed(existing_wrapper: Option<Uuid>, wrapper_stands: bool, publisher: Uuid) -> Result<Generation, AppError> {
     match existing_wrapper {
-        Some(other) if other != publisher => Err(AppError::failed_precondition("this key id was already published by another device; adopt it")),
-        _ => Ok(()),
+        Some(other) if other != publisher && wrapper_stands => Err(AppError::failed_precondition("this key id was already published by another device; adopt it")),
+        Some(other) if other != publisher => Ok(Generation::Replace(other)),
+        _ => Ok(Generation::Keep),
+    }
+}
+
+/// The hand-over rule: a fulfilment carries keys the fulfilling device
+/// holds itself. A key id it holds no copy of is one it cannot have
+/// wrapped honestly, and a row under a key id nobody published yet would
+/// make the fulfiller that generation's publisher.
+pub(crate) fn hands_over_held_keys(key_ids: &[i32], held: &[i32]) -> Result<(), AppError> {
+    match key_ids.iter().find(|k| !held.contains(k)) {
+        Some(k) => Err(AppError::permission_denied(format!("keys: the fulfilling device does not hold key {k}"))),
+        None => Ok(()),
     }
 }
 
@@ -135,6 +162,15 @@ impl Device {
         self.role(ctx, s, user_id, group_id)
             .await?
             .ok_or_else(|| AppError::permission_denied("not a member of this group"))
+    }
+
+    /// Whether the device that published a generation still stands: it is
+    /// registered and its user is a member of the group.
+    async fn publisher_stands<R: DeviceRoutes>(&self, ctx: &Ctx, s: &DeviceSender<'_, R>, group_id: Uuid, device_id: Uuid) -> Result<bool, AppError> {
+        match repo::get_device(&*self.pool, device_id).await.map_err(db("publisher"))? {
+            Some(d) => Ok(self.role(ctx, s, d.user_id, group_id).await?.is_some()),
+            None => Ok(false),
+        }
     }
 
     async fn require_holder(&self, group_id: Uuid, device_id: Uuid) -> Result<(), AppError> {
@@ -297,6 +333,8 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
             .map_err(db("request"))?
             .ok_or_else(|| AppError::not_found("key request not found"))?;
         self.require_holder(request.group_id, fulfiller.id).await?;
+        let held = repo::key_ids_held(&*self.pool, request.group_id, fulfiller.id).await.map_err(db("keys held"))?;
+        hands_over_held_keys(&key_ids, &held)?;
         let Some(requester) = repo::get_device(&*self.pool, request.device_id).await.map_err(db("requester"))? else {
             // The device went while its request stayed: nothing to hand over.
             repo::delete_key_request(&*self.pool, request.id).await.map_err(db("delete request"))?;
@@ -351,7 +389,12 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
         if msg.key_id > 1 && !repo::devices_holding_key(&*self.pool, msg.group_id, msg.key_id - 1, &[publisher.id]).await.map_err(db("holder"))?.contains(&publisher.id) {
             return Err(AppError::failed_precondition("the publishing device does not hold the previous key"));
         }
-        publisher_allowed(repo::wrapper_of_key(&*self.pool, msg.group_id, msg.key_id).await.map_err(db("wrapper"))?, publisher.id)?;
+        let wrapper = repo::wrapper_of_key(&*self.pool, msg.group_id, msg.key_id).await.map_err(db("wrapper"))?;
+        let wrapper_stands = match wrapper {
+            Some(other) if other != publisher.id => self.publisher_stands(ctx, &s, msg.group_id, other).await?,
+            _ => true,
+        };
+        let generation = publisher_allowed(wrapper, wrapper_stands, publisher.id)?;
 
         // A wrap lands only for a registered device whose user is a member,
         // and, for a rotation, that holds the previous key; the rest of the
@@ -391,7 +434,15 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
                 created_at: now,
             });
         }
-        repo::insert_wrapped_keys(&*self.pool, &rows).await.map_err(db("insert keys"))?;
+        let mut tx = self.pool.begin().await.map_err(db("begin"))?;
+        if let Generation::Replace(gone) = generation {
+            // Every copy of the generation, whoever wrapped it: it is a key
+            // the group cannot have been given by a device that stands.
+            let dropped = repo::delete_generation_published_by(&mut *tx, msg.group_id, msg.key_id, gone).await.map_err(db("drop generation"))?;
+            tracing::info!(group = %msg.group_id, key_id = msg.key_id, publisher = %gone, dropped, "a generation whose publisher is gone gave way to a new one");
+        }
+        repo::insert_wrapped_keys(&mut *tx, &rows).await.map_err(db("insert keys"))?;
+        tx.commit().await.map_err(db("commit"))?;
         let landed = repo::keys_of(&*self.pool, msg.group_id, msg.key_id, &targets).await.map_err(db("keys"))?;
         Ok(messages::WrappedKeyList { keys: landed.iter().map(wrapped_key_msg).collect() })
     }
@@ -516,9 +567,18 @@ mod tests {
     #[test]
     fn one_publisher_per_key_id() {
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        assert!(publisher_allowed(None, a).is_ok(), "the first publisher");
-        assert!(publisher_allowed(Some(a), a).is_ok(), "the same device again");
-        assert_eq!(publisher_allowed(Some(a), b).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(publisher_allowed(None, true, a).unwrap(), Generation::Keep, "the first publisher");
+        assert_eq!(publisher_allowed(Some(a), true, a).unwrap(), Generation::Keep, "the same device again");
+        assert_eq!(publisher_allowed(Some(a), true, b).unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(publisher_allowed(Some(a), false, b).unwrap(), Generation::Replace(a), "a publisher that is gone blocks nobody");
+        assert_eq!(publisher_allowed(Some(a), false, a).unwrap(), Generation::Keep, "one's own rows are never replaced");
+    }
+
+    #[test]
+    fn a_fulfilment_hands_over_keys_the_fulfiller_holds() {
+        assert!(hands_over_held_keys(&[1, 2], &[1, 2, 3]).is_ok());
+        assert_eq!(hands_over_held_keys(&[1, 4], &[1, 2, 3]).unwrap_err().code(), Code::PermissionDenied, "a generation it has no copy of");
+        assert_eq!(hands_over_held_keys(&[1], &[]).unwrap_err().code(), Code::PermissionDenied);
     }
 
     #[test]

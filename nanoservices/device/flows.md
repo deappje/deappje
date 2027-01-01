@@ -24,7 +24,9 @@ sequenceDiagram
 
 Who may fulfil: a device that holds a key for the group, whose user is an
 admin or member, or the requesting device's own user whatever their role
-(`approver_allowed`). A viewer approves nothing but its own devices. The
+(`approver_allowed`). A viewer approves nothing but its own devices. What
+it hands over is keys it holds itself (`hands_over_held_keys`): a key id
+it has no copy of refuses the batch. The
 server verifies no tag and no fingerprint: that is the person's tap on the
 holder's device (`docs/01-deappje/02-device.md`, the three ways).
 
@@ -38,6 +40,10 @@ holders: all one handler, with these rules in order.
 2. A rotation (`key_id > 1`) is published by a holder of the previous key.
 3. One publisher per key id (`publisher_allowed`): rows from another device
    under the same id refuse the batch, the loser re-reads and adopts.
+   Unless that device no longer stands (`publisher_stands`: it is gone, or
+   its user is no longer a member): then its generation is deleted whole,
+   in the transaction that inserts this batch, and this device is the
+   publisher.
 4. A wrap lands for a device that is registered, whose user is a member,
    and, for a rotation, that holds the previous key; the rest of the batch
    is dropped and the answer shows what landed.
@@ -92,3 +98,5 @@ the client polls heads on foreground anyway.
 | 9 | A device with no push token | `wake` | Not woken; it syncs when opened |
 | 10 | Neither push service configured | `Providers` | Every send refused definitively, logged and dropped; a deploy does not wait for the secrets (`k8s/app/deployment.yaml`) |
 | 11 | A second `MemberRemoved` for the same user | `handle_member_removed` | Nothing to delete; relay is told again, the holders asked to rotate again, all idempotent |
+| 12 | A key id whose only rows were left by a member since removed, or by a device since removed | same | The stale generation is deleted and the batch accepted: a publisher that is gone blocks nobody |
+| 13 | A fulfilment with a key id the fulfilling device holds no copy of | `handle_fulfil_key_request_request` | `PermissionDenied` for the whole batch; nothing lands, the request stays open |

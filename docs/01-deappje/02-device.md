@@ -136,6 +136,20 @@ the handler refuses a batch whose `key_id` already has rows from a different `wr
 The loser re-reads and adopts. Old objects stay under old key ids; the keyring on every device
 holds all of them.
 
+The refusal holds while the device that published the generation stands: it is registered and
+its user is a member of the group. A generation whose publisher is gone, or whose user is no
+longer a member, **gives way** (2027-01-01): the next device to publish that key id is
+accepted, and every row of the old generation is deleted in the same transaction, whoever
+wrapped the copy. Without this a member who expected to be removed could publish the next key
+id with one wrap for someone else's device: the removal deleted only the rows wrapped *for* the
+removed user's devices, that row stayed, it named a publisher nobody could adopt from, and
+every rotation after it was refused, so the group went on encrypting under the key the removed
+member holds. What is dropped is by definition not a key the group was given by a device that
+stands; a device that had taken it into its keyring still holds it locally, which is the
+core's to mend (it re-reads its wraps, or rotates once more). A generation published by a
+member who was later removed and that everyone holds is not touched by this until somebody
+publishes under its id again, which only a device that lacks it would do.
+
 ## Messages
 
 | Handles | Response | Behaviour |
@@ -145,8 +159,8 @@ holds all of them.
 | ListDevicesRequest | DeviceList | the devices holding a key for a group, with public keys; caller must be a holder |
 | RequestGroupKeysRequest | KeyRequest | caller's user must be a member; insert the row with optional `invite_id` and `invite_tag`, relayed opaque; push every holder device |
 | ListKeyRequestsRequest | KeyRequestList | open requests in groups the caller holds a key for, with the requesting device's platform and public key |
-| FulfilKeyRequestRequest | KeyRequest | caller must hold a key for the group, and be `admin` or `member` unless the requesting device is the caller's own; insert the wrapped keys for the requesting device and delete the row in one transaction, push it; the requester sees its keys arrive, which is the fulfilment |
-| PublishWrappedKeysRequest | WrappedKeyList | batch insert, rotation rule above |
+| FulfilKeyRequestRequest | KeyRequest | caller must hold a key for the group, and be `admin` or `member` unless the requesting device is the caller's own; every key id handed over is one the fulfilling device holds a copy of (2027-01-01: a row under a key id nobody published would make the fulfiller its publisher); insert the wrapped keys for the requesting device and delete the row in one transaction, push it; the requester sees its keys arrive, which is the fulfilment |
+| PublishWrappedKeysRequest | WrappedKeyList | batch insert, rotation rule above; a generation whose publisher no longer stands gives way |
 | GetWrappedKeysRequest | WrappedKeyList | every wrapped key for the calling device, optionally one group |
 | GroupHeadAdvanced | (void) | silent push to every member device except the writer's |
 | MemberRemoved | (void) | delete the wrapped keys and key requests of the user's devices; send `DeviceLeftGroup` per device of the user; push `rotate` to remaining devices |
@@ -229,12 +243,26 @@ What the code settled beyond the text above (`nanoservices/device`, 2026-10-30):
   list the holders to learn it; the pin rule above still applies to what it is handed (the
   client core, 2026-10-30).
 
+What the security review of 2027-01-01 changed:
+
+- **A key generation whose publisher no longer stands gives way** ("Key rotation";
+  `handlers::publisher_allowed` answers `Keep`, `Replace` or the refusal, `publisher_stands`
+  asks `group` about the recorded publisher's user, and `delete_generation_published_by` is one
+  statement that drops the generation only if its publisher is still the one that was checked,
+  so a generation another device published in between is never the one that goes).
+- **A fulfilment hands over only keys the fulfilling device holds**
+  (`handlers::hands_over_held_keys`, `permission_denied` for the whole batch otherwise). The
+  core hands over its keyring, every key of which it holds a row for, so nothing honest changes.
+
 ## Tests
 
-- Unit: rotation batch rule (same key id, different wrapper ⇒ refused); wrapped key for a
+- Unit: rotation batch rule (same key id, different wrapper ⇒ refused; unless that wrapper no
+  longer stands ⇒ replaced); a fulfilment naming a key id the fulfiller does not hold ⇒ refused; wrapped key for a
   non-member device refused; `FulfilKeyRequest` from a non-holder refused; `ListDevices` omits a
   registered device with no key. Client core vectors: a request with a tag under the wrong secret
   or the wrong public key is not verified; the right one is.
 - Integration: `MemberRemoved` deletes exactly that user's rows and pushes every other device
-  once; two racing `PublishWrappedKeysRequest`s for the same key id end with one wrapper.
+  once; two racing `PublishWrappedKeysRequest`s for the same key id end with one wrapper; a
+  wrap a member left under the next key id before being removed, or before removing the device
+  that published it, does not refuse the next rotation, and no copy of that generation is left.
 - `effecttest`: both push adapters, including ack loss.
