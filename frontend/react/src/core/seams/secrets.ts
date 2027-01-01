@@ -17,12 +17,15 @@ export function memorySecrets(): SecretsSeam {
 /** What `localStorage` offers; a test passes something smaller. */
 export type StringStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+/** What the core's secrets are kept under in `localStorage`. */
+export const SECRET_PREFIX = "deappje.secret.";
+
 /**
  * Secrets kept across sessions in a string store (`localStorage` when the
  * browser is remembered), each under `prefix`. The session token kept here
  * is only the cookie marker (`session.ts`), never a credential.
  */
-export function storedSecrets(store: StringStore, prefix = "deappje.secret."): SecretsSeam {
+export function storedSecrets(store: StringStore, prefix = SECRET_PREFIX): SecretsSeam {
   return {
     getSecret: (name) => store.getItem(prefix + name) ?? undefined,
     setSecret: (name, value) => store.setItem(prefix + name, value),

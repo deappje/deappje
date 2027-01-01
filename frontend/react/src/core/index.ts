@@ -30,9 +30,9 @@ export type {
 } from "../wasm/deappje_core.js";
 // The one derivation that needs no core: the shares of an expense that is still a form.
 export { splitExpense } from "../wasm/deappje_core.js";
-export { type Client, ClientClosed, isClientClosed, openClient } from "./client";
+export { type Client, ClientClosed, forgetBrowser, isClientClosed, openClient } from "./client";
 export { type CoreModule, loadCore } from "./load";
-export { COOKIE_SESSION, isRemembered, setRemembered, SIGN_OUT_URL, signInUrl } from "./session";
+export { COOKIE_SESSION, endBrowserSession, endSession, type Http, isRemembered, LOGOUT_FLOW_URL, LOGOUT_URL, logoutToken, setRemembered, signInUrl, SignOutFailed } from "./session";
 export { hasWebCryptoX25519 } from "./seams/deviceKey";
 
 /** The core's failure, if that is what was thrown. */

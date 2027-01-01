@@ -83,7 +83,10 @@ three ways.
 
 The browser is one of these devices: it pairs by showing the QR after Sign in with Basable
 (round 17; the pairing scan is the only one). Without "remember this browser" its device key and
-local store live in memory for the session and the device row is deleted on logout. A phone signs
+local store live in memory for the session and the device row is deleted on logout. With it both
+stay in the browser's profile across sign-outs, until the person unticks it, signs out with
+"forget this browser" or deletes the account: the browser then deletes its own device row and
+erases both (2027-01-01; `frontend/react/README.md`, "Remember this browser"). A phone signs
 in through the same Kratos, by its native OIDC flow in the system browser (`01-architecture.md`);
 the session token it gets back is what `RegisterDeviceRequest` and every later call carry.
 

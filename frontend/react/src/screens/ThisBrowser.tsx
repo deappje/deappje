@@ -12,9 +12,9 @@ import { useRead } from "./use";
  * The device this browser is: its fingerprint, large, for someone who
  * approves it to compare; its pairing code, as a QR for a phone to scan
  * and as text to paste where there is no camera; how its key and store
- * are kept; its upload quality; signing out.
+ * are kept, and forgetting them; its upload quality; signing out.
  */
-export function ThisBrowser({ client, identity, remember, onRemember, onSignOut, onSignedOut, sync }: { client: Client; identity: Identity; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: () => void; onSignedOut: () => void; sync: SyncState }) {
+export function ThisBrowser({ client, identity, remember, onRemember, onSignOut, onSignedOut, sync }: { client: Client; identity: Identity; remember: boolean; onRemember: (remember: boolean) => void; onSignOut: (forget?: boolean) => void; onSignedOut: () => void; sync: SyncState }) {
   const device = useRead(
     sync,
     async () => {
@@ -90,12 +90,12 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
         </dd>
         <dt>Device key</dt>
         <dd>
-          X25519 in software, {client.deviceKey === "software-indexeddb" ? "kept in this browser's storage" : "in memory for this tab"}.{" "}
+          X25519 in software, {client.deviceKey === "software-indexeddb" ? "kept in this browser's storage, sealed with a key the browser does not give out" : "in memory for this tab"}.{" "}
           {webCrypto === true && "This browser could hold it as a non-extractable WebCrypto key; the core's key seam has to become asynchronous first."}
           {webCrypto === false && "This browser has no WebCrypto X25519."}
         </dd>
         <dt>Local store</dt>
-        <dd>{client.storage === "indexeddb" ? "IndexedDB, read into memory at start, written through." : "Memory: gone when the tab closes."}</dd>
+        <dd>{client.storage === "indexeddb" ? "IndexedDB, every row sealed with the same key, read into memory at start, written through." : "Memory: gone when the tab closes."}</dd>
       </dl>
       <label className="quality">
         Upload quality
@@ -119,13 +119,28 @@ export function ThisBrowser({ client, identity, remember, onRemember, onSignOut,
         <input type="checkbox" checked={remember} onChange={(e) => onRemember(e.target.checked)} />
         Remember this browser
       </label>
-      <p className="notice">Changing it opens the core again with another key, so the groups see a new device that asks for keys once more.</p>
-      <p>
-        <button type="button" onClick={onSignOut}>
+      {remember ? (
+        <p className="notice">
+          Unticking it makes this browser forget: its device key and its copy of your groups are erased here and it is taken out of your devices. It goes on as a new device, for this tab only, that asks for keys once more. What you wrote here that was not sent yet is sent first if the server can be reached, and lost if not.
+        </p>
+      ) : (
+        <p className="notice">Ticking it keeps a device key and a copy of your groups in this browser, for whoever uses this browser profile to open. It starts as a new device that asks for keys once more; the device this tab was is taken out of your devices.</p>
+      )}
+      <p className="actions">
+        <button type="button" onClick={() => onSignOut()}>
           Sign out
         </button>
+        {remember && (
+          <button type="button" onClick={() => onSignOut(true)}>
+            Sign out and forget this browser
+          </button>
+        )}
       </p>
-      {!remember && <p className="notice">This browser is not remembered: signing out takes it out of your devices, and the next sign-in is a new device.</p>}
+      {remember ? (
+        <p className="notice">This browser is remembered: signing out keeps its device key and its copy of your groups here for the next sign-in. On a computer that is not yours alone, sign out and forget: both are erased and this browser is taken out of your devices.</p>
+      ) : (
+        <p className="notice">This browser is not remembered: signing out takes it out of your devices, and the next sign-in is a new device.</p>
+      )}
       <h2>Delete my account</h2>
       {asking ? (
         <>

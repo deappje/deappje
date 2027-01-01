@@ -19,7 +19,7 @@ sends `/api/` to the app and `/.ory/` to Kratos. No image, no pod.
 | `//frontend/react:build` | the production bundle (`dist/`, the `.wasm` content-hashed under `dist/assets/`), the `static` artifact's content |
 | `//frontend/react:wasm` | the core's glue and `.wasm` from `//core:core_wasm`, as `src/wasm/` (generated, never committed) |
 | `//frontend/react:typecheck` | `tsc` over `src/`, tests included: Vite strips types without checking them, so this test is what fails on a type error |
-| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the EXIF reader, the QR, the calendar file, amounts, the timeline's, the shared positions' and the sync failures' wording), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them, and the members screen's shared positions (`08-map.md`, L8); the screens under jsdom, through the app's own routes) |
+| `//frontend/react:test` | vitest (it builds `dist/` too, for `policy.test.ts`): the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the EXIF reader, the QR, the calendar file, amounts, the timeline's, the shared positions' and the sync failures' wording, ending the cookie's session), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them, the members screen's shared positions (`08-map.md`, L8) and the browser's own, "Remember this browser" and forgetting it (`remember.feature.test.tsx`); the screens under jsdom, through the app's own routes) |
 | `//frontend/react:start` | the dev server (`ibazel run //frontend/react:start`), `/api` proxied to an app on localhost:8080 and `/.ory` to a Kratos on localhost:4433 |
 
 ```sh
@@ -36,10 +36,13 @@ src/
   core/
     load.ts        instantiates the wasm once
     client.ts      opens a Core over the seams, remembered or for the session,
-                   and guards it: closed at once, freed when no call is in flight
+                   and guards it: closed at once, freed when no call is in flight;
+                   forgets a remembered browser (`forgetBrowser`)
     objects.ts     every object type's fields in the core's names, typed
-    session.ts     how the cookie session reaches the core; "remember this browser"
-    seams/         random, clock, secrets, deviceKey, storage, transport
+    session.ts     how the cookie session reaches the core and how it is ended;
+                   "remember this browser"
+    seams/         random, clock, secrets, deviceKey, storage, transport;
+                   sealed.ts seals what a remembered browser keeps
     testing.ts     the tests' world: browsers over the wasm ModelServer
     e2e.test.ts    two browsers over the wasm ModelServer
   media/
@@ -131,8 +134,8 @@ rejects with an `Error` whose `kind` names the core's error variant
 | Random | `crypto.getRandomValues` | the same (Node has it) |
 | Clock | `Date.now()` | a fixed clock |
 | Secrets | `localStorage` when remembered, memory otherwise | memory |
-| DeviceKey | the core's own `SoftwareDeviceKey` over 32 secret bytes: in memory for the session, in IndexedDB when remembered | the same, from a chosen secret |
-| Storage | IndexedDB, read whole into memory before the core opens, written through behind every `put`/`delete` | memory; IndexedDB through `fake-indexeddb` |
+| DeviceKey | the core's own `SoftwareDeviceKey` over 32 secret bytes: in memory for the session, in IndexedDB when remembered, sealed there | the same, from a chosen secret |
+| Storage | IndexedDB, every row sealed, opened whole into memory before the core opens, sealed and written through behind every `put`/`delete` | memory; IndexedDB through `fake-indexeddb` |
 | Transport | `fetch` with the cookie for the origin, none for a presigned bucket URL | the wasm `ModelServer`, which is a Transport |
 
 **Sign-in** is Kratos's browser flow: "Sign in with Basable" goes to
@@ -143,6 +146,162 @@ not readable from JavaScript, so the app hands the core the marker
 if signed in by token, and the transport drops that one header so Kratos
 and the API read the cookie. "Remember this browser" is chosen on the
 sign-in screen, before the device exists.
+
+**Sign-out** ends that cookie's session, which only Kratos can: the page
+cannot read or clear the cookie, and the core's `logout` speaks for a
+session token, which the browser has none of (Kratos answers the marker
+with 403). So `session.ts` does Kratos's two steps for a browser, both
+with `fetch` on the app's own origin: `/.ory/self-service/logout/browser`
+answers the session's `logout_token` (401 when the browser holds no
+session, which is signed out already), and `/.ory/self-service/logout`
+with that token ends the session and clears the cookie (204). Only then
+does the core forget who was signed in, the sign-in screen show and the
+page load again from `/`, so nothing of the session stays in the tab's
+memory. When Kratos cannot be asked or refuses, nothing is undone and the
+page says so: "Signing out did not work: ... You are still signed in
+here". A browser that is not remembered takes itself out of the person's
+devices between the two steps, while the session still lives. Until
+2027-01-01 the app went to the first address as a page, which shows the
+flow's JSON and signs nobody out: the session lived on for its 24 hours.
+Checked against Kratos v26.2.0, the version deployed, run locally: the
+flow and the logout answer as written here, and `whoami` is 401 after.
+
+**Remember this browser** keeps three things in the browser's profile:
+the device secret (IndexedDB `deappje-device`), the core's store with
+every group key and every row (IndexedDB `deappje`), and in `localStorage`
+the core's secrets (the device id, who last signed in, the cookie marker),
+the choice itself and the preferences, all under `deappje.`.
+
+The secret and every row of the store are **sealed** before they reach
+IndexedDB (`seams/sealed.ts`, 2027-01-01; they were plain bytes before):
+AES-256-GCM under a key the browser makes on first use with
+`extractable: false` and keeps in `deappje-device` as a CryptoKey, a
+nonce per value, the value's name authenticated with it so a row put
+under another name does not open. The key is fetched once at open and
+everything is opened into memory before the core starts, as before; a
+write is sealed behind the seam's answer, in order. What an earlier
+version kept as plain bytes is read and sealed where it lies. A browser
+that can no longer read its key (a profile restored where its keys do not
+follow) opens nothing: it drops the rows, makes a new secret and drops
+the device id the core kept, so it starts as a new device. The rows'
+names (`k/<group>/<n>`, ids of groups and objects) and `localStorage`
+are not sealed; no key is in them. Where the page has no WebCrypto (not
+https) nothing is kept at all: the browser is one for the session.
+
+This is what the seams allow without the core changing, and it is less
+than the design asks for. It keeps the secret and the group keys out of
+anything that reads the databases' values: a developer tool, a storage
+export, a script that copies IndexedDB elsewhere gets ciphertext and a
+key it cannot read out. It does not keep them from a script that runs in
+the app's origin while a person uses it, which can ask the browser to
+open them as the app does and can use the core itself; nor, in a browser
+that writes its CryptoKeys into the profile unprotected, from whoever
+reads the profile's files and knows their format. So a remembered browser
+is still for a computer that is one's own, and there are three ways to
+make it forget
+(`forgetBrowser` in `client.ts`, called by `App.tsx`), each erasing all
+three:
+
+- **Unticking "Remember this browser"**, on "This browser" or on the
+  sign-in screen. Signed in, the browser first syncs what it had not
+  sent, then takes itself out of the person's devices (`removeDevice` of
+  itself), erases, and goes on as a new device for the tab. It says what
+  it did, and when the server could not be reached, that it is still
+  listed and where to take it out. Signed out it can only erase, and says
+  the device may still be listed.
+- **"Sign out and forget this browser"**, which a remembered browser
+  offers beside "Sign out": the same, and the session ended.
+- **Deleting the account.**
+
+"Sign out" alone keeps a remembered browser as it is, for the next
+sign-in, and the page says so. Erasing waits for the client to be freed
+(`Client.freed()` resolves when the database is closed behind the last
+write), empties each object store before deleting its database, so
+another tab that keeps its connection open delays only the deletion, and
+a connection of this app closes when another tab asks it to. Until
+2027-01-01 nothing was ever erased: unticking only opened a second
+device beside the first and left the secret and the keys where they were.
+Ticking it while signed in takes the tab's device out of the person's
+devices as well, since the remembered one replaces it.
+
+## The page's policy
+
+`index.html` carries a Content-Security-Policy as a `<meta>` element, the
+first thing in the page after the charset (2027-01-01). The site is static
+files from the environment's bucket, so the page is the only place this
+repository can say it; the platform adds two headers of its own to every
+answer, `Content-Security-Policy: frame-ancestors 'self' https://basable.com`
+(its editor frames the site) and `X-Content-Type-Options: nosniff`. A
+browser holds the page to both policies.
+
+```
+default-src 'none';
+script-src 'self' 'wasm-unsafe-eval';
+style-src 'self';
+img-src 'self' data: blob:;
+connect-src 'self' https://abandon-above-toss.private.s3.basable.dev
+                   https://abandon-above-toss.private.s3.basable.live;
+base-uri 'none'
+```
+
+| Directive | What the app needs it for |
+|---|---|
+| `default-src 'none'` | Everything not named below is refused: frames, plugins, fonts, media, workers, a manifest. The app has none of them. |
+| `script-src 'self' 'wasm-unsafe-eval'` | The bundle under `/assets/`, and the core, which is WebAssembly: without `'wasm-unsafe-eval'` the browser refuses to compile it. No inline script, no `eval`. |
+| `style-src 'self'` | The one stylesheet under `/assets/`. No inline style: React sets a `style` prop through the element's style object, which the policy does not govern. |
+| `img-src 'self' data: blob:` | A thumbnail or an avatar travels inside its object and is shown from a `data:` URL; a full-size photo or a ticket's file is decrypted by the core and shown from a `blob:` URL (`media/show.ts`). A ticket opened in a new tab is a `blob:` document, which inherits this policy: a picture needs `blob:` here, and Chrome's PDF viewer draws a PDF under it. |
+| `connect-src` | `'self'` is the API, Kratos and the `.wasm`. The two hosts are the environments' private buckets, where the core's presigned uploads and downloads go: `storage` presigns a URL and puts it on `S3_PRIVATE_URL`, which the platform names `<words>.private.s3.basable.dev` on preview and `<words>.private.s3.basable.live` on live. The same `index.html` serves both, so both are named, whole: no wildcard that another tenant's bucket would match. |
+| `base-uri 'none'` | No `<base>` moves the page's relative addresses. |
+
+What is not in it, on purpose:
+
+- **`form-action`.** The sign-in page (`Auth.tsx`) posts Kratos's form to
+  `/.ory/`, and Kratos answers with a redirect to the provider, on
+  basable.com. Chrome holds a form's redirects to `form-action` (tried:
+  with `'self'` alone it refuses the redirect and the sign-in stops).
+  Naming the provider's hosts needs a sign-in walked in a browser against
+  the real provider, which could not be done when this was written; until
+  it is, the directive stays out instead of guessed.
+- **`frame-ancestors`, `sandbox`, `report-uri`**: a `<meta>` policy cannot
+  carry them. Framing is the platform's header.
+
+When the app is to reach another host, it joins the policy first: the map
+(`08-map.md`) will read tiles from `basable-maps`' bucket and run
+MapLibre's workers, which is a host in `connect-src` and a `worker-src`.
+When the platform renames an environment's bucket, or the project's words
+change (`environments.bzl`), the two hosts follow. A wrong host does not
+show as a policy error to the person: an upload or a download fails and
+the sync says it could not reach the server, with "violates the following
+Content Security Policy directive" in the console.
+
+The dev server cannot run under it: Vite's React preamble is an inline
+script, its styles are `<style>` elements and its reload is a WebSocket.
+`vite.config.mjs` admits those three for `serve` only; the build leaves
+the page as written.
+
+How it is held: `src/policy.test.ts` pins the policy and checks the page
+as it ships (`dist/index.html`, which the test target builds): the policy
+before anything it governs, nothing inline, every address a path on this
+origin, no `eval` in the bundle. How it was proven (2027-01-01): the built
+`dist/` served as the platform serves it, its two headers included, over
+the core's in-memory server behind real HTTP, and walked in Chrome with
+the console open: sign-in through the Kratos form and a provider on
+another origin, groups and a subgroup, a post with a photo (uploaded to
+the bucket, its thumbnail from `data:`, full size from `blob:`), chat, an
+album and a photo with a comment and a reaction, a list, a note, an
+event and its `.ics` download, a poll, an expense with a PDF ticket
+opened in a new tab, a place with its link, members, an invite with its
+QR, an approval, the group's picture and export, a join link, "This
+browser", both ways of signing out and unticking Remember. No policy
+violation was reported. Then, from that page, what the policy is for: a
+request to another tenant's private bucket, to this project's public
+bucket and to any other host, a beacon, a WebSocket, an image and a
+script from elsewhere, an inline script, handler and style, `eval`,
+`new Function`, a frame and a `<base>` were each refused, and a request
+to each of the two private buckets was let through. Chrome only: Safari
+and Firefox were not walked. `'wasm-unsafe-eval'` is understood from
+Chrome 97, Firefox 102 and Safari 16; an older browser refuses the core
+under this policy and the page says the core did not load.
 
 ## What it does and does not do yet
 
@@ -163,9 +322,11 @@ Does:
   platform, whether the invite vouches) or a device by its pasted pairing
   code; join by a pasted or opened invite link. "This browser" shows the
   fingerprint, the core's pairing code as a QR and as text to copy, the
-  upload quality, "Export everything", signing out (a browser that is not
-  remembered takes itself out of the person's devices) and deleting the
-  account.
+  upload quality, "Export everything", signing out (Kratos ends the
+  cookie's session, or the page says it could not; a browser that is not
+  remembered takes itself out of the person's devices, a remembered one
+  stays or is told to forget) and deleting the account, which ends the
+  session and erases what the browser kept.
 - **Groups**: list and create, a subgroup under its parent, a group
   without keys in its waiting state, what is unread beside each. A group
   that is gone (deleted, left elsewhere, removed from) is told once and
@@ -234,6 +395,9 @@ Does not yet:
   its parent like any subgroup).
 - A mismatch at pairing is told in words but not driven end to end in the
   suite: the model server offers the browser no way to swap a device's key.
+- A second tab of a remembered browser is not told when the first one
+  forgets: its database is closed under it, so it goes on in memory, as a
+  device the server no longer knows, until it is closed or loaded again.
 - `navigator.storage.persist()`, and a Web Worker for the core (which is
   what would make OPFS's synchronous access handles usable and the
   storage seam truly synchronous).
@@ -250,8 +414,13 @@ Two things the design asks for wait on the core's seams: a
 **non-extractable WebCrypto X25519 key** needs `DeviceKey::dh_bytes` to be
 asynchronous (`crypto.subtle.deriveBits` returns a Promise), and
 **OPFS** on the main thread is as asynchronous as IndexedDB. Until then the
-key is held in software and the store is write-behind, as described above;
-the "This browser" page says so.
+key is held in software, sealed at rest under a WebCrypto key that is
+non-extractable, and the store is write-behind, as described above; the
+"This browser" page says so. With a `DeviceKey` that can wait, the device's
+private half would never be in the page's memory or in the wasm's; the
+group keys still would be while the app is open, since the core reads them
+from the `Storage` seam as bytes, and keeping those from a script in the
+origin would take the core in a worker of its own.
 
 ## Dependencies
 

@@ -146,6 +146,40 @@ an unreachable sign-in service is said as that, with a retry; a refused note's w
 told with its `text`; `newer_object` says to update the app. A photo's `taken_at` is read
 from the picked JPEG's EXIF before the resize, at every quality, as Android does.
 
+**The browser's sign-out ends the session** (2027-01-01, from the security review): "Sign
+out" went to Kratos's logout flow as a page, which answers JSON and ends nothing, so the
+cookie's session lived on for its 24 hours and the next person at that browser was signed
+in. The browser now asks the flow for the session's logout token and ends the session with
+it, and shows the sign-in screen only when Kratos has said the session is over; when it
+cannot, the page says the person is still signed in (`frontend/react/README.md`,
+"Sign-out"). The core's `logout` is unchanged: on the web it is what forgets the identity,
+and its word to Kratos is for a phone's session token.
+
+**A remembered browser can forget** (2027-01-01, the same review): the device secret and
+the store with every group key stayed in the browser's profile whatever the person did, and
+unticking "Remember this browser" only opened a second device beside the first. Unticking
+it, "Sign out and forget this browser" and deleting the account now erase the secret, the
+store and the core's secrets, after the browser took itself out of the person's devices
+(`removeDevice` of itself, which the core already had) and sent what it had not sent.
+"Sign out" alone still keeps a remembered browser for the next sign-in, and says so.
+
+**What a remembered browser keeps is sealed** (2027-01-01, the same review): the device
+secret and the store's rows, the group keys among them, were plain bytes in IndexedDB. They
+are AES-256-GCM ciphertext now, under a non-extractable WebCrypto key the browser keeps in
+IndexedDB and fetches once at open (`frontend/react/src/core/seams/sealed.ts`). It is the
+part of the design's "non-extractable WebCrypto key" the seams allow today: the values at
+rest are no longer the keys, but the secret is still in the page's memory while the app is
+open. The rest waits, as before, on a `DeviceKey` seam that can wait in the core.
+
+**The browser's page has a Content-Security-Policy** (2027-01-01, the same review): script
+and style from the site only, the core as wasm, images from the site, `data:` and `blob:`,
+connections to the site and to the two environments' private buckets, nothing else. It is a
+`<meta>` element in `index.html`, since the site is files in a bucket; the platform's two
+headers stay as they are. `frontend/react/README.md`, "The page's policy", has each line,
+what was left out (`form-action`, until a sign-in against the real provider can be walked)
+and how it was proven in Chrome. A shell feature that reaches a new host, the map first,
+adds it there.
+
 **Left in the core**, reported by the shells; none stops a screen:
 
 - No value says who last edited it, so the timeline names nobody for a ticked todo and
@@ -161,7 +195,8 @@ from the picked JPEG's EXIF before the resize, at every quality, as Android does
 **Left per shell:**
 
 - Web: `taken_at` from a JPEG only; a kept file lives only as long as the tab; the
-  non-extractable key, OPFS and a worker still wait on the core's seams. Its positions
+  non-extractable device key (its secret is sealed at rest since 2027-01-01, above), OPFS
+  and a worker still wait on the core's seams. Its positions
   scenario stands in for the phone, since the browser's core has no sharing call a test
   could use.
 - Android: Compose is not rendered in tests (the model is tested, the preview APK is

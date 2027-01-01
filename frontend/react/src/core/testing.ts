@@ -1,13 +1,15 @@
+import { webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam } from "../wasm/deappje_core.js";
-import { type Client, clientOver } from "./client";
+import { type Client, clientOver, openKept } from "./client";
 import { type CoreModule, loadCore } from "./load";
 import { softwareDeviceKey } from "./seams/deviceKey";
+import { type Http, LOGOUT_FLOW_URL, LOGOUT_URL } from "./session";
 import { webRandom } from "./seams/random";
-import { memorySecrets } from "./seams/secrets";
+import { memorySecrets, storedSecrets, type StringStore } from "./seams/secrets";
 import { memoryStorage } from "./seams/storage";
 
 /**
@@ -19,6 +21,9 @@ export function loadCoreForTests(): Promise<CoreModule> {
   const wasm = join(dirname(fileURLToPath(import.meta.url)), "..", "wasm", "deappje_core_bg.wasm");
   return loadCore(readFile(wasm).then((bytes) => new Uint8Array(bytes)));
 }
+
+/** WebCrypto for a test: Node's own, also under jsdom, whose `crypto` has no `subtle`. */
+export const SUBTLE = webcrypto.subtle as SubtleCrypto;
 
 /** Bytes from hex. */
 export function hex(s: string): Uint8Array {
@@ -141,6 +146,28 @@ export class World {
     return { client, core: client.core, userId: "", clock, ...kept, dispose: () => client.dispose() };
   }
 
+  /**
+   * A remembered browser, as `openClient` makes one: the core's store and
+   * the device secret in IndexedDB (`factory`), the core's secrets in
+   * `strings` (the browser's `localStorage`). Signed in as `userId` and
+   * registered; with no user it is opened as the app finds it, over what
+   * it kept, without a word to the server.
+   */
+  async remembered(factory: IDBFactory, strings: StringStore, userId?: string): Promise<{ client: Client; core: Core; deviceSecret: Uint8Array }> {
+    const n = ++this.n;
+    const { storage, secret } = await openKept({ factory, strings, subtle: SUBTLE });
+    const client = clientOver(this.module, { transport: this.server, storage, secrets: storedSecrets(strings), deviceKey: softwareDeviceKey(this.module, secret), random: webRandom, clock: this.clock, origin: ORIGIN }, storage);
+    this.clients.push(client);
+    if (userId) {
+      const token = `tok-${n}`;
+      this.server.signIn(token, userId);
+      await client.core.setSessionToken(token);
+      expect((await client.core.restoreSession())?.id).toBe(userId);
+      await client.core.registerDevice("web");
+    }
+    return { client, core: client.core, deviceSecret: secret };
+  }
+
   /** Three users nobody else in the world is: A, A's second device signs in as A, B and C are others. */
   users(): { A: string; B: string; C: string } {
     const next = () => `10000000-0000-4000-8000-${(++this.u).toString(16).padStart(12, "0")}`;
@@ -244,4 +271,51 @@ export async function failure(p: Promise<unknown>): Promise<Error & { kind?: str
     return e as Error & { kind?: string; code?: string };
   }
   throw new Error("the promise resolved");
+}
+
+/**
+ * Kratos as the shell asks it to end a cookie's session (`session.ts`),
+ * answering as Kratos v26.2.0 was seen to: the logout flow is 200 with
+ * `logout_url` and `logout_token` and ends nothing, 401 `session_inactive`
+ * without a session; the logout with the flow's token is 204 and the
+ * session is over, 403 with another token, 401 without a session. A
+ * request that sends no cookies has no session. `setDown` takes it away:
+ * a status a proxy answers with nobody behind it, or `"offline"`, no
+ * answer at all. `asked` is every request, in order.
+ */
+export function kratosModel(signedIn = true): { http: Http; readonly asked: string[]; readonly signedIn: boolean; setDown(down: number | "offline" | undefined): void } {
+  const token = "ory_lo_model";
+  const asked: string[] = [];
+  let down: number | "offline" | undefined;
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const inactive = () => json(401, { error: { id: "session_inactive", code: 401, status: "Unauthorized", reason: "No active session was found in this request." } });
+  const http: Http = async (input, init) => {
+    const url = new URL(String(input), ORIGIN);
+    asked.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
+    if (down === "offline") throw new TypeError("Failed to fetch");
+    if (down !== undefined) return new Response("", { status: down });
+    const session = signedIn && init?.credentials === "include";
+    if (url.pathname === LOGOUT_FLOW_URL) {
+      if (!session) return inactive();
+      return json(200, { logout_url: `${ORIGIN}${LOGOUT_URL}?token=${token}`, logout_token: token });
+    }
+    if (url.pathname === LOGOUT_URL) {
+      if (!url.searchParams.get("token")) return json(400, { error: { code: 400, status: "Bad Request", reason: "Please include a token in the URL query." } });
+      if (!session) return inactive();
+      if (url.searchParams.get("token") !== token) return json(403, { error: { code: 403, status: "Forbidden", reason: "Unable to log out because the logout token in the URL query does not match the session cookie." } });
+      signedIn = false;
+      return new Response(null, { status: 204 });
+    }
+    return json(404, { error: { code: 404, status: "Not Found" } });
+  };
+  return {
+    http,
+    asked,
+    get signedIn() {
+      return signedIn;
+    },
+    setDown: (value) => {
+      down = value;
+    },
+  };
 }

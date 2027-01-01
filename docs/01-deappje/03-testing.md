@@ -373,7 +373,14 @@ grows: a manifest and cells a test makes from a few fixture tiles)
   group from the list.
 - F86 invite: creating an invite shows the link and a QR that decodes to it.
 - F87 settings: editing the group's name and retention shows after a sync on the other
-  device; the device page shows the fingerprint and a QR; sign out returns to sign-in.
+  device; the device page shows the fingerprint and a QR; sign out returns to sign-in. In
+  the browser signing out is Kratos ending the cookie's session (a model of Kratos's logout
+  flow and logout in the test): with the sign-in service out of reach, or answering 503, the
+  page says signing out did not work, the person is still signed in and nothing left the
+  page; once it answers, the session is over by the flow's token, then the core's, and the
+  page is loaded again from `/`. A browser that is not remembered is still a device while
+  Kratos is out of reach (F78), and a deleted account's session is ended with it, or said to
+  be left (F79).
 - F88 media: picking an image makes a photo whose thumbnail is at most 64 KiB and whose
   `full` slot holds the image resized to the upload quality (the resize is a unit test over
   a fixed image; the picker itself is the platform's and is not driven).
@@ -381,6 +388,31 @@ grows: a manifest and cells a test makes from a few fixture tiles)
   bundle to the share sheet or a download; the calendar mirror writes the derived calendar to
   a calendar seam (a memory calendar in the test) and removes what left it; the browser's
   `.ics` holds the same events.
+
+**The browser's own** (the web client only, 2027-01-01: the cookie's session and "Remember
+this browser" are its, so these have no number a phone could be missing; the remembered
+browser is opened as the app opens one, over fake-indexeddb and `localStorage`)
+- Remember, turned off while signed in: a post it had not sent reaches the other device, the
+  browser is gone from `listDevices`, no IndexedDB database and nothing under `deappje.` in
+  `localStorage` is left, a browser opened over it has another secret and an empty store, and
+  the app is open again as a device in memory, saying what it did. With the server out of
+  reach it erases all the same and says it is still listed.
+- Sign out and forget: with the sign-in service out of reach nothing is undone or erased;
+  once it answers the session is ended, the browser is gone from `listDevices` and nothing
+  is left of it. Sign out alone keeps the device, its secret and its store; unticking
+  Remember on the sign-in screen then erases them and says the device may still be listed.
+- A deleted account leaves nothing in a remembered browser.
+- Sealed at rest (the seams' unit tests and the client's): after a group is made and synced,
+  no value in either database is plain bytes, none holds the group key or the device
+  secret, and the sealing key cannot be exported, also as IndexedDB hands it back; the same
+  browser reads everything back; a row under another name or another key does not open and
+  is dropped; what an earlier version kept as plain bytes is read and sealed in place; a
+  browser without its sealing key is a new device with an empty store and no device id.
+- The page's policy (`policy.test.ts`): the Content-Security-Policy of `index.html` is the
+  one written down, names no host but the two environments' private buckets and nothing
+  unsafe; the page as built carries it before its script and stylesheet, has nothing inline
+  and no address off the origin, and the bundle has no `eval`. That the app runs under it is
+  looked at in a browser (`frontend/react/README.md`, "The page's policy").
 
 **Derivations** (the core's, F70-F79, `07-shells.md`, "Order": what a screen shows that no
 object holds comes from one call of the core, the same on every device; the core's own suite
