@@ -66,10 +66,22 @@ The server enforces exactly those refusals; the clients hide the controls.
 | expires_at | timestamp | |
 | max_uses | int32 | 0 = unbounded |
 | uses | int32 | |
-| revoked | bool | |
+| revoked | bool | set by the removal of a member, for every invite of the groups the removal takes a membership from; never cleared |
 
 Accepting locks the invite row, checks expiry, revocation and `uses < max_uses`, inserts the
 membership, increments `uses`, commits. A subgroup invite also checks parent membership.
+
+**A removal revokes** (2027-01-01). `RemoveMemberRequest` sets `revoked` on every invite of the
+group and of its subgroups that is not revoked yet, in the transaction that deletes the
+memberships. An invite is a link people keep: the person removed knows the one they came in
+through and any they made, it may have uses and weeks left, and nothing else remembers that
+they were removed, so without this the removal lasted until they opened the link again. An
+accept takes the group's lock before the invite's, as the removal does, so it sees the
+membership and the invites as they were before the removal or as they are after it, never the
+one without the other. The invites go for everyone, not only for the person removed: the
+server cannot tell who holds a link, and an admin hands a new one to whoever should still
+join. Leaving is not a removal and revokes nothing. No API lists a group's invites or revokes
+one by hand yet; that is the next step, and until then removal is the one thing that revokes.
 
 ## Processing object `group_purge` (prefix `gpr`)
 
@@ -141,7 +153,7 @@ already tolerate.
 | AcceptInviteRequest | InviteAccepted (the membership and the invite: its id goes on the joining device's key request) | see invite invariants |
 | AddMemberRequest | Membership | subgroups only: caller is `admin` or `member` of the subgroup, the user a member of the parent; insert the membership with the given role (`member` or `viewer`); no invite, no acceptance; refused on a top-level group. The caller's device then wraps the subgroup keys for that user's devices (`02-device.md`, subgroup trust) |
 | ListMembersRequest | MemberList | user ids and roles; caller must be a member |
-| RemoveMemberRequest | Membership | caller admin; cascades to subgroups; sends `MemberRemoved` after commit |
+| RemoveMemberRequest | Membership | caller admin; cascades to subgroups; revokes the invites of the groups it takes a membership from, in the same transaction; sends `MemberRemoved` after commit |
 | SetMemberRoleRequest | Membership | caller admin; `admin`, `member` or `viewer`; the last admin cannot be demoted while other members remain |
 | LeaveGroupRequest | Membership | cascades to subgroups; sends `MemberRemoved` after commit |
 | CheckMembershipRequest | MembershipCheck | `(user, group)` → member yes/no and role |
@@ -212,6 +224,13 @@ What the code settled beyond the text above (`nanoservices/group`, 2026-10-30):
   on the wire and in the tables. On the API, ids are UUID text, times are milliseconds since
   the epoch (0 unset), roles their names.
 
+What the security review of 2027-01-01 changed:
+
+- **Removing a member revokes the invites** of the group and its subgroups
+  (`repository::revoke_invites_in_tree`, in `handle_remove_member_request`'s transaction; "A
+  removal revokes" above). `revoked` was a column nothing ever set. `RevokeInvite` and a listing
+  of a group's invites are not built: no RPC was added in that round.
+
 ## Tests
 
 - Unit: invite acceptance under expiry, revocation and max uses; subgroup accept without parent
@@ -220,7 +239,9 @@ What the code settled beyond the text above (`nanoservices/group`, 2026-10-30):
   membership; the purge pass as a function of
   `(subgroups_remaining, three counts)` → `Outcome`.
 - Integration (testkit, database per test): remove from parent cascades to subgroups in one
-  transaction; two concurrent accepts of a single-use invite admit exactly one; `MemberRemoved`
+  transaction; a removed member is refused on the link they joined through, as is everyone
+  else, in the group and its subgroups, while another group's link and a new link from an admin
+  still admit, and a member who left comes back on a link that is still good; two concurrent accepts of a single-use invite admit exactly one; `MemberRemoved`
   is sent exactly once per removal; deleting a parent with a subgroup purges the subgroup first
   and the parent's pass waits; a lost `PurgeResult` is retried and the receiver's purge is
   idempotent; an account purge for a user who is sole admin of one group, sole member of

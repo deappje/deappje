@@ -19,7 +19,7 @@ deletion.
   role, joined), `invite` (group, code, creator, expiry, max uses, uses, revoked). Directive §2.
 - **Invariants**: a user is in a group at most once; a member of a subgroup is a member of its
   parent (checked on accept and on `AddMemberRequest`, cascaded on leave/remove); only an admin removes members, sets roles
-  or revokes invites; the creator is the first admin. Roles are `admin`, `member`, `viewer`; a
+  or revokes invites (removing a member revokes the group's invites, so an old link does not undo it; 2027-01-01); the creator is the first admin. Roles are `admin`, `member`, `viewer`; a
   viewer holds keys and reads, and the server refuses its pushes to the log, its answers to
   history requests (2027-01-01: a history push lands in the log) and its approval of another
   user's device (a file is inert without an object, so uploads are not role-checked). `MembershipCheck` carries the role,

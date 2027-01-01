@@ -424,6 +424,53 @@ async fn removal_from_the_parent_cascades_to_the_subgroup() {
 }
 
 #[tokio::test]
+async fn removing_a_member_revokes_the_live_invites_of_the_groups_they_leave() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, c, d) = (user(), user(), user(), user());
+    let g = fx.create_group(a, None).await.unwrap();
+    let s = fx.create_group(a, Some(g.id)).await.unwrap();
+    let other = fx.create_group(a, None).await.unwrap();
+    // The link b and c came in through: many uses, an hour to go.
+    let link = fx.invite(a, g.id, Role::Member, 0).await.unwrap();
+    let sub_link = fx.invite(a, s.id, Role::Member, 0).await.unwrap();
+    let other_link = fx.invite(a, other.id, Role::Member, 0).await.unwrap();
+    fx.accept(b, &link.code).await.unwrap();
+    fx.accept(c, &link.code).await.unwrap();
+    fx.accept(b, &sub_link.code).await.unwrap();
+
+    fx.remove(a, g.id, b).await.unwrap();
+    assert_eq!(fx.check(b, g.id).await, None);
+
+    // The removed person does not walk back in on the link they know, into
+    // the group or the subgroup; the link is dead for everyone else too.
+    assert_eq!(code_of(&fx.accept(b, &link.code).await.unwrap_err()), Code::FailedPrecondition, "the old link");
+    assert_eq!(fx.check(b, g.id).await, None, "removal sticks");
+    assert_eq!(code_of(&fx.accept(d, &link.code).await.unwrap_err()), Code::FailedPrecondition);
+    assert_eq!(code_of(&fx.accept(c, &sub_link.code).await.unwrap_err()), Code::FailedPrecondition, "the subgroup's link went with the cascade");
+    let revoked: Vec<bool> = sqlx::query_scalar("SELECT revoked FROM nano_group.invite WHERE group_id = ANY($1) ORDER BY id")
+        .bind(vec![g.id, s.id])
+        .fetch_all(fx.db.superuser())
+        .await
+        .unwrap();
+    assert_eq!(revoked, vec![true, true]);
+
+    // Who is in stays in, and is answered as before; another group's link
+    // is untouched; a new link from an admin admits whoever it is handed
+    // to, the removed person included if the admin chooses so.
+    assert_eq!(fx.accept(c, &link.code).await.unwrap().user_id, c, "already in: nothing to admit");
+    assert_eq!(fx.accept(d, &other_link.code).await.unwrap().group_id, other.id);
+    let fresh = fx.invite(a, g.id, Role::Member, 0).await.unwrap();
+    assert_eq!(fx.accept(d, &fresh.code).await.unwrap().group_id, g.id);
+    assert_eq!(fx.accept(b, &fresh.code).await.unwrap().group_id, g.id);
+
+    // Leaving is not a removal: a member who left may come back on a link
+    // that is still good.
+    fx.leave(d, g.id).await.unwrap();
+    assert_eq!(fx.accept(d, &fresh.code).await.unwrap().group_id, g.id);
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn concurrent_accepts_of_a_single_use_invite_admit_exactly_one() {
     let Some(fx) = fx().await else { return };
     let (a, b, c) = (user(), user(), user());

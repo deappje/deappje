@@ -349,6 +349,13 @@ impl<R: GroupRoutes> GroupHandler<R> for Group {
         let removed = repo::delete_user_memberships_in_tree(&mut *tx, group.id, msg.user_id)
             .await
             .map_err(db("delete memberships"))?;
+        // A removal that an old link undoes is no removal: the person who
+        // went knows the link they came in through, and any they made. So
+        // the invites of the groups they were removed from go with the
+        // membership, in its transaction (an accept takes the same group
+        // lock first, so it sees either both or neither), and an admin
+        // hands a new link to whoever should still join.
+        repo::revoke_invites_in_tree(&mut *tx, group.id).await.map_err(db("revoke invites"))?;
         tx.commit().await.map_err(db("commit"))?;
         let at = Utc::now();
         self.announce_removed(ctx, &s, &removed, at).await;
