@@ -167,7 +167,8 @@ async fn presigning_checks_the_member_the_key_the_slot_and_the_quota() {
     assert_eq!(fx.usage_rows(g).await, vec![MIB], "the declared size is counted");
     let get = fx.download(v, g, &full).await.unwrap();
     assert!(get.url.starts_with(&format!("sim://bucket/{full}?get")), "a viewer downloads");
-    assert_eq!(fx.upload(v, g, &key(g, o, "file"), 10).await.unwrap().key, key(g, o, "file"), "and re-uploads");
+    assert_eq!(code_of(&fx.upload(v, g, &key(g, o, "file"), 10).await.unwrap_err()), Code::PermissionDenied, "and does not upload");
+    assert_eq!(fx.usage_rows(g).await, vec![MIB], "nor spend the group's quota by asking");
 
     // Who and what is refused.
     assert_eq!(code_of(&fx.upload(x, g, &full, 10).await.unwrap_err()), Code::PermissionDenied, "not a member");
@@ -180,11 +181,11 @@ async fn presigning_checks_the_member_the_key_the_slot_and_the_quota() {
     assert_eq!(code_of(&fx.upload(a, g, &key(g, o, "thumb"), 10).await.unwrap_err()), Code::InvalidArgument, "unknown slot");
     assert_eq!(code_of(&fx.upload(a, g, &full, 0).await.unwrap_err()), Code::InvalidArgument);
     assert_eq!(code_of(&fx.upload(a, g, &full, 25 * MIB + 1).await.unwrap_err()), Code::InvalidArgument, "over the slot's cap");
-    assert_eq!(fx.upload(a, g, &full, 2 * MIB).await.unwrap().key, full, "at the cap's side of the quota: 1 + 2 + 0 MiB");
+    assert_eq!(fx.upload(a, g, &full, 2 * MIB).await.unwrap().key, full, "at the cap's side of the quota: 1 + 2 MiB");
 
     // The test seed's quota is 4 MiB per 168 hours: exactly at the bound
     // is accepted, one byte over is refused and not counted.
-    assert_eq!(fx.upload(a, g, &key(g, o, "file"), MIB - 10).await.unwrap().key, key(g, o, "file"));
+    assert_eq!(fx.upload(a, g, &key(g, o, "file"), MIB).await.unwrap().key, key(g, o, "file"));
     assert_eq!(code_of(&fx.upload(a, g, &full, 1).await.unwrap_err()), Code::ResourceExhausted);
     assert_eq!(fx.usage_rows(g).await.iter().sum::<i64>(), 4 * MIB, "the refused upload left no trace");
     let h = Uuid::new_v4();
@@ -196,6 +197,43 @@ async fn presigning_checks_the_member_the_key_the_slot_and_the_quota() {
     assert!(fx.upload(a, g, &full, MIB).await.is_ok(), "the window moved on");
     fx.storage.tick_expire_usage(&fx.ctx, fx.sender()).await.unwrap();
     assert_eq!(fx.usage_rows(g).await, vec![MIB], "the old rows went, the new one stays");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn an_upload_never_replaces_a_file() {
+    let Some(fx) = fx().await else { return };
+    let (a, m, g) = (user(), user(), Uuid::new_v4());
+    fx.router.member(a, g, Role::Admin);
+    fx.router.member(m, g, Role::Member);
+    let (o, o2) = (Uuid::new_v4(), Uuid::new_v4());
+    let full = key(g, o, "full");
+
+    // a's photo: the grant, then the bytes land under the key.
+    fx.upload(a, g, &full, 3).await.unwrap();
+    fx.sim.put(&full, vec![7; 3]);
+    assert_eq!(fx.usage_rows(g).await, vec![3]);
+
+    // Another member reads the object's id in the log and asks for a URL
+    // for its file: there is none to be had while the file is there,
+    // for its uploader either, and asking costs the quota nothing.
+    assert_eq!(code_of(&fx.upload(m, g, &full, 1).await.unwrap_err()), Code::AlreadyExists, "a PUT over another member's file");
+    assert_eq!(code_of(&fx.upload(a, g, &full, 3).await.unwrap_err()), Code::AlreadyExists, "the same for the uploader: the file is in");
+    assert_eq!(fx.sim.get(&full), Some(vec![7; 3]), "the file is what a uploaded");
+    assert_eq!(fx.usage_rows(g).await, vec![3], "a refused presign is not counted");
+    assert!(fx.download(m, g, &full).await.is_ok(), "reading it is as before");
+
+    // Only the key itself is held: the object's other slot, and a key that
+    // merely starts with this one, are other files.
+    fx.sim.put(&key(g, o2, "filex"), vec![1]);
+    assert!(fx.upload(m, g, &key(g, o, "file"), 1).await.is_ok(), "the other slot of the same object");
+    assert!(fx.upload(m, g, &key(g, o2, "file"), 1).await.is_ok(), "a longer key under the same prefix is not this key");
+
+    // A file that went (its object's tombstone here; the bucket's 28 days
+    // in the same way) leaves the key free for the holder that puts it back.
+    fx.object_deleted(g, o).await;
+    assert_eq!(fx.sim.get(&full), None);
+    assert!(fx.upload(m, g, &full, 3).await.is_ok(), "a re-upload to the same key");
     fx.finish().await;
 }
 

@@ -13,7 +13,8 @@ the delete call, §7 for the messages.
 | `g/<group_id>/o/<object_id>/<slot>` | one encrypted file of an object; slots `full`, `file` | expires 28 days after upload |
 
 The group prefix is the authorization boundary: a member may be given a presigned URL for any
-key under its group's prefix and nothing else. The slot names the size cap. The bucket has one
+key under its group's prefix and nothing else; an upload URL only with a role that writes, and
+only for a key that holds no file ("An upload never replaces a file"). The slot names the size cap. The bucket has one
 lifecycle rule, expiry 28 days after upload, for everything in it; it is the platform's: the
 environment's bucket carries it, and the app never deletes on a timer. If the platform cannot
 carry a lifecycle rule, the fallback is an hourly sweep over a bucket listing, which this plan
@@ -26,6 +27,45 @@ the bucket answers, and the client then asks `relay` for the object (`02-relay.m
 wakes every key holder, one of whom re-uploads the file to the same key. No confirm step and no
 state on the server.
 
+### An upload never replaces a file (2027-01-01)
+
+The first design checked membership and nothing else before presigning a PUT, on the ground
+that a file is inert without an object. It is not: the key is derived from an object's id and
+slot, every member reads the ids in the log, and a PUT to a key that holds a file replaces it.
+Any member, a viewer or someone who joined on a leaked invite and was never given a key
+included, could put a byte over each of the group's files; every download then failed its hash
+check until a device that still had the bytes put them back. Two rules now:
+
+- **A role that writes.** `PresignUpload` is refused for a `viewer`. A viewer had the URL only
+  to put back a file it holds when another device asks for it, and answering such a request is
+  no longer a viewer's either (`02-relay.md`, "History requests").
+- **No URL for a key that holds a file.** Before it presigns, the handler lists the bucket
+  under the key and refuses with `already_exists` when the key itself is there, whoever asks,
+  the uploader included, and without counting the size against the quota. A re-upload after
+  the 28 days, or after a tombstone took the file, finds the key empty and is given its URL as
+  before.
+
+The condition cannot ride on the URL. S3's own form is `If-None-Match: *` on the PUT, and a
+presigned URL can carry it only as a signed header, which the uploader must then send. Two
+things stand in the way, both tried against the object storage the platform's development
+cluster runs (Garage 2.4.1) on 2027-01-01: a signed header that is not sent is refused (`signed
+header if-none-match is not present`), and the clients that are out send only `content-type`,
+so every upload of theirs would fail; and sent or not, Garage takes the PUT and replaces the
+object, so the header refuses nothing there. Hence the check at the presign.
+
+What that leaves open: the check and the PUT are not one step. A URL handed out while the key
+was empty is good for its fifteen minutes, so a writing member who is given one for a file that
+has expired, and waits, can still replace what a holder puts back inside that quarter of an
+hour. They could delete the object outright with the same role. And a file put under an empty
+key by the wrong hands stays until its object's tombstone or the 28 days: the downloaders
+refuse it by its hash, and no holder can replace it meanwhile. Closing both needs the bucket
+to refuse the overwrite itself (a provider that honours the condition, and clients that send
+it), or uploads that pass through the app.
+
+A client that asks again for a key whose upload it never saw the answer to is told
+`already_exists`: the file is there. The core has to read that as uploaded; the cores that are
+out hold the object's write back instead until the file expires.
+
 ## Table `upload_usage`
 
 | column | type | notes |
@@ -35,7 +75,12 @@ state on the server.
 | bytes | int64 | declared sizes of uploads presigned in that hour |
 
 `PresignUploadRequest` sums the group's last 168 rows and refuses when the sum plus the new size
-exceeds `storage_quota.max_bytes_per_168h` (20 GiB). Rows older than 168 hours are dropped by the
+exceeds `storage_quota.max_bytes_per_168h` (20 GiB). The count is of what was declared, at the
+presign: the server never sees a PUT, so a URL that is never used still counts. A viewer can no
+longer spend the group's quota that way, since it is given no URL, and a presign refused for a
+key that holds a file counts nothing; a writing member still can declare a week's quota
+without uploading a byte, as they could by uploading it. A share per member, or settling the
+counter against the bucket's listing, is what would bound that, and is not built. Rows older than 168 hours are dropped by the
 hourly sweep. This bounds what a group can put into the bucket per 168 hours, and with files
 living 672 hours the bucket holds at most four times the cap per group, which is the cost
 that matters for a cache.
@@ -63,13 +108,13 @@ the `effecttest` audit covers it.
 
 | Handles | Response | Behaviour |
 |---|---|---|
-| PresignUploadRequest | UploadGrant | `{ group_id, key, size }`: member check (any role: a file is inert without an object, and a viewer may re-upload one it holds); key under the group prefix with a valid slot; slot cap; quota; record usage; presigned PUT, 15 minutes |
+| PresignUploadRequest | UploadGrant | `{ group_id, key, size }`: key under the group prefix with a valid slot; member check, and the role must be `admin` or `member` (a `viewer` is refused); slot cap; the key holds no file yet (`already_exists` otherwise); quota; record usage; presigned PUT, 15 minutes |
 | PresignDownloadRequest | DownloadGrant | `{ group_id, key }`: member check; key under the group prefix; presigned GET, 5 minutes |
 | ObjectDeleted | (void) | from `relay`, per tombstone: list `g/<group_id>/o/<object_id>/`, `delete_object` each; most objects have no prefix and the list is empty |
 | PurgeGroupBlobsRequest | PurgeResult | from `group`'s purge pass: list `g/<group_id>/`, delete a batch, answer `remaining` = what the listing still shows. Idempotent. |
 
-A re-upload goes to the same key, so every reference in every document stays valid and the
-downloader's hash check still applies.
+A re-upload goes to the same key, once the file that was there is gone, so every reference in
+every document stays valid and the downloader's hash check still applies.
 
 | Sends | Response | To |
 |---|---|---|
@@ -113,12 +158,26 @@ What the code settled beyond the text above (`nanoservices/storage`, 2026-10-30)
 - **Deletes**: a tombstone lists the object's prefix and deletes each key; a purge lists a
   thousand keys of the group, deletes each, and answers what a fresh listing still shows.
 
+What the security review of 2027-01-01 changed ("An upload never replaces a file" has the
+reasons and what stays open):
+
+- **`PresignUpload` asks for a role that writes** (`handlers::uploads`).
+- **A key that holds a file is given no upload URL** (`Storage::key_exists`, over the listing
+  the deletes already use with the key as the prefix and a limit of one: the bucket answers in
+  key order, so the key itself comes before any longer key that starts with it, and
+  `handlers::holds_key` takes nothing but the exact key). The listing is a request to the
+  bucket, so a presign now needs the bucket to answer; when it does not, the presign is
+  `unavailable`, as it already was without the Secret.
+
 ## Tests
 
 - Unit: key parsing (prefix, slot; `..` and empty segments refused); quota at the boundary over
   a rolling 168 hours; slot caps.
 - Integration (testkit + bucket simulator): presign, upload, download; a key outside the caller's
-  group prefix is refused; `ObjectDeleted` deletes every slot of the object and nothing else; a
+  group prefix is refused; a viewer is given no upload URL and spends no quota by asking; a key
+  that holds a file is refused to another member and to its uploader, uncounted, while the
+  object's other slot and a longer key with the same start are not, and the key is free again
+  once the file is gone; `ObjectDeleted` deletes every slot of the object and nothing else; a
   failed delete is retried by the next `ObjectDeleted`; purge empties the group prefix across
   several passes.
 - `effecttest`: `delete_object` with ack loss.

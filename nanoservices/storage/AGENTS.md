@@ -21,14 +21,16 @@ The bucket is the environment's private one, from the `object-storage`
 Secret the platform writes (`envFrom` in `k8s/app/deployment.yaml`:
 `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, `S3_PRIVATE_URL`). Presigning and the prefix
-listing are reads beside the adapter (`Calls::presign`, `Calls::list_keys`).
+listing are reads beside the adapter (`Calls::presign`, `Calls::list_keys`);
+the listing also answers whether a key holds a file, before an upload URL
+is handed out for it.
 
 ## Files
 
 | File | Responsibility |
 |---|---|
 | `src/lib.rs` | The `Storage` struct, its constructor (pools, providers, calls), the schema marker, and its `basable_app::Component` impl: `loops()` lists every worker and ticker it runs (none for a plain executor). |
-| `src/handlers.rs` | `impl StorageHandler<R>`: one `handle_<snake_message>` per handled message. The rules are pure functions with unit tests: `parse_key` (the one key shape), `hour_of`, `within_quota`; the constants `UPLOAD_GRANT`, `DOWNLOAD_GRANT`, `USAGE_WINDOW`, `LIST_BATCH`, `CONFIG_NAMESPACE`, `QUOTA_NAME`. Config is read per request through `basable_config::Repository`. |
+| `src/handlers.rs` | `impl StorageHandler<R>`: one `handle_<snake_message>` per handled message. The rules are pure functions with unit tests: `parse_key` (the one key shape), `uploads` (a role that writes), `holds_key` (a listing shows exactly the key), `hour_of`, `within_quota`; the constants `UPLOAD_GRANT`, `DOWNLOAD_GRANT`, `USAGE_WINDOW`, `LIST_BATCH`, `CONFIG_NAMESPACE`, `QUOTA_NAME`. Config is read per request through `basable_config::Repository`. |
 | `src/repository.rs` / `src/model.rs` | Typed sqlx queries over this nanoservice's pool; the row structs. |
 | `src/effects.rs` | One `Call` per external call with its strategy literal; `send` is the only dispatch path. |
 | `src/provider.rs` / `src/simulator.rs` | The provider trait (`delete_object`, the `list_keys` read, the `presign` computation); `S3Client`: Signature Version 4 by hand over `ring`, path-style signed requests at `AWS_ENDPOINT_URL_S3`, virtual-hosted presigned URLs moved onto `S3_PRIVATE_URL`; `Unconfigured` when the Secret is absent; the in-memory bucket (`put`, `get`, `keys`, list, delete, faults). |

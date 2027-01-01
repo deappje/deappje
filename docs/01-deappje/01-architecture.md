@@ -22,7 +22,7 @@ deletion.
   or revokes invites (removing a member revokes the group's invites, so an old link does not undo it; 2027-01-01); the creator is the first admin. Roles are `admin`, `member`, `viewer`; a
   viewer holds keys and reads, and the server refuses its pushes to the log, its answers to
   history requests (2027-01-01: a history push lands in the log) and its approval of another
-  user's device (a file is inert without an object, so uploads are not role-checked). `MembershipCheck` carries the role,
+  user's device, and `storage` gives it no upload URL (2027-01-01: a file's key is derived from an object's id, so an upload is a write). `MembershipCheck` carries the role,
   so each of those is one comparison in the handler that cares.
 - **Processing object `group_purge`** (prefix `gpr`): created by `DeleteGroupRequest`, one per
   group being deleted. Its pass drives `relay`, `storage` and `device` to hold nothing of the
