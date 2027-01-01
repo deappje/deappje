@@ -155,6 +155,7 @@ holds all of them.
 | RemoveDeviceRequest | Device | the owner removes one of their devices: delete its `wrapped_key` and `key_request` rows and the device; send `DeviceLeftGroup` per group it held a key for |
 | PurgeGroupKeysRequest | PurgeResult | from `group`'s purge pass: delete every `wrapped_key` and `key_request` row of the group; answer `remaining`. Idempotent. |
 | PurgeUserDevicesRequest | PurgeResult | from `group`'s account purge: delete every `device`, `wrapped_key` and `key_request` row of the user's devices; answer `remaining`. Idempotent. |
+| CheckDeviceOwnerRequest | DeviceOwnerCheck | from `relay` (2027-01-01): `{ device_id, user_id }` → `{ owned }`, true when the device is registered and that user registered it; a device id nobody registered, a removed one included, is nobody's. The rule every request of this nanoservice applies to its calling device, answered for the nanoservice that keeps a row per device and group |
 
 | Sends | Response | To |
 |---|---|---|

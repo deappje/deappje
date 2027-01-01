@@ -45,11 +45,13 @@ Created with zeros on the first push to a group.
 |---|---|---|
 | group_id | uuid | primary key (with device_id) |
 | device_id | uuid | |
+| user_id | uuid, nullable | the user who registered the device, as `device` answered when the row was made (`CheckDeviceOwnerRequest`); every call that writes as a device is refused when the row carries another user. Null only on a row older than the column (2027-01-01), until the device's next call binds it |
 | acked_seq | int64 | the device holds every row of the group with `seq ≤` this, from seq 1 up; 0 for a device that has just joined or started over |
 | updated_at | timestamp | the last ack |
 
 Index `(device_id)`. A device's first act in a group is `AckSeqRequest { seq: 0 }`, which creates
-the row; a device that starts over sends the same. Deleted on `DeviceLeftGroup` from `device`,
+the row for the caller once `device` has answered that the device is theirs; a device that
+starts over sends the same. Deleted on `DeviceLeftGroup` from `device`,
 and by the age rule of `evict_objects` when the device's ack is below the floor and it has not
 acked for 672 hours: a device that has not acked a row that gets evicted is evicted with it. A
 row with `acked_seq ≥ evicted_through_seq` is a **holder**: it has the whole group. A row below
@@ -66,7 +68,7 @@ group's rows, so nothing it has not acked can be evicted by ack from under it.
 | from_seq | int64 | 1 for a device that joins or starts over |
 | to_seq | int64 | the eviction floor the requester saw; rows above it are still on the server |
 | object_id | uuid, nullable | a request for one object instead of a range |
-| claimed_by | uuid, nullable | the holder device answering it; named to that device only, never to another (a device id is the caller's word, so another member holding it could push as the claimer) |
+| claimed_by | uuid, nullable | the holder device answering it; named to that device only, never to another (no other device has a use for it) |
 | claimed_at | timestamp, nullable | a claim older than 5 minutes without `complete` counts as abandoned |
 | through_seq | int64 | the last seq a holder pushed back so far: `from_seq - 1` before any, `to_seq` once complete; the requester acks no further |
 | completed_at | timestamp, nullable | set by the claimer's last call; the row stays, marked, for the requester to read |
@@ -160,10 +162,27 @@ commit after a higher one and a client that pulled in between misses it forever 
   act in a group and whenever it starts over, and which creates or resets its row. `seq >
   head_seq` is refused. A device acks after applying a `ChangeSet` with `more = false`, with
   that response's `head_seq`, and a device catching up acks each page of history as it applies
-  it (below). Upserts `group_device` on the device's word.
+  it (below). Upserts `group_device`, for the caller's own device only ("Whose a device is").
 - `GetHeadsRequest { group_ids }` → `HeadList [{ group_id, head_seq, evicted_through_seq,
   min_acked_seq? }]`, one `CheckMembershipRequest` per id, so a device sees at once where it
   stands in every group.
+
+**Whose a device is.** A device id is not the caller's word: it is a device the caller
+registered with `device`, and `relay` holds that on the `group_device` row (`user_id`). An ack,
+a push, a history request, a claim and a history push are refused with `permission_denied`
+(`not your device`) when the device they name belongs to another user or to nobody. `device`
+is asked (`CheckDeviceOwnerRequest { device_id, user_id }` → `DeviceOwnerCheck { owned }`, its
+rule, its answer) in three cases only: an ack of 0, every time, since that is what makes a row
+or starts it over, so a row is never made for a device that is not the caller's or that was
+removed since; a call by a device that has no row; and a call that finds a row without an
+owner, from before the column, which is bound to the caller on the spot when the device is
+theirs and acts for nobody until then. Every other call reads the owner off the row it reads
+anyway, so a device that has acked costs no messenger round trip per ack. The reads
+(`PullChanges`, `GetHeads`, `GetHistoryRequest`, `ListHistoryRequests`) are the member's,
+whatever device id they carry: they change nothing and answer nothing a member may not see.
+Without this a member could name another member's device: an ack of 0 under it took that
+device out of the holders, its next push was answered `behind_floor`, and it threw the group
+away to start over, with nobody left at the floor to give the history back.
 
 **The path of a new device**, taken on joining and on starting over: ack 0, which gives it a row
 and pins the group's minimum ack at 0; pull from 0 and apply the window, to have something to
@@ -340,6 +359,7 @@ a member" and purges locally. Idempotent.
 | Sends | Response | To |
 |---|---|---|
 | CheckMembershipRequest | MembershipCheck | group |
+| CheckDeviceOwnerRequest | DeviceOwnerCheck | device: is this device one this user registered; asked at an ack of 0, for a device without a row, and for a row without an owner |
 | GroupHeadAdvanced | (void) | device |
 | ObjectDeleted | (void) | storage |
 | HistoryRequested | (void) | device |
@@ -361,7 +381,8 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
 - **The device id is the caller's word within their membership**, as the plan says; `relay` has
   no route to verify that a device belongs to the caller, and a device id is a client-minted
   random UUID. A first ack above 0 without a row is refused (`a device's first ack in a group is
-  0`), so a row is only ever created at 0.
+  0`), so a row is only ever created at 0. (Reversed 2027-01-01, below: the id is not a secret,
+  `ListDevices` hands every holder's to every holder.)
 - **Pull** pages 500 by default and 2000 at most. `GetHeads` leaves out the groups the caller is
   not in rather than refusing, so a device learns of a removal while offline.
 - **History**: the requester cannot claim its own request; a claim by a device below the floor
@@ -396,6 +417,16 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
   as an option, on the wire a value plus `has_min_acked_seq`. The API maps one to one; `value`
   passes through untouched and an empty value on the wire is none.
 
+What the security review of 2027-01-01 changed:
+
+- **A device id is bound to its user** ("Whose a device is"). `group_device` carries `user_id`
+  (migration `20270101000100`, nullable: the database holds rows from before it, and no
+  migration reads `device`'s table to fill them, so a row takes its owner on its device's next
+  call). `relay` sends `CheckDeviceOwnerRequest` to `device`, the one new message. An ack of 0
+  always asks; a bound row never does. Under the counter lock the row is read again and must
+  still be the caller's, so a row that lost its owner between the check and the lock (a replica
+  of the older version writing during a deploy) is refused once and bound by the next call.
+
 ## Tests
 
 - Unit: CAS-on-seq acceptance matrix (no row, match, mismatch, the same three on a tombstone);
@@ -418,7 +449,9 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
   and the second claimer's re-push skips what the first restored; a history re-insert keeps the
   original seqs, moves neither head nor floor, skips ids that have a row (live or tombstone),
   restores a tombstone as a tombstone, arrives oldest first, and is refused once the request is
-  gone or from a device without the claim.
+  gone or from a device without the claim; a member naming another member's device, or a device
+  nobody registered, is refused at the ack (0 and above), the push, the history request, the
+  claim and the history push, and no row is made; a bound device's calls ask `device` nothing.
 - Property test: random interleavings of push/pull/ack/evict across N simulated devices, with
   history re-inserted by simulated holders and a device that falls behind starting over,
   converge to the same row per object on every holder; every device holds exactly the group's

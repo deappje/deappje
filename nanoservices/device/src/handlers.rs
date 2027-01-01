@@ -469,6 +469,14 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
         }
     }
 
+    async fn handle_check_device_owner_request(&self, _ctx: &Ctx, msg: messages::CheckDeviceOwnerRequest, _s: DeviceSender<'_, R>) -> Result<messages::DeviceOwnerCheck, AppError> {
+        // The rule `own_device` applies to every API call of this
+        // nanoservice, answered for `relay`: a device id nobody registered
+        // is nobody's, so a row is never made for it.
+        let device = repo::get_device(&*self.pool, msg.device_id).await.map_err(db("device"))?;
+        Ok(messages::DeviceOwnerCheck { owned: device.is_some_and(|d| d.user_id == msg.user_id) })
+    }
+
     async fn handle_purge_group_keys_request(&self, _ctx: &Ctx, msg: messages::PurgeGroupKeysRequest, _s: DeviceSender<'_, R>) -> Result<messages::PurgeResult, AppError> {
         let mut tx = self.pool.begin().await.map_err(db("begin"))?;
         repo::delete_keys_of_group(&mut *tx, msg.group_id).await.map_err(db("delete keys"))?;

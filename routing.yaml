@@ -96,6 +96,7 @@ nanoservices:
       - {message: HistoryReady}
       - {message: PurgeGroupKeysRequest, response: PurgeResult}
       - {message: PurgeUserDevicesRequest, response: PurgeResult}
+      - {message: CheckDeviceOwnerRequest, response: DeviceOwnerCheck}
     sends:
       - {message: CheckMembershipRequest, response: MembershipCheck}
       - {message: DeviceLeftGroup}
@@ -114,6 +115,7 @@ nanoservices:
       - {message: PurgeGroupObjectsRequest, response: PurgeResult}
     sends:
       - {message: CheckMembershipRequest, response: MembershipCheck}
+      - {message: CheckDeviceOwnerRequest, response: DeviceOwnerCheck}
       - {message: GroupHeadAdvanced}
       - {message: ObjectDeleted}
       - {message: HistoryRequested}

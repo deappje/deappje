@@ -1,7 +1,8 @@
 //! Integration tests on the testkit: a database per test with every
 //! migration applied, skipped without TEST_DATABASE_URL. The handlers are
 //! called as the messenger would call them; the router is a stub that
-//! answers `CheckMembershipRequest` from the roles a test set and records
+//! answers `CheckMembershipRequest` from the roles a test set and
+//! `CheckDeviceOwnerRequest` from the devices it registered, and records
 //! every event `relay` sends.
 
 use std::collections::HashMap;
@@ -35,6 +36,10 @@ async fn migrations_apply_and_schema_exists() {
 #[derive(Default)]
 struct TestRouter {
     roles: Mutex<HashMap<(Uuid, Uuid), Role>>,
+    /// What `device` holds: who registered which device id.
+    devices: Mutex<HashMap<Uuid, Uuid>>,
+    /// How often `relay` asked `device` whose a device is.
+    owner_checks: Mutex<usize>,
     heads: Mutex<Vec<GroupHeadAdvanced>>,
     deleted: Mutex<Vec<ObjectDeleted>>,
     requested: Mutex<Vec<HistoryRequested>>,
@@ -44,6 +49,28 @@ struct TestRouter {
 impl TestRouter {
     fn member(&self, user_id: Uuid, group_id: Uuid, role: Role) {
         self.roles.lock().unwrap().insert((user_id, group_id), role);
+    }
+
+    fn register(&self, user_id: Uuid, device_id: Uuid) {
+        self.devices.lock().unwrap().insert(device_id, user_id);
+    }
+
+    fn unregister(&self, device_id: Uuid) {
+        self.devices.lock().unwrap().remove(&device_id);
+    }
+
+    fn owner_checks(&self) -> usize {
+        *self.owner_checks.lock().unwrap()
+    }
+}
+
+#[allow(clippy::manual_async_fn)]
+impl Route<CheckDeviceOwnerRequest, Result<DeviceOwnerCheck, AppError>, source::Relay, Ctx> for TestRouter {
+    fn route<'a>(&'a self, _ctx: &'a Ctx, msg: CheckDeviceOwnerRequest) -> impl Future<Output = Result<DeviceOwnerCheck, AppError>> + Send + 'a {
+        async move {
+            *self.owner_checks.lock().unwrap() += 1;
+            Ok(DeviceOwnerCheck { owned: self.devices.lock().unwrap().get(&msg.device_id) == Some(&msg.user_id) })
+        }
     }
 }
 
@@ -104,6 +131,14 @@ fn tombstone(id: Uuid, base_seq: i64) -> PushEntry {
 impl Fx {
     fn sender(&self) -> RelaySender<'static, TestRouter> {
         RelaySender::new(self.router)
+    }
+
+    /// A device `user` registered with `device`: the only kind `relay`
+    /// gives a row.
+    fn device(&self, user: Uuid) -> Uuid {
+        let id = Uuid::new_v4();
+        self.router.register(user, id);
+        id
     }
 
     async fn push(&self, caller: Uuid, device_id: Uuid, group_id: Uuid, objects: Vec<PushEntry>) -> Result<PushResult, AppError> {
@@ -283,7 +318,7 @@ async fn push_is_a_compare_and_set_on_seq_by_a_holder() {
     let (a, v, g) = (user(), user(), Uuid::new_v4());
     fx.router.member(a, g, Role::Admin);
     fx.router.member(v, g, Role::Viewer);
-    let (a1, a2, v1) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a1, a2, v1) = (fx.device(a), fx.device(a), fx.device(v));
     let (x, y) = (Uuid::new_v4(), Uuid::new_v4());
 
     // No row yet: not a holder, whatever the batch holds.
@@ -341,7 +376,8 @@ async fn push_is_a_compare_and_set_on_seq_by_a_holder() {
 #[tokio::test]
 async fn a_quiet_push_advances_the_head_and_wakes_nobody() {
     let Some(fx) = fx().await else { return };
-    let (a, g, a1, b1) = (user(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a, g) = (user(), Uuid::new_v4());
+    let (a1, b1) = (fx.device(a), fx.device(a));
     fx.router.member(a, g, Role::Member);
     fx.ack(a, a1, g, 0).await.unwrap();
     fx.ack(a, b1, g, 0).await.unwrap();
@@ -377,7 +413,8 @@ async fn a_quiet_push_advances_the_head_and_wakes_nobody() {
 #[tokio::test]
 async fn pull_pages_the_log_and_acks_are_monotone() {
     let Some(fx) = fx().await else { return };
-    let (a, g, a1, b1) = (user(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a, g) = (user(), Uuid::new_v4());
+    let (a1, b1) = (fx.device(a), fx.device(a));
     fx.router.member(a, g, Role::Member);
     let empty = fx.pull(a, a1, g, 0, 0).await;
     assert_eq!((empty.entries.len(), empty.head_seq, empty.min_acked_seq, empty.more), (0, 0, None, false), "a group nobody wrote to");
@@ -414,7 +451,8 @@ async fn pull_pages_the_log_and_acks_are_monotone() {
 #[tokio::test]
 async fn concurrent_pushes_take_a_gap_free_sequence() {
     let Some(fx) = fx().await else { return };
-    let (a, g, a1, a2) = (user(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a, g) = (user(), Uuid::new_v4());
+    let (a1, a2) = (fx.device(a), fx.device(a));
     fx.router.member(a, g, Role::Member);
     fx.ack(a, a1, g, 0).await.unwrap();
     fx.ack(a, a2, g, 0).await.unwrap();
@@ -450,7 +488,7 @@ async fn history_is_served_by_one_claiming_holder_at_the_original_seqs() {
     let (a, b, g) = (user(), user(), Uuid::new_v4());
     fx.router.member(a, g, Role::Admin);
     fx.router.member(b, g, Role::Viewer);
-    let (a1, a2, b1) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a1, a2, b1) = (fx.device(a), fx.device(a), fx.device(b));
     fx.ack(a, a1, g, 0).await.unwrap();
     let ids: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
     fx.push_ok(a, a1, g, ids.iter().map(|id| live(*id, 0, 9)).collect()).await;
@@ -564,7 +602,7 @@ async fn a_restore_leaves_a_witness_for_the_next_joiner_and_a_grace_on_eviction(
     for u in [a, b, c, d] {
         fx.router.member(u, g, Role::Member);
     }
-    let (a1, b1, c1, d1) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a1, b1, c1, d1) = (fx.device(a), fx.device(b), fx.device(c), fx.device(d));
     fx.ack(a, a1, g, 0).await.unwrap();
     let ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
     fx.push_ok(a, a1, g, ids.iter().map(|id| live(*id, 0, 7)).collect()).await; // seqs 1..=3
@@ -612,7 +650,7 @@ async fn two_joiners_at_once_are_served_by_one_upload() {
     for u in [a, b, c] {
         fx.router.member(u, g, Role::Member);
     }
-    let (a1, b1, c1) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a1, b1, c1) = (fx.device(a), fx.device(b), fx.device(c));
     fx.ack(a, a1, g, 0).await.unwrap();
     let ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
     fx.push_ok(a, a1, g, ids.iter().map(|id| live(*id, 0, 7)).collect()).await;
@@ -651,7 +689,7 @@ async fn eviction_by_ack_and_by_age_moves_the_floor_and_drops_stale_devices() {
     let Some(fx) = fx().await else { return };
     let (a, g) = (user(), Uuid::new_v4());
     fx.router.member(a, g, Role::Member);
-    let (a1, a2, a3) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (a1, a2, a3) = (fx.device(a), fx.device(a), fx.device(a));
     for d in [a1, a2, a3] {
         fx.ack(a, d, g, 0).await.unwrap();
     }
@@ -671,7 +709,7 @@ async fn eviction_by_ack_and_by_age_moves_the_floor_and_drops_stale_devices() {
     // By age: seqs 3 and 4 are old; a3 (acked 2, below the new floor 4)
     // has not acked within the window and is evicted; a2 (acked 4, at the
     // floor) stays; a device below the floor that acked recently stays.
-    let a4 = Uuid::new_v4();
+    let a4 = fx.device(a);
     fx.ack(a, a4, g, 0).await.unwrap();
     fx.age_rows(g, 4).await;
     fx.age_device(g, a3).await;
@@ -708,7 +746,7 @@ async fn old_history_requests_expire() {
     let (a, b, g) = (user(), user(), Uuid::new_v4());
     fx.router.member(a, g, Role::Admin);
     fx.router.member(b, g, Role::Member);
-    let (a1, b1) = (Uuid::new_v4(), Uuid::new_v4());
+    let (a1, b1) = (fx.device(a), fx.device(b));
     fx.ack(a, a1, g, 0).await.unwrap();
     fx.push_ok(a, a1, g, vec![live(Uuid::new_v4(), 0, 1)]).await;
     fx.ack(a, a1, g, 1).await.unwrap();
@@ -731,5 +769,87 @@ async fn old_history_requests_expire() {
     fx.age_request("completed_at", late.id).await;
     fx.relay.tick_expire_history_requests(&fx.ctx, fx.sender()).await.unwrap();
     assert_eq!(code_of(&fx.get(b, b1, late.id).await.unwrap_err()), Code::NotFound, "completed a window ago: swept");
+    fx.finish().await;
+}
+
+// --- a device id is its user's ---
+
+impl Fx {
+    async fn owner_of(&self, group_id: Uuid, device_id: Uuid) -> Option<Uuid> {
+        sqlx::query_scalar::<_, Option<Uuid>>("SELECT user_id FROM nano_relay.group_device WHERE group_id = $1 AND device_id = $2")
+            .bind(group_id)
+            .bind(device_id)
+            .fetch_one(self.db.superuser())
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_device_id_acts_only_for_the_user_who_registered_it() {
+    let Some(fx) = fx().await else { return };
+    let (a, m, b, g) = (user(), user(), user(), Uuid::new_v4());
+    fx.router.member(a, g, Role::Admin);
+    fx.router.member(m, g, Role::Member);
+    fx.router.member(b, g, Role::Member);
+    let (a1, m1, b1) = (fx.device(a), fx.device(m), fx.device(b));
+    fx.ack(a, a1, g, 0).await.unwrap();
+    fx.ack(m, m1, g, 0).await.unwrap();
+    assert_eq!(fx.owner_of(g, a1).await, Some(a), "the row carries the user device answered for");
+    let ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
+    fx.push_ok(a, a1, g, ids.iter().map(|id| live(*id, 0, 1)).collect()).await; // seqs 1..=3
+    fx.ack(a, a1, g, 3).await.unwrap();
+    fx.ack(m, m1, g, 3).await.unwrap();
+    fx.evict().await;
+    assert_eq!(fx.pull(a, a1, g, 0, 0).await.evicted_through_seq, 3);
+
+    // Another member names a1: it neither resets its ack (which would make
+    // a1 throw the group away at its next push) nor moves it, nor writes,
+    // nor asks for history as it.
+    assert_eq!(code_of(&fx.ack(m, a1, g, 0).await.unwrap_err()), Code::PermissionDenied, "a reset of another member's cursor");
+    assert_eq!(code_of(&fx.ack(m, a1, g, 3).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(code_of(&fx.push(m, a1, g, vec![live(Uuid::new_v4(), 0, 1)]).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(code_of(&fx.request_history(m, a1, g, 1, 3).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(fx.device_rows(g).await.iter().find(|d| d.0 == a1).map(|d| d.1), Some(3), "a1's ack is where a1 left it");
+    fx.push_ok(a, a1, g, vec![live(Uuid::new_v4(), 0, 1)]).await; // seq 4: a1 is still a holder
+
+    // A device id nobody registered gets no row, so it pins no minimum; a
+    // device another user registered gets none under this caller either.
+    let invented = Uuid::new_v4();
+    assert_eq!(code_of(&fx.ack(m, invented, g, 0).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(code_of(&fx.ack(m, b1, g, 0).await.unwrap_err()), Code::PermissionDenied, "before its owner ever acked");
+    assert_eq!(code_of(&fx.push(m, invented, g, vec![live(Uuid::new_v4(), 0, 1)]).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(code_of(&fx.request_history(m, invented, g, 1, 3).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(fx.device_rows(g).await.len(), 2, "no row was made");
+
+    // The owner's own calls are unchanged, and a claim or a history push
+    // under another member's device is refused.
+    fx.ack(b, b1, g, 0).await.unwrap();
+    let req = fx.request_history(b, b1, g, 1, 3).await.unwrap();
+    assert_eq!(req.status, HistoryStatus::Open);
+    assert_eq!(code_of(&fx.claim(m, a1, req.id).await.unwrap_err()), Code::PermissionDenied, "a claim as another member's device");
+    assert_eq!(fx.claim(a, a1, req.id).await.unwrap().status, HistoryStatus::Claimed);
+    let entry = Entry { id: ids[0], value: Some(vec![1; 4]), seq: 1, deleted: false };
+    assert_eq!(code_of(&fx.push_history(m, a1, req.id, vec![entry.clone()], true).await.unwrap_err()), Code::PermissionDenied, "a push under another member's claim");
+    assert!(fx.rows(g).await.iter().all(|r| r.1 > 3), "nothing was re-inserted");
+    fx.push_history(a, a1, req.id, vec![entry], true).await.unwrap();
+
+    // Once a row has its owner, device is not asked again: an ack, a push
+    // and a history call of a bound device cost no messenger round trip.
+    let before = fx.router.owner_checks();
+    fx.ack(a, a1, g, 4).await.unwrap();
+    fx.push_ok(a, a1, g, vec![live(Uuid::new_v4(), 0, 1)]).await;
+    fx.ack(a, a1, g, 5).await.unwrap();
+    assert_eq!(fx.claimable(a, a1, g).await.len(), 0);
+    assert_eq!(fx.router.owner_checks(), before, "the row answers whose the device is");
+
+    // A device that was removed is nobody's: its old row acts for its old
+    // owner only while device still knows it, and 0 (a fresh row, or a
+    // start over) always asks.
+    fx.router.unregister(m1);
+    assert_eq!(code_of(&fx.ack(m, m1, g, 0).await.unwrap_err()), Code::PermissionDenied, "a removed device does not start over");
+    fx.left(g, m1).await;
+    assert_eq!(code_of(&fx.ack(m, m1, g, 0).await.unwrap_err()), Code::PermissionDenied, "nor come back");
+    assert_eq!(code_of(&fx.push(m, m1, g, vec![live(Uuid::new_v4(), 0, 1)]).await.unwrap_err()), Code::PermissionDenied);
     fx.finish().await;
 }

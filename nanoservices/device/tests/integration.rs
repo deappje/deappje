@@ -205,6 +205,14 @@ impl Fx {
         Ok(ids)
     }
 
+    async fn owned(&self, device_id: Uuid, user_id: Uuid) -> bool {
+        self.device
+            .handle_check_device_owner_request(&self.ctx, CheckDeviceOwnerRequest { device_id, user_id }, self.sender())
+            .await
+            .unwrap()
+            .owned
+    }
+
     async fn remove(&self, caller: Uuid, device_id: Uuid) -> Result<messages::Device, AppError> {
         self.device
             .handle_remove_device_request(&self.ctx, RemoveDeviceRequest { caller, device_id }, self.sender())
@@ -288,9 +296,15 @@ async fn devices_belong_to_their_user_and_keep_their_key() {
     assert_eq!(fx.set_push(a, id, None).await.unwrap().push, None);
     assert_eq!(code_of(&fx.set_push(a, Uuid::new_v4(), None).await.unwrap_err()), Code::NotFound);
 
+    // What relay asks before it gives a device a row: whose the device is.
+    assert!(fx.owned(id, a).await);
+    assert!(!fx.owned(id, b).await, "another user's device");
+    assert!(!fx.owned(Uuid::new_v4(), a).await, "a device id nobody registered is nobody's");
+
     let removed = fx.remove(a, id).await.unwrap();
     assert_eq!(removed.id, id);
     assert_eq!(code_of(&fx.remove(a, id).await.unwrap_err()), Code::NotFound);
+    assert!(!fx.owned(id, a).await, "a removed device is nobody's");
     assert!(fx.router.left().is_empty(), "no keys were held");
     fx.finish().await;
 }

@@ -80,7 +80,8 @@ for another device and hands it back.
   and `MemberRemoved` (from `group`), each turned into pushes; `PurgeUserDevicesRequest` from `group`'s account purge; `RemoveDeviceRequest`
   so a user can drop a dead device, which otherwise stays a candidate for history requests.
 - **Sends**: `CheckMembershipRequest`; `DeviceLeftGroup` to `relay` whenever a device loses its
-  keys for a group (member removed, device removed, account purged).
+  keys for a group (member removed, device removed, account purged). It answers `relay`'s
+  `CheckDeviceOwnerRequest`: whether a device is one a given user registered (2027-01-01).
 - **API**: `DeviceService`.
 
 ### `relay`
@@ -92,7 +93,7 @@ server keeps a row, tombstones included, until every device has acked it, 672 ho
 - **Tables**: `object` (id, group, value, seq, `deleted`; the type, schema
   version and key id are a plaintext header inside the value, the parent and any file
   references are inside its ciphertext), `group_head` (group, head seq, `evicted_through_seq`): the
-  counter row; `group_device` (group, device, `acked_seq`); `history_request`. Directive §2, §7
+  counter row; `group_device` (group, device, the user who registered it, `acked_seq`); `history_request`. Directive §2, §7
   (serialize on a counter row under `FOR UPDATE`).
 - **Push**: one transaction per batch: lock `group_head`; refuse the batch as `behind_floor`
   when the device is not a holder, whatever the batch holds: no `group_device` row, or an ack
@@ -327,6 +328,7 @@ browser is a bug in a shell.
 | HistoryRequested | (void) | relay | device |
 | HistoryReady | (void) | relay | device |
 | DeviceLeftGroup | (void) | device | relay |
+| CheckDeviceOwnerRequest | DeviceOwnerCheck | relay | device |
 | PushObjectsRequest | PushResult | api | relay |
 | PullChangesRequest | ChangeSet | api | relay |
 | AckSeqRequest | AckResult | api | relay |
@@ -340,7 +342,7 @@ browser is a bug in a shell.
 | PresignDownloadRequest | DownloadGrant | api | storage |
 
 Every cross-nanoservice message binds Directive §7. The only derived state that crosses is a
-boolean, a role or an id (`MembershipCheck`, `DeviceLeftGroup`); no nanoservice re-derives another's rule.
+boolean, a role or an id (`MembershipCheck`, `DeviceOwnerCheck`, `DeviceLeftGroup`); no nanoservice re-derives another's rule.
 
 ## What is deliberately not on the server
 

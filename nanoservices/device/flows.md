@@ -44,6 +44,14 @@ holders: all one handler, with these rules in order.
 5. `ON CONFLICT DO NOTHING` on the unique `(group_id, key_id, device_id)`,
    so the same publisher's repeat lands nothing twice.
 
+## Whose a device is (`CheckDeviceOwner`, from `relay`)
+
+`relay` keeps a row per device and group and lets a member act only as a
+device of their own. It asks here when its row cannot answer: `owned` is
+true when the device is registered and the named user registered it, the
+rule `own_device` applies to every API call of this nanoservice. A device
+id nobody registered is nobody's, and so is a removed one.
+
 ## Wake-ups (`push.rs`)
 
 | Event | Who is woken | Reason |

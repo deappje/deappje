@@ -34,6 +34,10 @@ pub struct GroupHead {
 pub struct GroupDevice {
     pub group_id: uuid::Uuid,
     pub device_id: uuid::Uuid,
+    /// The user who registered the device, as `device` answered when the
+    /// row was made. None on a row older than the column, until the
+    /// device's next call binds it.
+    pub user_id: Option<uuid::Uuid>,
     pub acked_seq: i64,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }

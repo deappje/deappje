@@ -38,7 +38,7 @@ and dropped. `APNS_HOST` picks Apple's sandbox for a development build.
 
 ## Messages
 
-Handles: `RegisterDeviceRequest` → `Device`, `SetPushTokenRequest` → `Device`, `ListDevicesRequest` → `DeviceList`, `RequestGroupKeysRequest` → `KeyRequest`, `ListKeyRequestsRequest` → `KeyRequestList`, `FulfilKeyRequestRequest` → `KeyRequest`, `PublishWrappedKeysRequest` → `WrappedKeyList`, `GetWrappedKeysRequest` → `WrappedKeyList`, `RemoveDeviceRequest` → `Device`, `GroupHeadAdvanced`, `MemberRemoved`, `HistoryRequested`, `HistoryReady`, `PurgeGroupKeysRequest` → `PurgeResult`, `PurgeUserDevicesRequest` → `PurgeResult`.
+Handles: `RegisterDeviceRequest` → `Device`, `SetPushTokenRequest` → `Device`, `ListDevicesRequest` → `DeviceList`, `RequestGroupKeysRequest` → `KeyRequest`, `ListKeyRequestsRequest` → `KeyRequestList`, `FulfilKeyRequestRequest` → `KeyRequest`, `PublishWrappedKeysRequest` → `WrappedKeyList`, `GetWrappedKeysRequest` → `WrappedKeyList`, `RemoveDeviceRequest` → `Device`, `GroupHeadAdvanced`, `MemberRemoved`, `HistoryRequested`, `HistoryReady`, `PurgeGroupKeysRequest` → `PurgeResult`, `PurgeUserDevicesRequest` → `PurgeResult`, `CheckDeviceOwnerRequest` → `DeviceOwnerCheck`.
 Sends: `CheckMembershipRequest`, `DeviceLeftGroup`.
 
 API: `DeviceService` in `api/src/services/device.rs` (RegisterDevice, SetPushToken, ListDevices, RequestGroupKeys, ListKeyRequests, FulfilKeyRequest, PublishWrappedKeys, GetWrappedKeys, RemoveDevice).

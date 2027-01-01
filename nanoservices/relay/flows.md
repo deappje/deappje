@@ -19,6 +19,7 @@ sequenceDiagram
     participant S as storage
     D->>R: PushObjects (group, objects with base_seq, quiet)
     R->>G: CheckMembership: admin or member
+    R->>R: the device's row carries the caller (else: not your device)
     R->>R: lock group_head; holder? (ack >= floor) else behind_floor
     R->>R: per object: no row or base == seq: write at head+1; else conflict with the current row
     R->>R: commit
@@ -41,12 +42,37 @@ refuses the whole batch when the device has no row or its ack is below the
 eviction floor: a device that has not seen everything the server evicted
 cannot be trusted with an empty slot, `base_seq = 0` included.
 
+## Whose a device is
+
+Every call that writes as a device (`AckSeq`, `PushObjects`,
+`RequestHistory`, `ClaimHistory`, `PushHistory`) is the caller's own
+device or `PermissionDenied` (`not your device`). The `group_device` row
+carries the user who registered the device (`user_id`), so a device that
+has acked is checked against the row the handler reads anyway
+(`handlers::row_owner`). `device` is asked, through
+`CheckDeviceOwnerRequest`, only where the row cannot answer:
+
+```mermaid
+stateDiagram-v2
+    [*] --> no_row: the device never acked in this group
+    no_row --> bound: AckSeq 0, after device answered "the caller's"
+    no_row --> no_row: any call by another user, or for an unregistered id (refused, nothing made)
+    unbound --> bound: the owner's next call, after device answered "the caller's"
+    unbound --> unbound: any other caller (refused, nothing bound)
+    bound --> bound: AckSeq 0 again (device asked again: a removed device does not start over)
+    bound --> [*]: DeviceLeftGroup, the age rule, the purge
+```
+
+`unbound` is a row from before the owner column (2027-01-01). The check
+before the transaction is `callers_device`; the row read under the counter
+lock must still be the caller's (`callers_row`).
+
 ## Pull, ack, heads
 
 - `PullChanges` pages rows with `seq > since_seq`, oldest first, with the
   head, the floor, the lowest ack among the group's devices and `more`.
 - `AckSeq` (`handlers::ack_allowed`): a device's first act in a group is 0,
-  which creates its row; acks are monotone, never above the head; 0 again
+  which creates its row, for the caller's own device; acks are monotone, never above the head; 0 again
   starts over. The row's ack pins the group's minimum, so nothing it has
   not acked is evicted by ack from under it.
 - `GetHeads` answers the groups the caller is a member of among those
@@ -110,3 +136,6 @@ row always wins. Neither the head nor the floor moves.
 | 14 | A history push for a request that was completed or expired | same | `NotFound` |
 | 15 | Eviction by age while a device is catching up | `evict_by_age` | The device's row stays while its ack is recent; it loses it after a window without acks |
 | 16 | A purge of a group with many rows | `handle_purge_group_objects_request` | Ten thousand rows per call, the counter and the devices with the last batch; `remaining` says what is left |
+| 17 | A call that names another member's device, or a device nobody registered | `callers_device`, `callers_row` | `PermissionDenied` (`not your device`) at the ack, the push, the history request, the claim and the history push; no row is made or moved |
+| 18 | A row from before the owner column | `callers_device` | `device` is asked once; the row is bound to its owner and answers by itself from then on; anyone else is refused and binds nothing |
+| 19 | An ack of 0 by a device that was removed | `handle_ack_seq_request` | `PermissionDenied`: 0 always asks `device`, so a removed device gets no row back |

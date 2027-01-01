@@ -156,6 +156,7 @@ nanoservices:
       - { message: HistoryReady }
       - { message: PurgeGroupKeysRequest, response: PurgeResult }
       - { message: PurgeUserDevicesRequest, response: PurgeResult }
+      - { message: CheckDeviceOwnerRequest, response: DeviceOwnerCheck }
     sends:
       - { message: CheckMembershipRequest, response: MembershipCheck }
       - { message: DeviceLeftGroup }
@@ -198,6 +199,7 @@ nanoservices:
           columns:
             - { name: group_id, type: uuid }
             - { name: device_id, type: uuid }
+            - { name: user_id, type: uuid, nullable: true }
             - { name: acked_seq, type: int64 }
             - { name: updated_at, type: timestamp }
           indexes: [ { columns: [group_id, device_id], unique: true }, { columns: [device_id] } ]
@@ -232,6 +234,7 @@ nanoservices:
       - { message: PurgeGroupObjectsRequest, response: PurgeResult }
     sends:
       - { message: CheckMembershipRequest, response: MembershipCheck }
+      - { message: CheckDeviceOwnerRequest, response: DeviceOwnerCheck }
       - { message: GroupHeadAdvanced }
       - { message: ObjectDeleted }
       - { message: HistoryRequested }

@@ -17,6 +17,7 @@ use crate::model;
 const OBJECT_COLUMNS: &str = "id, group_id, value, seq, deleted, uploaded_at";
 const REQUEST_COLUMNS: &str = "id, group_id, requester_device, from_seq, to_seq, object_id, claimed_by, claimed_at, through_seq, completed_at, created_at";
 const HEAD_COLUMNS: &str = "group_id, head_seq, evicted_through_seq, restored_through_seq, restored_at";
+const DEVICE_COLUMNS: &str = "group_id, device_id, user_id, acked_seq, updated_at";
 
 // --- group_head: the counter row ---
 
@@ -191,26 +192,43 @@ pub(crate) async fn count_objects_of_group<'e>(e: impl PgExecutor<'e>, group_id:
 // --- group_device: one ack per device ---
 
 pub(crate) async fn get_group_device<'e>(e: impl PgExecutor<'e>, group_id: Uuid, device_id: Uuid) -> Result<Option<model::GroupDevice>, sqlx::Error> {
-    sqlx::query_as::<_, model::GroupDevice>("SELECT group_id, device_id, acked_seq, updated_at FROM group_device WHERE group_id = $1 AND device_id = $2")
+    sqlx::query_as::<_, model::GroupDevice>(AssertSqlSafe(format!("SELECT {DEVICE_COLUMNS} FROM group_device WHERE group_id = $1 AND device_id = $2")))
         .bind(group_id)
         .bind(device_id)
         .fetch_optional(e)
         .await
 }
 
-/// The device's ack, on its word: creates the row or moves it.
-pub(crate) async fn upsert_ack<'e>(e: impl PgExecutor<'e>, group_id: Uuid, device_id: Uuid, seq: i64, at: DateTime<Utc>) -> Result<(), sqlx::Error> {
+/// The device's ack: creates the row for `user_id`, its owner, or moves
+/// it. A row that has an owner keeps it; one from before the column takes
+/// this one (the handler has asked `device` by then).
+pub(crate) async fn upsert_ack<'e>(e: impl PgExecutor<'e>, group_id: Uuid, device_id: Uuid, user_id: Uuid, seq: i64, at: DateTime<Utc>) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO group_device (group_id, device_id, acked_seq, updated_at) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (group_id, device_id) DO UPDATE SET acked_seq = EXCLUDED.acked_seq, updated_at = EXCLUDED.updated_at",
+        "INSERT INTO group_device (group_id, device_id, user_id, acked_seq, updated_at) VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (group_id, device_id) DO UPDATE SET acked_seq = EXCLUDED.acked_seq, updated_at = EXCLUDED.updated_at, \
+         user_id = COALESCE(group_device.user_id, EXCLUDED.user_id)",
     )
     .bind(group_id)
     .bind(device_id)
+    .bind(user_id)
     .bind(seq)
     .bind(at)
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// Binds a row from before the owner column to `user_id`, unless it took
+/// an owner meanwhile; the row after, whoever owns it.
+pub(crate) async fn adopt_group_device<'e>(e: impl PgExecutor<'e>, group_id: Uuid, device_id: Uuid, user_id: Uuid) -> Result<Option<model::GroupDevice>, sqlx::Error> {
+    sqlx::query_as::<_, model::GroupDevice>(AssertSqlSafe(format!(
+        "UPDATE group_device SET user_id = COALESCE(user_id, $3) WHERE group_id = $1 AND device_id = $2 RETURNING {DEVICE_COLUMNS}"
+    )))
+    .bind(group_id)
+    .bind(device_id)
+    .bind(user_id)
+    .fetch_optional(e)
+    .await
 }
 
 /// The lowest ack among the group's devices, none when no device has a row.
