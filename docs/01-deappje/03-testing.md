@@ -389,6 +389,20 @@ grows: a manifest and cells a test makes from a few fixture tiles)
   a calendar seam (a memory calendar in the test) and removes what left it; the browser's
   `.ics` holds the same events.
 
+**The browser's own** (the web client only, 2027-01-01: the cookie's session and "Remember
+this browser" are its, so these have no number a phone could be missing; the remembered
+browser is opened as the app opens one, over fake-indexeddb and `localStorage`)
+- Remember, turned off while signed in: a post it had not sent reaches the other device, the
+  browser is gone from `listDevices`, no IndexedDB database and nothing under `deappje.` in
+  `localStorage` is left, a browser opened over it has another secret and an empty store, and
+  the app is open again as a device in memory, saying what it did. With the server out of
+  reach it erases all the same and says it is still listed.
+- Sign out and forget: with the sign-in service out of reach nothing is undone or erased;
+  once it answers the session is ended, the browser is gone from `listDevices` and nothing
+  is left of it. Sign out alone keeps the device, its secret and its store; unticking
+  Remember on the sign-in screen then erases them and says the device may still be listed.
+- A deleted account leaves nothing in a remembered browser.
+
 **Derivations** (the core's, F70-F79, `07-shells.md`, "Order": what a screen shows that no
 object holds comes from one call of the core, the same on every device; the core's own suite
 carries each scenario over `ModelServer` in `core/src/facade/derived_tests.rs`, a shell tests

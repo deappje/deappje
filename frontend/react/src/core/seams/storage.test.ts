@@ -1,6 +1,6 @@
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
-import { memoryStorage, openIndexedDbStorage } from "./storage";
+import { eraseIndexedDbStorage, memoryStorage, openIndexedDbStorage } from "./storage";
 
 const bytes = (...b: number[]) => Uint8Array.from(b);
 
@@ -45,6 +45,54 @@ describe("openIndexedDbStorage", () => {
     const third = await openIndexedDbStorage("test", factory);
     expect(third.get("k/g1/1")).toEqual(bytes(9));
     third.close();
+  });
+
+  it("is erased: every row is gone and the database with it", async () => {
+    const factory = new IDBFactory();
+    const kept = await openIndexedDbStorage("test", factory);
+    kept.put("k/g1/1", bytes(1, 2, 3));
+    kept.put("o/g1/x", bytes(4));
+    await kept.flushed();
+    kept.close();
+    expect((await factory.databases()).map((d) => d.name)).toEqual(["test"]);
+
+    await eraseIndexedDbStorage("test", factory);
+    expect(await factory.databases()).toEqual([]);
+    const after = await openIndexedDbStorage("test", factory);
+    expect(after.keys("")).toEqual([]);
+    after.close();
+  });
+
+  it("is erased under a connection that stays open: the rows are gone at once, the database when that connection closes", async () => {
+    const factory = new IDBFactory();
+    const kept = await openIndexedDbStorage("test", factory);
+    kept.put("k/g1/1", bytes(1, 2, 3));
+    await kept.flushed();
+    kept.close();
+    // Another tab of an older version of the app: it does not close when asked to.
+    const other = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = factory.open("test", 1);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    await eraseIndexedDbStorage("test", factory);
+    const left = await new Promise<number>((resolve, reject) => {
+      const count = other.transaction("blobs", "readonly").objectStore("blobs").count();
+      count.onsuccess = () => resolve(count.result);
+      count.onerror = () => reject(count.error);
+    });
+    expect(left).toBe(0);
+    other.close();
+  });
+
+  it("a connection of this app lets another tab's erasing through: it closes when asked to", async () => {
+    const factory = new IDBFactory();
+    const open = await openIndexedDbStorage("test", factory);
+    open.put("k/g1/1", bytes(1));
+    await open.flushed();
+    // Not closed here: the erasing asks, and the connection goes.
+    await eraseIndexedDbStorage("test", factory);
+    expect(await factory.databases()).toEqual([]);
   });
 
   it("keeps databases apart by name", async () => {

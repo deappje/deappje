@@ -51,13 +51,43 @@ function complete(tx: IDBTransaction): Promise<void> {
 }
 
 /** Opens (or creates) a database with one object store, `store`. */
-export function openDatabase(name: string, store: string, factory: IDBFactory = indexedDB): Promise<IDBDatabase> {
+export async function openDatabase(name: string, store: string, factory: IDBFactory = indexedDB): Promise<IDBDatabase> {
   const open = factory.open(name, 1);
   open.onupgradeneeded = () => {
     if (!open.result.objectStoreNames.contains(store)) open.result.createObjectStore(store);
   };
-  return request(open);
+  const db = await request(open);
+  // Another tab that erases the database (`eraseDatabase`) is not kept waiting by this one.
+  db.onversionchange = () => db.close();
+  return db;
 }
+
+/**
+ * Erases a database: what a remembered browser kept is gone from the
+ * profile. The store is emptied first, in a transaction of its own, and
+ * the database deleted after: deleting waits for every other connection
+ * to close (another tab that has not heard yet), and what was emptied is
+ * gone whether or not it gets that far.
+ */
+export async function eraseDatabase(name: string, store: string, factory: IDBFactory = indexedDB): Promise<void> {
+  const db = await openDatabase(name, store, factory);
+  try {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).clear();
+    await complete(tx);
+  } finally {
+    db.close();
+  }
+  await new Promise<void>((resolve, reject) => {
+    const gone = factory.deleteDatabase(name);
+    gone.onsuccess = () => resolve();
+    gone.onblocked = () => resolve();
+    gone.onerror = () => reject(gone.error ?? new Error("IndexedDB could not delete the database"));
+  });
+}
+
+/** The database the core's store is kept in when the browser is remembered. */
+export const STORE_DB = "deappje";
 
 /**
  * The store in IndexedDB. The seam is synchronous and IndexedDB is not, so
@@ -70,7 +100,7 @@ export function openDatabase(name: string, store: string, factory: IDBFactory = 
  * and its synchronous access handles exist only in a worker, which is
  * where this store moves when the core does.
  */
-export async function openIndexedDbStorage(name = "deappje", factory: IDBFactory = indexedDB): Promise<PersistentStorage> {
+export async function openIndexedDbStorage(name = STORE_DB, factory: IDBFactory = indexedDB): Promise<PersistentStorage> {
   const db = await openDatabase(name, STORE, factory);
   const memory = memoryStorage();
   const tx = db.transaction(STORE, "readonly");
@@ -107,4 +137,9 @@ export async function openIndexedDbStorage(name = "deappje", factory: IDBFactory
     flushed: () => tail,
     close: () => db.close(),
   };
+}
+
+/** Erases the store a remembered browser kept: every row, the group keys among them. */
+export function eraseIndexedDbStorage(name = STORE_DB, factory: IDBFactory = indexedDB): Promise<void> {
+  return eraseDatabase(name, STORE, factory);
 }

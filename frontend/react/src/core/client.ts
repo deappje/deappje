@@ -1,10 +1,10 @@
 import type { ClockSeam, Core, DeviceKeySeam, RandomSeam, SecretsSeam, StorageSeam, TransportSeam } from "../wasm/deappje_core.js";
 import type { CoreModule } from "./load";
 import { systemClock } from "./seams/clock";
-import { type DeviceKeyKind, newDeviceSecret, rememberedDeviceSecret, softwareDeviceKey } from "./seams/deviceKey";
+import { type DeviceKeyKind, forgetDeviceSecret, newDeviceSecret, rememberedDeviceSecret, softwareDeviceKey } from "./seams/deviceKey";
 import { webRandom } from "./seams/random";
 import { memorySecrets, storedSecrets } from "./seams/secrets";
-import { memoryStorage, openIndexedDbStorage, type PersistentStorage } from "./seams/storage";
+import { eraseIndexedDbStorage, memoryStorage, openIndexedDbStorage, type PersistentStorage } from "./seams/storage";
 import { fetchTransport } from "./seams/transport";
 
 /** The core with the seams it was opened over, as the app holds it. */
@@ -25,7 +25,11 @@ export interface Client {
   dispose(): void;
   /** Whether `dispose` was called. */
   readonly closed: boolean;
-  /** Resolves once the core is freed: after `dispose`, when the last call in flight has settled. */
+  /**
+   * Resolves once the core is freed and its database closed behind its
+   * last write: after `dispose`, when the last call in flight has settled.
+   * What the browser kept can be erased from then on (`forgetBrowser`).
+   */
   freed(): Promise<void>;
 }
 
@@ -56,15 +60,15 @@ const SYNCHRONOUS: Record<Exclude<Synchronous, "free" | typeof Symbol.dispose>, 
  * only when nothing is in flight, and a call after `close` is refused
  * here: a rejected Promise, or a throw from the three id derivations.
  */
-function guard(core: Core, release: () => void): { core: Core; close(): void; closed(): boolean; freed: Promise<void> } {
+function guard(core: Core, release: () => Promise<void>): { core: Core; close(): void; closed(): boolean; freed: Promise<void> } {
   let closed = false;
   let inFlight = 0;
   let free: () => void = () => {};
   const freed = new Promise<void>((resolve) => {
     free = () => {
       core.free();
-      release();
-      resolve();
+      // Freed when the store is closed too, whether or not its last write landed.
+      void release().then(resolve, () => resolve());
     };
   });
   const settled = () => {
@@ -124,7 +128,10 @@ export type Kept = Pick<PersistentStorage, "flushed" | "close">;
  */
 export function clientOver(module: CoreModule, seams: Seams, kept?: Kept): Client {
   // The database closes behind the last write of the last call.
-  const guarded = guard(new module.Core(seams.transport, seams.storage, seams.secrets, seams.deviceKey, seams.random, seams.clock, seams.origin), () => void kept?.flushed().then(() => kept.close()));
+  const guarded = guard(new module.Core(seams.transport, seams.storage, seams.secrets, seams.deviceKey, seams.random, seams.clock, seams.origin), async () => {
+    await kept?.flushed();
+    kept?.close();
+  });
   return {
     core: guarded.core,
     remember: kept !== undefined,
@@ -150,6 +157,37 @@ export async function openClient(module: CoreModule, { remember, origin }: { rem
   if (!remember) {
     return clientOver(module, { transport, storage: memoryStorage(), secrets: memorySecrets(), deviceKey: softwareDeviceKey(module, newDeviceSecret()), random: webRandom, clock: systemClock, origin });
   }
-  const [storage, secret]: [PersistentStorage, Uint8Array] = await Promise.all([openIndexedDbStorage(), rememberedDeviceSecret()]);
+  const { storage, secret } = await openKept();
   return clientOver(module, { transport, storage, secrets: storedSecrets(localStorage), deviceKey: softwareDeviceKey(module, secret), random: webRandom, clock: systemClock, origin }, storage);
+}
+
+/** What a remembered browser keeps in IndexedDB, opened: the core's store and the device secret, minted on first use. */
+export async function openKept(factory: IDBFactory = indexedDB): Promise<{ storage: PersistentStorage; secret: Uint8Array }> {
+  const [storage, secret] = await Promise.all([openIndexedDbStorage(undefined, factory), rememberedDeviceSecret(factory)]);
+  return { storage, secret };
+}
+
+/** Everything the app keeps in `localStorage` is under this. */
+const KEPT_STRINGS = "deappje.";
+
+/**
+ * Forgets this browser: erases what "Remember this browser" kept. The
+ * device secret first, then the core's store (every row and every group
+ * key), then what the app kept in `localStorage`: the core's secrets (the
+ * device id, who last signed in), the choice to be remembered and the
+ * preferences, which name groups. After it the browser is a new device
+ * that holds nothing. The client that was open over them must be freed
+ * first (`Client.freed`), or its last writes land after the erasing. It
+ * does not take the device out of the person's devices: that is the
+ * server's, asked through the core while the person is still signed in.
+ */
+export async function forgetBrowser({ factory = indexedDB, strings = localStorage }: { factory?: IDBFactory; strings?: Pick<Storage, "length" | "key" | "removeItem"> } = {}): Promise<void> {
+  await forgetDeviceSecret(factory);
+  await eraseIndexedDbStorage(undefined, factory);
+  const names: string[] = [];
+  for (let i = 0; i < strings.length; i++) {
+    const name = strings.key(i);
+    if (name?.startsWith(KEPT_STRINGS)) names.push(name);
+  }
+  for (const name of names) strings.removeItem(name);
 }

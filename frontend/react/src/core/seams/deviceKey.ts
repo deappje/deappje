@@ -1,5 +1,5 @@
 import type { CoreModule } from "../load";
-import { openDatabase } from "./storage";
+import { eraseDatabase, openDatabase } from "./storage";
 import { webRandom } from "./random";
 
 const SECRET_DB = "deappje-device";
@@ -45,19 +45,9 @@ export async function rememberedDeviceSecret(factory: IDBFactory = indexedDB): P
   }
 }
 
-/** Forgets the remembered secret: the browser is a new device next time. */
-export async function forgetDeviceSecret(factory: IDBFactory = indexedDB): Promise<void> {
-  const db = await openDatabase(SECRET_DB, SECRET_STORE, factory);
-  try {
-    const tx = db.transaction(SECRET_STORE, "readwrite");
-    tx.objectStore(SECRET_STORE).delete(SECRET_KEY);
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
+/** Forgets the remembered secret, its database with it: the browser is a new device next time. */
+export function forgetDeviceSecret(factory: IDBFactory = indexedDB): Promise<void> {
+  return eraseDatabase(SECRET_DB, SECRET_STORE, factory);
 }
 
 /** The seam over a secret: the core's X25519, the private half in this object. */

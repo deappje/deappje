@@ -19,7 +19,7 @@ sends `/api/` to the app and `/.ory/` to Kratos. No image, no pod.
 | `//frontend/react:build` | the production bundle (`dist/`, the `.wasm` content-hashed under `dist/assets/`), the `static` artifact's content |
 | `//frontend/react:wasm` | the core's glue and `.wasm` from `//core:core_wasm`, as `src/wasm/` (generated, never committed) |
 | `//frontend/react:typecheck` | `tsc` over `src/`, tests included: Vite strips types without checking them, so this test is what fails on a type error |
-| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the EXIF reader, the QR, the calendar file, amounts, the timeline's, the shared positions' and the sync failures' wording), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them, and the members screen's shared positions (`08-map.md`, L8); the screens under jsdom, through the app's own routes) |
+| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the EXIF reader, the QR, the calendar file, amounts, the timeline's, the shared positions' and the sync failures' wording, ending the cookie's session), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them, the members screen's shared positions (`08-map.md`, L8) and the browser's own, "Remember this browser" and forgetting it (`remember.feature.test.tsx`); the screens under jsdom, through the app's own routes) |
 | `//frontend/react:start` | the dev server (`ibazel run //frontend/react:start`), `/api` proxied to an app on localhost:8080 and `/.ory` to a Kratos on localhost:4433 |
 
 ```sh
@@ -36,7 +36,8 @@ src/
   core/
     load.ts        instantiates the wasm once
     client.ts      opens a Core over the seams, remembered or for the session,
-                   and guards it: closed at once, freed when no call is in flight
+                   and guards it: closed at once, freed when no call is in flight;
+                   forgets a remembered browser (`forgetBrowser`)
     objects.ts     every object type's fields in the core's names, typed
     session.ts     how the cookie session reaches the core and how it is ended;
                    "remember this browser"
@@ -164,6 +165,38 @@ flow's JSON and signs nobody out: the session lived on for its 24 hours.
 Checked against Kratos v26.2.0, the version deployed, run locally: the
 flow and the logout answer as written here, and `whoami` is 401 after.
 
+**Remember this browser** keeps three things in the browser's profile:
+the device secret (IndexedDB `deappje-device`), the core's store with
+every group key and every row (IndexedDB `deappje`), and in `localStorage`
+the core's secrets (the device id, who last signed in, the cookie marker),
+the choice itself and the preferences, all under `deappje.`. Whoever
+opens that profile has them, so a remembered browser is for a computer
+that is one's own, and there are three ways to make it forget
+(`forgetBrowser` in `client.ts`, called by `App.tsx`), each erasing all
+three:
+
+- **Unticking "Remember this browser"**, on "This browser" or on the
+  sign-in screen. Signed in, the browser first syncs what it had not
+  sent, then takes itself out of the person's devices (`removeDevice` of
+  itself), erases, and goes on as a new device for the tab. It says what
+  it did, and when the server could not be reached, that it is still
+  listed and where to take it out. Signed out it can only erase, and says
+  the device may still be listed.
+- **"Sign out and forget this browser"**, which a remembered browser
+  offers beside "Sign out": the same, and the session ended.
+- **Deleting the account.**
+
+"Sign out" alone keeps a remembered browser as it is, for the next
+sign-in, and the page says so. Erasing waits for the client to be freed
+(`Client.freed()` resolves when the database is closed behind the last
+write), empties each object store before deleting its database, so
+another tab that keeps its connection open delays only the deletion, and
+a connection of this app closes when another tab asks it to. Until
+2027-01-01 nothing was ever erased: unticking only opened a second
+device beside the first and left the secret and the keys where they were.
+Ticking it while signed in takes the tab's device out of the person's
+devices as well, since the remembered one replaces it.
+
 ## What it does and does not do yet
 
 Does:
@@ -185,8 +218,9 @@ Does:
   fingerprint, the core's pairing code as a QR and as text to copy, the
   upload quality, "Export everything", signing out (Kratos ends the
   cookie's session, or the page says it could not; a browser that is not
-  remembered takes itself out of the person's devices) and deleting the
-  account, which ends the session too.
+  remembered takes itself out of the person's devices, a remembered one
+  stays or is told to forget) and deleting the account, which ends the
+  session and erases what the browser kept.
 - **Groups**: list and create, a subgroup under its parent, a group
   without keys in its waiting state, what is unread beside each. A group
   that is gone (deleted, left elsewhere, removed from) is told once and
@@ -255,6 +289,9 @@ Does not yet:
   its parent like any subgroup).
 - A mismatch at pairing is told in words but not driven end to end in the
   suite: the model server offers the browser no way to swap a device's key.
+- A second tab of a remembered browser is not told when the first one
+  forgets: its database is closed under it, so it goes on in memory, as a
+  device the server no longer knows, until it is closed or loaded again.
 - `navigator.storage.persist()`, and a Web Worker for the core (which is
   what would make OPFS's synchronous access handles usable and the
   storage seam truly synchronous).

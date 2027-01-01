@@ -41,7 +41,9 @@ describe("the software device key", () => {
     const first = await rememberedDeviceSecret(factory);
     expect(first).toHaveLength(32);
     expect(await rememberedDeviceSecret(factory)).toEqual(first);
+    // Forgotten, its database is gone from the profile, and the next secret is another one.
     await forgetDeviceSecret(factory);
+    expect(await factory.databases()).toEqual([]);
     expect(await rememberedDeviceSecret(factory)).not.toEqual(first);
   });
 });

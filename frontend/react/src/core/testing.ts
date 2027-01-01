@@ -3,12 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam } from "../wasm/deappje_core.js";
-import { type Client, clientOver } from "./client";
+import { type Client, clientOver, openKept } from "./client";
 import { type CoreModule, loadCore } from "./load";
 import { softwareDeviceKey } from "./seams/deviceKey";
 import { type Http, LOGOUT_FLOW_URL, LOGOUT_URL } from "./session";
 import { webRandom } from "./seams/random";
-import { memorySecrets } from "./seams/secrets";
+import { memorySecrets, storedSecrets, type StringStore } from "./seams/secrets";
 import { memoryStorage } from "./seams/storage";
 
 /**
@@ -140,6 +140,28 @@ export class World {
     const client = clientOver(this.module, { transport: this.server, ...kept, deviceKey: softwareDeviceKey(this.module, kept.deviceSecret), random: webRandom, clock, origin: ORIGIN });
     this.clients.push(client);
     return { client, core: client.core, userId: "", clock, ...kept, dispose: () => client.dispose() };
+  }
+
+  /**
+   * A remembered browser, as `openClient` makes one: the core's store and
+   * the device secret in IndexedDB (`factory`), the core's secrets in
+   * `strings` (the browser's `localStorage`). Signed in as `userId` and
+   * registered; with no user it is opened as the app finds it, over what
+   * it kept, without a word to the server.
+   */
+  async remembered(factory: IDBFactory, strings: StringStore, userId?: string): Promise<{ client: Client; core: Core; deviceSecret: Uint8Array }> {
+    const n = ++this.n;
+    const { storage, secret } = await openKept(factory);
+    const client = clientOver(this.module, { transport: this.server, storage, secrets: storedSecrets(strings), deviceKey: softwareDeviceKey(this.module, secret), random: webRandom, clock: this.clock, origin: ORIGIN }, storage);
+    this.clients.push(client);
+    if (userId) {
+      const token = `tok-${n}`;
+      this.server.signIn(token, userId);
+      await client.core.setSessionToken(token);
+      expect((await client.core.restoreSession())?.id).toBe(userId);
+      await client.core.registerDevice("web");
+    }
+    return { client, core: client.core, deviceSecret: secret };
   }
 
   /** Three users nobody else in the world is: A, A's second device signs in as A, B and C are others. */

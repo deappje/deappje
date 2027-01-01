@@ -1,6 +1,7 @@
+import { IDBFactory } from "fake-indexeddb";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ClientClosed, isClientClosed } from "./client";
-import { addMember, failure, newGroup, post, World } from "./testing";
+import { ClientClosed, forgetBrowser, isClientClosed, openKept } from "./client";
+import { addMember, failure, newGroup, post, profile, World } from "./testing";
 
 // The client's lifetime (client.ts): `dispose` closes at once and frees the
 // wasm core only when nothing is in flight. Freed under a call, the core
@@ -63,6 +64,48 @@ describe("the client's lifetime", () => {
     await b.core.sync();
     expect((await b.core.readObject(g, p))?.body).toEqual({ type: "Post", fields: { text: "written before the close" } });
     b.dispose();
+  });
+
+  it("a remembered browser is forgotten: its secret, its store and what it kept in localStorage are erased, once its client is freed", async () => {
+    const { A } = world.users();
+    const factory = new IDBFactory();
+    const values = new Map<string, string>([["deappje.remember", "1"], ["deappje.quality", "high"], ["another-app.setting", "kept"]]);
+    const strings = {
+      getItem: (name: string) => values.get(name) ?? null,
+      setItem: (name: string, value: string) => void values.set(name, value),
+      removeItem: (name: string) => void values.delete(name),
+      key: (i: number) => [...values.keys()][i] ?? null,
+      get length() {
+        return values.size;
+      },
+    };
+    const a = await world.remembered(factory, strings, A);
+    const g = await a.core.createGroup();
+    await a.core.createObject(g, undefined, profile("Kept"));
+    await a.core.createObject(g, undefined, { type: "Post", fields: { text: "kept in this browser" } });
+    expect((await a.core.sync()).failures).toEqual([]);
+    await a.client.flush();
+    // What a remembered browser keeps: the device secret, the store with the group's key and rows, the core's secrets.
+    expect((await factory.databases()).map((d) => d.name).sort()).toEqual(["deappje", "deappje-device"]);
+    expect([...values.keys()].sort()).toEqual(["another-app.setting", "deappje.quality", "deappje.remember", "deappje.secret.device_id", "deappje.secret.identity", "deappje.secret.session_token"]);
+    const before = await openKept(factory);
+    expect(before.secret).toEqual(a.deviceSecret);
+    expect(before.storage.keys("k/").length).toBe(1);
+    expect(before.storage.keys("").length).toBeGreaterThan(1);
+    before.storage.close();
+
+    // Freed means the database is closed behind the last write: nothing lands after the erasing.
+    void a.core.createObject(g, undefined, { type: "Post", fields: { text: "written as the tab closes" } }).catch(() => {});
+    a.client.dispose();
+    await a.client.freed();
+    await forgetBrowser({ factory, strings });
+    expect(await factory.databases()).toEqual([]);
+    expect([...values.keys()]).toEqual(["another-app.setting"]);
+    // Opened again it is another device that holds nothing.
+    const after = await openKept(factory);
+    expect(after.secret).not.toEqual(a.deviceSecret);
+    expect(after.storage.keys("")).toEqual([]);
+    after.storage.close();
   });
 
   it("freeing the core itself closes the client", async () => {

@@ -155,6 +155,14 @@ cannot, the page says the person is still signed in (`frontend/react/README.md`,
 "Sign-out"). The core's `logout` is unchanged: on the web it is what forgets the identity,
 and its word to Kratos is for a phone's session token.
 
+**A remembered browser can forget** (2027-01-01, the same review): the device secret and
+the store with every group key stayed in the browser's profile whatever the person did, and
+unticking "Remember this browser" only opened a second device beside the first. Unticking
+it, "Sign out and forget this browser" and deleting the account now erase the secret, the
+store and the core's secrets, after the browser took itself out of the person's devices
+(`removeDevice` of itself, which the core already had) and sent what it had not sent.
+"Sign out" alone still keeps a remembered browser for the next sign-in, and says so.
+
 **Left in the core**, reported by the shells; none stops a screen:
 
 - No value says who last edited it, so the timeline names nobody for a ticked todo and
