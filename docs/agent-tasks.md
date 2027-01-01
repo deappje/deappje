@@ -19,3 +19,24 @@ The client core and the apps (`docs/01-deappje/05-deployment.md`, "The apps"), a
 10. ~~The toolchain check: the app modules loaded, `//...` green in the CI container.~~ Done 2026-10-30.
 11. ~~`core/`, bottom up (`core/AGENTS.md`): the seams, the generator, the wire codec, the crypto, the envelope, the keyring, trust, the invite secret, the wasm build; the type schemas and the rebase, the local store and the outbox, the sync engine against `relay`'s contract with the multi-device harness, the note CRDT, the key exchange, the Connect and Kratos clients behind a transport seam, the `Core` facade, the UniFFI bindings and the in-memory server for the shells' tests.~~ Done 2026-10-30. Left in the core: the wasm-bindgen glue for the web client, the timeline projection, the calendar and balance derivations, export.
 12. `android/` and `ios/` behind `--//:apps`, with `apps.yaml`.
+
+Left by the security review of 2027-01-01, after the server's part of it (`security/server`; each
+nanoservice's design record has the reasons under "What the security review of 2027-01-01
+changed"):
+
+13. `group`: `RevokeInvite` (admin) and a listing of a group's invites. Until then the only
+    thing that revokes is the removal of a member (`02-group.md`, "A removal revokes").
+14. `device`: end the Kratos session of a removed device: the session id on the `device` row,
+    taken from the validated session at `RegisterDevice`, and a `revoke_session` adapter on the
+    Kratos admin API with its simulator and audit (`02-device.md`, "Removing a device asks for a
+    rotation").
+15. `storage`: bound what one member can declare against the group's upload quota without
+    uploading (a share per member, or the counter settled against the bucket's listing), and
+    have the bucket itself refuse an overwrite once the provider honours `If-None-Match` and the
+    clients send it (`02-storage.md`, "An upload never replaces a file").
+16. `core/` and its in-memory server: a signature of the writing device inside each value,
+    checked against the author and the role on receive, after which a viewer may answer history
+    again (`02-relay.md`, "History requests"); `already_exists` from `PresignUpload` read as
+    uploaded; a rotation when a holder device is gone and not only when a member is; a wrap
+    whose wrapper changed under a key id the keyring holds taken again; the model in
+    `core/src/harness/server.rs` brought in line with the handlers as they are now.
