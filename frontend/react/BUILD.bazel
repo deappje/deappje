@@ -82,10 +82,12 @@ typescript.tsc_test(
 )
 
 # The tests (vitest, under Node): the seams' unit tests and the end-to-end
-# test of two browsers over the wasm ModelServer, no network.
+# test of two browsers over the wasm ModelServer, no network. The built
+# site is among the data: src/policy.test.ts reads dist/index.html, the
+# page as it ships, and holds it to its Content-Security-Policy.
 vitest.vitest_test(
     name = "test",
     args = ["run"],
     chdir = package_name(),
-    data = SRCS,
+    data = SRCS + [":build"],
 )

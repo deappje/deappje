@@ -408,6 +408,11 @@ browser is opened as the app opens one, over fake-indexeddb and `localStorage`)
   browser reads everything back; a row under another name or another key does not open and
   is dropped; what an earlier version kept as plain bytes is read and sealed in place; a
   browser without its sealing key is a new device with an empty store and no device id.
+- The page's policy (`policy.test.ts`): the Content-Security-Policy of `index.html` is the
+  one written down, names no host but the two environments' private buckets and nothing
+  unsafe; the page as built carries it before its script and stylesheet, has nothing inline
+  and no address off the origin, and the bundle has no `eval`. That the app runs under it is
+  looked at in a browser (`frontend/react/README.md`, "The page's policy").
 
 **Derivations** (the core's, F70-F79, `07-shells.md`, "Order": what a screen shows that no
 object holds comes from one call of the core, the same on every device; the core's own suite

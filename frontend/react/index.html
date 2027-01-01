@@ -2,6 +2,24 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <!--
+      What this page may load and where it may send anything: the one place
+      the site can say so, since it is static files from the environment's
+      bucket (the platform adds `frame-ancestors` and `nosniff` as headers).
+      The same file serves preview and live, so both environments' private
+      buckets are named: `<words>.private.s3.basable.dev` and
+      `<words>.private.s3.basable.live`, where presigned uploads and
+      downloads go (`S3_PRIVATE_URL`; environments.bzl has the words).
+      Everything else is this origin: the app's script and style as files,
+      the core as wasm, /api and /.ory. Images are files of this origin,
+      thumbnails as data: and decrypted files as blob:. README.md,
+      "The page's policy", has what each line is for and how it is tested;
+      src/policy.test.ts holds the page to it.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://abandon-above-toss.private.s3.basable.dev https://abandon-above-toss.private.s3.basable.live; base-uri 'none'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>deappje</title>
   </head>

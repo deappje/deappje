@@ -206,6 +206,12 @@ next deploy, and the old bucket name is not redirected after it.
 | preview | `https://abandon-above-tray.public.s3.basable.dev` from its deploy of 2026-12-31; `https://abandon-above-tray.public.s3.preview.basable.com` held until that deploy, and is where everything in this file dated 2026-12-31 was read |
 | live | `https://tiles.maps.basable.com`, decided on 2026-12-26 with `maps.basable.com` for the site and the API; neither name exists yet (2026-12-31). Until the first is attached, live's bucket is `https://abandon-above-tray.public.s3.basable.live` |
 
+The browser's page has a Content-Security-Policy since 2027-01-01
+(`frontend/react/README.md`, "The page's policy"), which names no host but deappje's own
+origin and its private buckets. The browser's map adds to it what it reaches and runs: the
+tile bucket's host in `connect-src` and MapLibre's workers in `worker-src`, proven in a
+browser as the policy was (S2, S3 and S6 for the browser).
+
 ## Order
 
 After the shells' second pass (`07-shells.md`, "Order") and once P1 and P2 hold: the

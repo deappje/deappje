@@ -34,7 +34,12 @@ file under `k8s/` and `.github/workflows/` must keep.
   zipped, 64 MiB and 5,000 files unpacked. The HTTPRoute never claims `/`
   (a rule for it would take the site away from the bucket), and nothing
   writes to a `site/` folder of the bucket but the platform, which keeps
-  the current commit's site and the one before it.
+  the current commit's site and the one before it. The web client's page
+  adds a policy of its own as a `<meta>` element (`frontend/react/README.md`,
+  "The page's policy", 2027-01-01): beside its own origin it names the two
+  environments' private bucket hosts, `<words>.private.s3.basable.dev` and
+  `<words>.private.s3.basable.live`, so a bucket the platform renames has
+  to be renamed there too, or uploads and downloads stop in the browser.
 - **A Secret read through `secretKeyRef` must exist when the pod starts**:
   `CreateContainerConfigError` is terminal for the health gate. The wave
   layout guarantees it (the Cluster is Ready before wave 0, and CNPG writes `app-postgres-app` during bootstrap;

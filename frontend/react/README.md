@@ -19,7 +19,7 @@ sends `/api/` to the app and `/.ory/` to Kratos. No image, no pod.
 | `//frontend/react:build` | the production bundle (`dist/`, the `.wasm` content-hashed under `dist/assets/`), the `static` artifact's content |
 | `//frontend/react:wasm` | the core's glue and `.wasm` from `//core:core_wasm`, as `src/wasm/` (generated, never committed) |
 | `//frontend/react:typecheck` | `tsc` over `src/`, tests included: Vite strips types without checking them, so this test is what fails on a type error |
-| `//frontend/react:test` | vitest: the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the EXIF reader, the QR, the calendar file, amounts, the timeline's, the shared positions' and the sync failures' wording, ending the cookie's session), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them, the members screen's shared positions (`08-map.md`, L8) and the browser's own, "Remember this browser" and forgetting it (`remember.feature.test.tsx`); the screens under jsdom, through the app's own routes) |
+| `//frontend/react:test` | vitest (it builds `dist/` too, for `policy.test.ts`): the seams' unit tests, the end-to-end test of two browsers over the core's in-memory `ModelServer`, the unit tests of what is the browser's own (the resize, the EXIF reader, the QR, the calendar file, amounts, the timeline's, the shared positions' and the sync failures' wording, ending the cookie's session), and the feature suite (`src/*.feature.test.ts(x)`: F01-F34, F37, F39-F44, F52 and F60-F88 of `docs/01-deappje/03-testing.md` by their own number, with F19, F36, F38, F54, F55 and F89 inside the scenarios that show them, the members screen's shared positions (`08-map.md`, L8) and the browser's own, "Remember this browser" and forgetting it (`remember.feature.test.tsx`); the screens under jsdom, through the app's own routes) |
 | `//frontend/react:start` | the dev server (`ibazel run //frontend/react:start`), `/api` proxied to an app on localhost:8080 and `/.ory` to a Kratos on localhost:4433 |
 
 ```sh
@@ -223,6 +223,85 @@ a connection of this app closes when another tab asks it to. Until
 device beside the first and left the secret and the keys where they were.
 Ticking it while signed in takes the tab's device out of the person's
 devices as well, since the remembered one replaces it.
+
+## The page's policy
+
+`index.html` carries a Content-Security-Policy as a `<meta>` element, the
+first thing in the page after the charset (2027-01-01). The site is static
+files from the environment's bucket, so the page is the only place this
+repository can say it; the platform adds two headers of its own to every
+answer, `Content-Security-Policy: frame-ancestors 'self' https://basable.com`
+(its editor frames the site) and `X-Content-Type-Options: nosniff`. A
+browser holds the page to both policies.
+
+```
+default-src 'none';
+script-src 'self' 'wasm-unsafe-eval';
+style-src 'self';
+img-src 'self' data: blob:;
+connect-src 'self' https://abandon-above-toss.private.s3.basable.dev
+                   https://abandon-above-toss.private.s3.basable.live;
+base-uri 'none'
+```
+
+| Directive | What the app needs it for |
+|---|---|
+| `default-src 'none'` | Everything not named below is refused: frames, plugins, fonts, media, workers, a manifest. The app has none of them. |
+| `script-src 'self' 'wasm-unsafe-eval'` | The bundle under `/assets/`, and the core, which is WebAssembly: without `'wasm-unsafe-eval'` the browser refuses to compile it. No inline script, no `eval`. |
+| `style-src 'self'` | The one stylesheet under `/assets/`. No inline style: React sets a `style` prop through the element's style object, which the policy does not govern. |
+| `img-src 'self' data: blob:` | A thumbnail or an avatar travels inside its object and is shown from a `data:` URL; a full-size photo or a ticket's file is decrypted by the core and shown from a `blob:` URL (`media/show.ts`). A ticket opened in a new tab is a `blob:` document, which inherits this policy: a picture needs `blob:` here, and Chrome's PDF viewer draws a PDF under it. |
+| `connect-src` | `'self'` is the API, Kratos and the `.wasm`. The two hosts are the environments' private buckets, where the core's presigned uploads and downloads go: `storage` presigns a URL and puts it on `S3_PRIVATE_URL`, which the platform names `<words>.private.s3.basable.dev` on preview and `<words>.private.s3.basable.live` on live. The same `index.html` serves both, so both are named, whole: no wildcard that another tenant's bucket would match. |
+| `base-uri 'none'` | No `<base>` moves the page's relative addresses. |
+
+What is not in it, on purpose:
+
+- **`form-action`.** The sign-in page (`Auth.tsx`) posts Kratos's form to
+  `/.ory/`, and Kratos answers with a redirect to the provider, on
+  basable.com. Chrome holds a form's redirects to `form-action` (tried:
+  with `'self'` alone it refuses the redirect and the sign-in stops).
+  Naming the provider's hosts needs a sign-in walked in a browser against
+  the real provider, which could not be done when this was written; until
+  it is, the directive stays out instead of guessed.
+- **`frame-ancestors`, `sandbox`, `report-uri`**: a `<meta>` policy cannot
+  carry them. Framing is the platform's header.
+
+When the app is to reach another host, it joins the policy first: the map
+(`08-map.md`) will read tiles from `basable-maps`' bucket and run
+MapLibre's workers, which is a host in `connect-src` and a `worker-src`.
+When the platform renames an environment's bucket, or the project's words
+change (`environments.bzl`), the two hosts follow. A wrong host does not
+show as a policy error to the person: an upload or a download fails and
+the sync says it could not reach the server, with "violates the following
+Content Security Policy directive" in the console.
+
+The dev server cannot run under it: Vite's React preamble is an inline
+script, its styles are `<style>` elements and its reload is a WebSocket.
+`vite.config.mjs` admits those three for `serve` only; the build leaves
+the page as written.
+
+How it is held: `src/policy.test.ts` pins the policy and checks the page
+as it ships (`dist/index.html`, which the test target builds): the policy
+before anything it governs, nothing inline, every address a path on this
+origin, no `eval` in the bundle. How it was proven (2027-01-01): the built
+`dist/` served as the platform serves it, its two headers included, over
+the core's in-memory server behind real HTTP, and walked in Chrome with
+the console open: sign-in through the Kratos form and a provider on
+another origin, groups and a subgroup, a post with a photo (uploaded to
+the bucket, its thumbnail from `data:`, full size from `blob:`), chat, an
+album and a photo with a comment and a reaction, a list, a note, an
+event and its `.ics` download, a poll, an expense with a PDF ticket
+opened in a new tab, a place with its link, members, an invite with its
+QR, an approval, the group's picture and export, a join link, "This
+browser", both ways of signing out and unticking Remember. No policy
+violation was reported. Then, from that page, what the policy is for: a
+request to another tenant's private bucket, to this project's public
+bucket and to any other host, a beacon, a WebSocket, an image and a
+script from elsewhere, an inline script, handler and style, `eval`,
+`new Function`, a frame and a `<base>` were each refused, and a request
+to each of the two private buckets was let through. Chrome only: Safari
+and Firefox were not walked. `'wasm-unsafe-eval'` is understood from
+Chrome 97, Firefox 102 and Safari 16; an older browser refuses the core
+under this policy and the page says the core did not load.
 
 ## What it does and does not do yet
 

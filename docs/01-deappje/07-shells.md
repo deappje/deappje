@@ -171,6 +171,15 @@ part of the design's "non-extractable WebCrypto key" the seams allow today: the 
 rest are no longer the keys, but the secret is still in the page's memory while the app is
 open. The rest waits, as before, on a `DeviceKey` seam that can wait in the core.
 
+**The browser's page has a Content-Security-Policy** (2027-01-01, the same review): script
+and style from the site only, the core as wasm, images from the site, `data:` and `blob:`,
+connections to the site and to the two environments' private buckets, nothing else. It is a
+`<meta>` element in `index.html`, since the site is files in a bucket; the platform's two
+headers stay as they are. `frontend/react/README.md`, "The page's policy", has each line,
+what was left out (`form-action`, until a sign-in against the real provider can be walked)
+and how it was proven in Chrome. A shell feature that reaches a new host, the map first,
+adds it there.
+
 **Left in the core**, reported by the shells; none stops a screen:
 
 - No value says who last edited it, so the timeline names nobody for a ticked todo and
