@@ -34,9 +34,32 @@ changed"):
     uploading (a share per member, or the counter settled against the bucket's listing), and
     have the bucket itself refuse an overwrite once the provider honours `If-None-Match` and the
     clients send it (`02-storage.md`, "An upload never replaces a file").
-16. `core/` and its in-memory server: a signature of the writing device inside each value,
-    checked against the author and the role on receive, after which a viewer may answer history
-    again (`02-relay.md`, "History requests"); `already_exists` from `PresignUpload` read as
-    uploaded; a rotation when a holder device is gone and not only when a member is; a wrap
-    whose wrapper changed under a key id the keyring holds taken again; the model in
-    `core/src/harness/server.rs` brought in line with the handlers as they are now.
+16. ~~`core/` and its in-memory server: `already_exists` from `PresignUpload` read as
+    uploaded; a rotation when a holder device is gone; a wrap whose wrapper changed taken
+    again; the model in `core/src/harness/server.rs` in line with the handlers.~~ Done
+    2027-01-01 (`security/core`). Left of it: a signature of the writing device inside each
+    value, checked against the author and the role on receive, after which a viewer may answer
+    history again (`02-relay.md`, "History requests").
+
+Left by the same review after all of it was merged (2027-01-01), most severe first; the
+reasons are in `02-device.md`, "Implementation record, 2027-01-01", and in the places named:
+
+17. `core/` with `relay`: deletions, order, the eviction floor and an object's version are not
+    authenticated, so a lying server can make devices drop, re-order or roll back what they
+    hold. It needs a sealed tombstone and a version inside the value.
+18. `core/`: who is a member and whose a device is are the server's word; a device roster
+    sealed in the group closes what the bound wrap does not.
+19. `device`: a device whose wraps it cannot open can never ask again (`RequestGroupKeys`
+    refuses one that holds any key row), and a wrap's `wrapped_by_public_key` is empty once the
+    wrapping device is removed; `relay` still counts viewers' devices as holders of history
+    they may not serve; `proto/device/v1/device.proto` still says "HPKE Auth mode".
+20. The phones: an opened invite link asks "Join this group?" before it joins (the browser's
+    Join screen does); the sign-in's return over `deappje://` becomes a claimed https link
+    (an Android App Link, an iOS https callback), after which Kratos allows only that.
+21. `frontend/react`: `form-action` in the page's policy, once a real sign-in with Basable was
+    walked under it; the device key as a non-extractable WebCrypto key, which needs a
+    `DeviceKey` seam whose `dh_bytes` can wait.
+22. `k8s/`: Kratos on a Postgres login of its own (it shares `app`, which owns both
+    databases); the workflow's third-party actions and downloaded tools pinned by hash; and
+    the scope of the app pod's object-storage key, which the platform has to answer (whether
+    it can write the public bucket the web client is served from).
