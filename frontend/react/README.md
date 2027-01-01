@@ -38,7 +38,8 @@ src/
     client.ts      opens a Core over the seams, remembered or for the session,
                    and guards it: closed at once, freed when no call is in flight
     objects.ts     every object type's fields in the core's names, typed
-    session.ts     how the cookie session reaches the core; "remember this browser"
+    session.ts     how the cookie session reaches the core and how it is ended;
+                   "remember this browser"
     seams/         random, clock, secrets, deviceKey, storage, transport
     testing.ts     the tests' world: browsers over the wasm ModelServer
     e2e.test.ts    two browsers over the wasm ModelServer
@@ -144,6 +145,25 @@ if signed in by token, and the transport drops that one header so Kratos
 and the API read the cookie. "Remember this browser" is chosen on the
 sign-in screen, before the device exists.
 
+**Sign-out** ends that cookie's session, which only Kratos can: the page
+cannot read or clear the cookie, and the core's `logout` speaks for a
+session token, which the browser has none of (Kratos answers the marker
+with 403). So `session.ts` does Kratos's two steps for a browser, both
+with `fetch` on the app's own origin: `/.ory/self-service/logout/browser`
+answers the session's `logout_token` (401 when the browser holds no
+session, which is signed out already), and `/.ory/self-service/logout`
+with that token ends the session and clears the cookie (204). Only then
+does the core forget who was signed in, the sign-in screen show and the
+page load again from `/`, so nothing of the session stays in the tab's
+memory. When Kratos cannot be asked or refuses, nothing is undone and the
+page says so: "Signing out did not work: ... You are still signed in
+here". A browser that is not remembered takes itself out of the person's
+devices between the two steps, while the session still lives. Until
+2027-01-01 the app went to the first address as a page, which shows the
+flow's JSON and signs nobody out: the session lived on for its 24 hours.
+Checked against Kratos v26.2.0, the version deployed, run locally: the
+flow and the logout answer as written here, and `whoami` is 401 after.
+
 ## What it does and does not do yet
 
 Does:
@@ -163,9 +183,10 @@ Does:
   platform, whether the invite vouches) or a device by its pasted pairing
   code; join by a pasted or opened invite link. "This browser" shows the
   fingerprint, the core's pairing code as a QR and as text to copy, the
-  upload quality, "Export everything", signing out (a browser that is not
+  upload quality, "Export everything", signing out (Kratos ends the
+  cookie's session, or the page says it could not; a browser that is not
   remembered takes itself out of the person's devices) and deleting the
-  account.
+  account, which ends the session too.
 - **Groups**: list and create, a subgroup under its parent, a group
   without keys in its waiting state, what is unread beside each. A group
   that is gone (deleted, left elsewhere, removed from) is told once and

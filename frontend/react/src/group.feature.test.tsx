@@ -2,9 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { App, sessionOf } from "./App";
-import { type Client, type LiveLocation, SIGN_OUT_URL } from "./core";
+import { type Client, type LiveLocation, LOGOUT_FLOW_URL, LOGOUT_URL } from "./core";
 import { body, type Fields } from "./core/objects";
-import { addMember, addOwnDevice, type Browser, failure, fields, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
+import { addMember, addOwnDevice, type Browser, failure, fields, kratosModel, newGroup, ofType, post, profile, syncAll, World } from "./core/testing";
 import { THUMBNAIL_MAX_BYTES } from "./media/image";
 import { deviceQuality, uploadQuality } from "./media/quality";
 import { fixedImage, readEncoded, scanQr } from "./media/testing";
@@ -301,10 +301,11 @@ describe("a group's members, invites and settings", () => {
     const left: string[] = [];
     const copied: string[] = [];
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+    const kratos = kratosModel();
     const session = { client: a.client, identity: { id: A } };
     const opened = async () => session;
     window.history.replaceState(null, "", "/browser");
-    render(<App module={world.module} open={opened} leave={(url) => void left.push(url)} />);
+    render(<App module={world.module} open={opened} leave={(url) => void left.push(url)} http={kratos.http} />);
     await screen.findByRole("heading", { name: "This browser" });
     const fingerprint = await a.core.fingerprint();
     expect(fingerprint).toMatch(/^[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$/);
@@ -326,13 +327,34 @@ describe("a group's members, invites and settings", () => {
     expect(uploadQuality("another-group")).toBe("original");
     expect(uploadQuality(g)).toBe("high");
 
-    // Sign out returns to sign-in: the core's session is over and the browser's is ended by Kratos.
+    // Signing out while the sign-in service cannot be asked ends nothing, and the screen says so:
+    // nobody looks signed out while the cookie's session lives.
     expect(screen.getByRole("link", { name: "Groups" })).toBeDefined();
+    kratos.setDown("offline");
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Signing out did not work: the sign-in service could not be reached. You are still signed in here, and so is anyone who opens this browser. Try again.");
+    expect(screen.getByRole("heading", { name: "This browser" })).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Sign in with Basable" })).toBeNull();
+    expect((await a.core.knownSession())?.identity.id).toBe(A);
+    expect(kratos.signedIn).toBe(true);
+    expect(left).toEqual([]);
+    // The same when a proxy answers with nobody behind it, or Kratos refuses.
+    kratos.setDown(503);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/^Signing out did not work: the sign-in service answered 503\. You are still signed in here/));
+    expect(kratos.signedIn).toBe(true);
+    kratos.setDown(undefined);
+
+    // Sign out returns to sign-in: Kratos ends the cookie's session, by the flow's token, and only then
+    // is the core's session over and the page loaded again from the start.
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     await screen.findByRole("link", { name: "Sign in with Basable" });
     expect(screen.queryByRole("link", { name: "Groups" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "This browser" })).toBeNull();
-    expect(left).toEqual([SIGN_OUT_URL]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(kratos.signedIn).toBe(false);
+    expect(kratos.asked.slice(-2)).toEqual([`GET ${LOGOUT_FLOW_URL}`, `GET ${LOGOUT_URL}?token=ory_lo_model`]);
+    expect(left).toEqual(["/"]);
     expect(window.location.pathname).toBe("/");
     expect(await a.core.restoreSession()).toBeUndefined();
     expect(await failure(post(a, g, "signed out"))).toMatchObject({ kind: "not_signed_in" });
@@ -434,14 +456,22 @@ describe("a group's members, invites and settings", () => {
     await addOwnDevice(a, a3, g);
     const mine = await a3.core.deviceId();
     expect((await a.core.listDevices(g)).map((d) => d.device_id)).toContain(mine);
+    const kratos = kratosModel();
     const session = { client: a3.client, identity: { id: A } };
     const opened = async () => session;
     window.history.replaceState(null, "", "/browser");
-    render(<App module={world.module} open={opened} leave={() => {}} />);
+    render(<App module={world.module} open={opened} leave={() => {}} http={kratos.http} />);
     await screen.findByRole("heading", { name: "This browser" });
     expect(screen.getByText(/^This browser is not remembered: signing out takes it out of your devices/)).toBeDefined();
+    // With the sign-in service out of reach nothing is undone: still signed in, still a device.
+    kratos.setDown("offline");
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("alert");
+    expect((await a.core.listDevices(g)).map((d) => d.device_id)).toContain(mine);
+    kratos.setDown(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     await screen.findByRole("link", { name: "Sign in with Basable" });
+    expect(kratos.signedIn).toBe(false);
     expect((await a.core.listDevices(g)).map((d) => d.device_id)).not.toContain(mine);
     expect(await a3.core.listObjects(g)).toEqual([]);
     expect(await a3.core.restoreSession()).toBeUndefined();
@@ -506,10 +536,11 @@ describe("a group's members, invites and settings", () => {
     // A person deletes their account from the device page: asked first, then signed out with nothing left here.
     const alone = await newGroup(c, "Alone");
     const left: string[] = [];
+    const kratos = kratosModel();
     const session = { client: c.client, identity: { id: C } };
     const opened = async () => session;
     window.history.replaceState(null, "", "/browser");
-    render(<App module={world.module} open={opened} leave={(url) => void left.push(url)} />);
+    render(<App module={world.module} open={opened} leave={(url) => void left.push(url)} http={kratos.http} />);
     await screen.findByRole("heading", { name: "This browser" });
     fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
     expect(screen.getByRole("alert").textContent).toMatch(/^This deletes your account for good\./);
@@ -518,9 +549,27 @@ describe("a group's members, invites and settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete my account for good" }));
     await screen.findByRole("link", { name: "Sign in with Basable" });
-    expect(left).toEqual([SIGN_OUT_URL]);
+    // The cookie's session is ended with the account, and the page loaded again from the start.
+    await waitFor(() => expect(left).toEqual(["/"]));
+    expect(kratos.signedIn).toBe(false);
     expect(await c.core.listObjects(alone)).toEqual([]);
     expect(await failure(c.core.listGroups())).toBeDefined();
+    cleanup();
+
+    // With the sign-in service out of reach the account is deleted all the same, and the screen says what is left of the session.
+    const down = kratosModel();
+    down.setDown("offline");
+    const gone: string[] = [];
+    const bSession = { client: b.client, identity: { id: B } };
+    window.history.replaceState(null, "", "/browser");
+    render(<App module={world.module} open={async () => bSession} leave={(url) => void gone.push(url)} http={down.http} />);
+    await screen.findByRole("heading", { name: "This browser" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete my account for good" }));
+    await screen.findByRole("link", { name: "Sign in with Basable" });
+    expect(screen.getByRole("alert").textContent).toBe("Your account is deleted, but this browser's session could not be ended: the sign-in service could not be reached. It ends when the deletion is done; until then, close this browser or try again from the sign-in it shows.");
+    expect(gone).toEqual([]);
+    expect(await failure(b.core.listGroups())).toBeDefined();
     for (const x of [a, b]) x.dispose();
   });
 

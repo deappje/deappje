@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Auth } from "./Auth";
-import { type Client, COOKIE_SESSION, type CoreModule, describeError, type Identity, isRemembered, isUnreachable, openClient, setRemembered, SIGN_OUT_URL } from "./core";
+import { type Client, COOKIE_SESSION, type CoreModule, describeError, endSession, type Http, type Identity, isRemembered, isUnreachable, logoutToken, openClient, setRemembered, SignOutFailed } from "./core";
 import { useLinkClick, useLocation, navigate } from "./router";
 import { Approvals } from "./screens/Approvals";
 import { Groups } from "./screens/Groups";
@@ -51,15 +51,31 @@ async function openBrowser(module: CoreModule, remember: boolean): Promise<Sessi
   }
 }
 
+/** What the screen says when the cookie's session could not be ended: nobody is shown as signed out while they are not. */
+export function stillSignedIn(e: unknown): string {
+  const reason = e instanceof SignOutFailed ? e.reason : describeError(e);
+  return `Signing out did not work: ${reason}. You are still signed in here, and so is anyone who opens this browser. Try again.`;
+}
+
+/** The same for an account that is deleted already: the session that is left ends with the account. */
+export function sessionLeft(e: unknown): string {
+  const reason = e instanceof SignOutFailed ? e.reason : describeError(e);
+  return `Your account is deleted, but this browser's session could not be ended: ${reason}. It ends when the deletion is done; until then, close this browser or try again from the sign-in it shows.`;
+}
+
 /**
- * The app. `open` is how the core is opened and `leave` how the page goes
- * to another one: this browser's own unless a test stands in for the
- * server and for the navigation jsdom does not do.
+ * The app. `open` is how the core is opened, `leave` how the page goes to
+ * another one and `http` how Kratos is asked to end the cookie's session,
+ * which the core cannot: this browser's own unless a test stands in for
+ * the server, for the navigation jsdom does not do and for Kratos.
  */
-export function App({ module, open = openBrowser, leave = (url) => window.location.assign(url) }: { module: CoreModule; open?: (module: CoreModule, remember: boolean) => Promise<Session>; leave?: (url: string) => void }) {
+export function App({ module, open = openBrowser, leave = (url) => window.location.assign(url), http }: { module: CoreModule; open?: (module: CoreModule, remember: boolean) => Promise<Session>; leave?: (url: string) => void; http?: Http }) {
   const [remember, setRemember] = useState(isRemembered);
   const [session, setSession] = useState<Session | undefined>();
   const [failure, setFailure] = useState<unknown>();
+  // What signing out could not do, said where the person is: still signed in, or signed out with a session left.
+  const [signOutProblem, setSignOutProblem] = useState<string | undefined>();
+  const signingOut = useRef(false);
   // Bumped by "Try again": the core is opened once more.
   const [attempt, setAttempt] = useState(0);
   const location = useLocation();
@@ -122,34 +138,70 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
   };
 
   /**
-   * Signs out: the core ends its session, the sign-in screen shows at
-   * once, and Kratos, which holds the cookie the core cannot read, ends
-   * the browser's session and returns to the start.
+   * Signs out. The browser's session is Kratos's cookie, so Kratos ends
+   * it, in its two steps (core/session.ts), and only when it has does the
+   * core forget who was signed in and the sign-in screen show: a person
+   * who looks signed out is signed out. When Kratos cannot be asked, or
+   * refuses, nothing changes but a line that says so.
    */
   const signOut = async () => {
-    if (!session) return;
+    if (!session || signingOut.current) return;
+    signingOut.current = true;
+    setSignOutProblem(undefined);
     const { core } = session.client;
     try {
-      // A browser that is not remembered is a device for this one session: signed out, it is no
-      // device of the person's any more, so the server forgets it and it forgets what it held.
-      if (!session.client.remember) await core.removeDevice(await core.deviceId());
-    } catch {
-      // Not reachable: the device stays listed until it is taken out from another one.
+      // First whether there is a session to end, and its token: nothing is undone if Kratos is out of reach.
+      const token = await logoutToken(http);
+      try {
+        // A browser that is not remembered is a device for this one session: signed out, it is no
+        // device of the person's any more, so the server forgets it and it forgets what it held.
+        // While the session still lives: the server takes a device out for its owner only.
+        if (!session.client.remember) await core.removeDevice(await core.deviceId());
+      } catch {
+        // Not reachable: the device stays listed until it is taken out from another one.
+      }
+      if (token !== undefined) await endSession(token, http);
+    } catch (e) {
+      setSignOutProblem(stillSignedIn(e));
+      return;
+    } finally {
+      signingOut.current = false;
     }
     try {
+      // The core's own: the identity it remembered and the shares it ran. Its word to Kratos is
+      // for a session token, which a browser has none of.
       await core.logout();
     } catch {
-      // Signed out here either way; Kratos ends what is left.
+      // Signed out either way: the cookie's session is over.
     }
-    signedOut();
+    showSignIn();
   };
 
-  /** The sign-in screen at once, and Kratos, which holds the cookie the core cannot read, ends the browser's session. */
-  const signedOut = () => {
+  /** The sign-in screen at once, and the page loaded again from the start: nothing of the session stays in the tab's memory. */
+  const showSignIn = () => {
     if (!session) return;
     setSession({ client: session.client, identity: undefined });
     navigate("/", true);
-    leave(SIGN_OUT_URL);
+    leave("/");
+  };
+
+  /**
+   * The core signed itself out already (the account was deleted): the
+   * cookie's session is ended too. It dies with the account in any case,
+   * so a failure here is said on the sign-in screen, which stays.
+   */
+  const signedOut = async () => {
+    if (!session) return;
+    try {
+      const token = await logoutToken(http);
+      if (token !== undefined) await endSession(token, http);
+    } catch (e) {
+      setSession({ client: session.client, identity: undefined });
+      navigate("/", true);
+      setSignOutProblem(sessionLeft(e));
+      return;
+    }
+    showSignIn();
   };
 
   if (location.pathname.startsWith("/auth/")) {
@@ -188,6 +240,11 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
   if (!session.identity) {
     return (
       <Shell signedIn={false} onLink={onLink}>
+        {signOutProblem && (
+          <p className="notice-error" role="alert">
+            {signOutProblem}
+          </p>
+        )}
         <SignIn remember={remember} onRemember={chooseRemember} returnTo={joining ? window.location.origin + "/" : window.location.href} joining={joining} />
       </Shell>
     );
@@ -196,7 +253,12 @@ export function App({ module, open = openBrowser, leave = (url) => window.locati
   return (
     <Shell signedIn onLink={onLink} syncing={sync.syncing} syncError={sync.error} offline={sync.offline} notices={<Notices client={session.client} sync={sync} />}>
       {stale && <p className="notice">The server could not be reached. This is what the browser held when it last could; what you write is sent when it can be.</p>}
-      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} onSignedOut={signedOut} />
+      {signOutProblem && (
+        <p className="notice-error" role="alert">
+          {signOutProblem}
+        </p>
+      )}
+      <Screens client={session.client} identity={session.identity} sync={sync} remember={remember} onRemember={chooseRemember} onSignOut={() => void signOut()} onSignedOut={() => void signedOut()} />
     </Shell>
   );
 }

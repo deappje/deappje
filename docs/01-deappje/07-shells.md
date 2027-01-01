@@ -146,6 +146,15 @@ an unreachable sign-in service is said as that, with a retry; a refused note's w
 told with its `text`; `newer_object` says to update the app. A photo's `taken_at` is read
 from the picked JPEG's EXIF before the resize, at every quality, as Android does.
 
+**The browser's sign-out ends the session** (2027-01-01, from the security review): "Sign
+out" went to Kratos's logout flow as a page, which answers JSON and ends nothing, so the
+cookie's session lived on for its 24 hours and the next person at that browser was signed
+in. The browser now asks the flow for the session's logout token and ends the session with
+it, and shows the sign-in screen only when Kratos has said the session is over; when it
+cannot, the page says the person is still signed in (`frontend/react/README.md`,
+"Sign-out"). The core's `logout` is unchanged: on the web it is what forgets the identity,
+and its word to Kratos is for a phone's session token.
+
 **Left in the core**, reported by the shells; none stops a screen:
 
 - No value says who last edited it, so the timeline names nobody for a ticked todo and

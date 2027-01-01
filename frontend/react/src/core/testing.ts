@@ -6,6 +6,7 @@ import type { Core, ModelServer, ObjectBody, ObjectView, SecretsSeam } from "../
 import { type Client, clientOver } from "./client";
 import { type CoreModule, loadCore } from "./load";
 import { softwareDeviceKey } from "./seams/deviceKey";
+import { type Http, LOGOUT_FLOW_URL, LOGOUT_URL } from "./session";
 import { webRandom } from "./seams/random";
 import { memorySecrets } from "./seams/secrets";
 import { memoryStorage } from "./seams/storage";
@@ -244,4 +245,51 @@ export async function failure(p: Promise<unknown>): Promise<Error & { kind?: str
     return e as Error & { kind?: string; code?: string };
   }
   throw new Error("the promise resolved");
+}
+
+/**
+ * Kratos as the shell asks it to end a cookie's session (`session.ts`),
+ * answering as Kratos v26.2.0 was seen to: the logout flow is 200 with
+ * `logout_url` and `logout_token` and ends nothing, 401 `session_inactive`
+ * without a session; the logout with the flow's token is 204 and the
+ * session is over, 403 with another token, 401 without a session. A
+ * request that sends no cookies has no session. `setDown` takes it away:
+ * a status a proxy answers with nobody behind it, or `"offline"`, no
+ * answer at all. `asked` is every request, in order.
+ */
+export function kratosModel(signedIn = true): { http: Http; readonly asked: string[]; readonly signedIn: boolean; setDown(down: number | "offline" | undefined): void } {
+  const token = "ory_lo_model";
+  const asked: string[] = [];
+  let down: number | "offline" | undefined;
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const inactive = () => json(401, { error: { id: "session_inactive", code: 401, status: "Unauthorized", reason: "No active session was found in this request." } });
+  const http: Http = async (input, init) => {
+    const url = new URL(String(input), ORIGIN);
+    asked.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
+    if (down === "offline") throw new TypeError("Failed to fetch");
+    if (down !== undefined) return new Response("", { status: down });
+    const session = signedIn && init?.credentials === "include";
+    if (url.pathname === LOGOUT_FLOW_URL) {
+      if (!session) return inactive();
+      return json(200, { logout_url: `${ORIGIN}${LOGOUT_URL}?token=${token}`, logout_token: token });
+    }
+    if (url.pathname === LOGOUT_URL) {
+      if (!url.searchParams.get("token")) return json(400, { error: { code: 400, status: "Bad Request", reason: "Please include a token in the URL query." } });
+      if (!session) return inactive();
+      if (url.searchParams.get("token") !== token) return json(403, { error: { code: 403, status: "Forbidden", reason: "Unable to log out because the logout token in the URL query does not match the session cookie." } });
+      signedIn = false;
+      return new Response(null, { status: 204 });
+    }
+    return json(404, { error: { code: 404, status: "Not Found" } });
+  };
+  return {
+    http,
+    asked,
+    get signedIn() {
+      return signedIn;
+    },
+    setDown: (value) => {
+      down = value;
+    },
+  };
 }

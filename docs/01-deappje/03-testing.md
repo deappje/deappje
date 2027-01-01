@@ -373,7 +373,14 @@ grows: a manifest and cells a test makes from a few fixture tiles)
   group from the list.
 - F86 invite: creating an invite shows the link and a QR that decodes to it.
 - F87 settings: editing the group's name and retention shows after a sync on the other
-  device; the device page shows the fingerprint and a QR; sign out returns to sign-in.
+  device; the device page shows the fingerprint and a QR; sign out returns to sign-in. In
+  the browser signing out is Kratos ending the cookie's session (a model of Kratos's logout
+  flow and logout in the test): with the sign-in service out of reach, or answering 503, the
+  page says signing out did not work, the person is still signed in and nothing left the
+  page; once it answers, the session is over by the flow's token, then the core's, and the
+  page is loaded again from `/`. A browser that is not remembered is still a device while
+  Kratos is out of reach (F78), and a deleted account's session is ended with it, or said to
+  be left (F79).
 - F88 media: picking an image makes a photo whose thumbnail is at most 64 KiB and whose
   `full` slot holds the image resized to the upload quality (the resize is a unit test over
   a fixed image; the picker itself is the platform's and is not driven).
