@@ -3,3 +3,5 @@ target/
 node_modules/
 rendered-manifests.yaml
 .DS_Store
+# A person's own provisioning profile for a device build (ios/BUILD.bazel).
+ios/device.mobileprovision

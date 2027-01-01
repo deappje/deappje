@@ -3,14 +3,41 @@
 # builds it, `bazel test --//:apps //ios/...` runs every test under here on
 # the simulator; without the flag everything here is skipped. A device
 # build is a provisioning profile and signing away (ios/README.md).
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_apple//apple:ios.bzl", "ios_application")
 load("//ios:defs.bzl", "IOS_ONLY", "MINIMUM_OS_VERSION")
+
+# A build for a real phone: `bazel build --//:apps --//ios:device
+# --ios_multi_cpus=arm64 //ios:app`. rules_apple signs a device build with
+# a provisioning profile and refuses one without. The profile is a person's
+# own (their team, their phones), so it is not in the repository: it is the
+# file ios/device.mobileprovision, which .gitignore leaves out, and
+# ios/README.md says where it comes from. With the flag off, which is every
+# build of the workflows, nothing here asks for that file.
+bool_flag(
+    name = "device",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "device_on",
+    flag_values = {":device": "True"},
+)
 
 ios_application(
     name = "app",
     bundle_id = "nl.deappje.app",
     bundle_name = "deappje",
-    entitlements = "app.entitlements",
+    # The simulator's entitlements carry a placeholder team prefix; a device
+    # build takes the team's own from its profile.
+    entitlements = select({
+        ":device_on": "device.entitlements",
+        "//conditions:default": "app.entitlements",
+    }),
+    provisioning_profile = select({
+        ":device_on": "device.mobileprovision",
+        "//conditions:default": None,
+    }),
     families = [
         "iphone",
         "ipad",

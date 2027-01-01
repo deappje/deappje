@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- A device build's entitlements (`--//ios:device`, ios/BUILD.bazel).
+     rules_apple replaces $(AppIdentifierPrefix) with the team prefix of the
+     provisioning profile, so the application identifier and the Keychain
+     group are the ones the profile allows. No aps-environment: a profile
+     of a free Apple ID cannot carry it, so no push arrives on such a build
+     (ios/README.md, "No push arrives yet"). -->
+<dict>
+	<key>application-identifier</key>
+	<string>$(AppIdentifierPrefix)nl.deappje.app</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)nl.deappje.app</string>
+	</array>
+</dict>
+</plist>
