@@ -54,7 +54,7 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 |---|---|---|---|
 | Create group, invite by link/code, accept | include | code with expiry, max uses and the joiner's role; no admin approval of joins | Load-bearing. Approval of join requests was not asked for; an admin controls exposure through max uses and revocation. |
 | Leave group, remove member (admin) | include | triggers key rotation | Load-bearing. |
-| Subgroups (members ⊆ parent, own key) | include | since round 20 (2026-10-29): `AddMemberRequest` adds a parent member directly, no invite and no tap, the adder's device wrapping the subgroup keys for the devices that hold the parent's key; `group_profile.kind` renders a subgroup as a side chat or a full group | Requested; cheap once groups exist. A chat without one person (a present) is a subgroup: a key boundary is the only thing that hides it, and the subgroup's expenses and photos are hidden with it. |
+| Subgroups (members ⊆ parent, own key) | include | since round 20 (2026-10-29): `AddMemberRequest` adds a parent member directly, no invite and no tap, the adder's device wrapping the subgroup keys for the devices that hold the parent's key (under that key, since 2027-01-01, when a holder's answering a subgroup's key request without a tap went: the request is a person's to approve); `group_profile.kind` renders a subgroup as a side chat or a full group | Requested; cheap once groups exist. A chat without one person (a present) is a subgroup: a key boundary is the only thing that hides it, and the subgroup's expenses and photos are hidden with it. |
 | Roles: admin, member, viewer | include | viewer reads only: the server refuses its pushes to the log and its approval of other users' devices; it may answer history requests and re-upload files, which is serving, not writing; invites carry the role; admins change it | Round 9 (2026-10-26). A read-only member is one role check in two handlers. |
 | Group deletion | include | a `group_purge` processing object in `group` drives the purge of relay, storage and device until each reports nothing left; subgroups are purged first | Round 1. A purge must finish, so it is driven by a reconciler with direct requests, not an event. |
 | Data export | include | client-side: everything the device holds, bundled on the device | Round 1. No server work: the server cannot produce a readable export. |
@@ -66,7 +66,7 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 | Feature | Decision | Note | Rationale |
 |---|---|---|---|
 | Device registration with public key | include | | Required for key wrapping. |
-| Key request from a new device, approved by a person | include | three ways to verify the requesting device's key, all ending in a tap on a holder device: through an invite (the link carries a secret in its URL fragment, never sent to the server; the request carries an HMAC of the device key under it, so a remote join verifies itself), by QR scan in the same room (own devices), or by comparing the code over a channel the two people trust. Never silently. Rotation wraps only for devices that already hold a key. | Round 4. Automatic fulfilment would let a server that inserted a device row obtain the group key, and a silent same-user approval would let it do so under the victim's own user id; with a scan the server never seeds trust, it only relays it. Costs one scan per new device. |
+| Key request from a new device, approved by a person | include | the requesting device's key is verified, and its keys are sealed under a secret it shares with the holder, in one of three ways: through an invite (the link carries a secret in its URL fragment, never sent to the server; the request carries an HMAC of the device key under it, so a remote join verifies itself, and a tap approves it), by its pairing code, scanned in the same room or pasted (own devices; the code carries a secret of the device since 2027-01-01), or, for a subgroup, by a tap on a device in the parent group, under the parent's key. Comparing the code by eye no longer hands over keys by itself (2027-01-01): it proves nothing to the device that asks. Never silently. Rotation wraps only for devices that already hold a key, and only they can open it. | Round 4. Automatic fulfilment would let a server that inserted a device row obtain the group key, and a silent same-user approval would let it do so under the victim's own user id; with a scan the server never seeds trust, it only relays it. Costs one scan per new device. |
 | Key rotation on removal | include | | Cheap; closes the ex-member hole. |
 | Push tokens (APNs, FCM) | include | silent push on group head advance | Replaces polling. |
 | Key backup / recovery without another member | exclude | | Rejoin via another member's device is the chosen path. |
@@ -243,7 +243,14 @@ the Map, the group's recommendations and its members' live positions; a position
 of its own (81) a phone writes for a set time, at most once a minute and only after moving,
 pushed quiet so that it wakes nobody, which is one field on the relay's push. The same day
 settled what the three shells write alike, where their first passes had differed: the upload
-qualities, and an all-day event's end as the midnight after its last day.
+qualities, and an all-day event's end as the midnight after its last day. 2027-01-01, after
+the security review of the day before: the key exchange no longer rests on the server's
+answers. A wrap is sealed under a secret its two devices held before (`02-device.md`, "Key
+exchange protocol"), an approval is of what the screen showed, a subgroup's key request waits
+for a person, a device that came through no link is approved by its pairing code and not by
+a comparison of codes, and the rotation follows a removed device and a generation whose
+minter left. What that review found and is not closed is listed in `02-device.md`,
+"Implementation record, 2027-01-01".
 
 ## Status
 

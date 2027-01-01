@@ -62,15 +62,18 @@ for another device and hands it back.
 - **Also**: `DeviceLeftGroup` to `relay` whenever a device loses its keys for a group, so a
   gone device is no longer a candidate for history requests.
 - **Trust rule**: the server never seeds trust. A device holds a group's keys only because a
-  person on a device that already holds them approved its key request, by scanning the new
-  device's fingerprint QR or comparing the code. That includes the user's own new devices: a
-  silent same-user approval would let a server-inserted row under the victim's user id obtain
-  keys from the victim's own phone. A rotation wraps the new key only for devices that
-  hold the previous one. So a device row the server inserted on its own never receives a key: no
-  human sees it, and `ListDevicesRequest` for a group lists only key holders. The approver sees
-  the requesting device's platform and the fingerprint of its public key, which the requester
-  reads off their own screen. The exchange itself is HPKE Auth mode over X25519 (`02-device.md`),
-  and clients pin peer device keys.
+  person on a device that already holds them approved its key request: through the invite it
+  came by, by scanning or pasting the new device's pairing code, or, for a subgroup, by a tap
+  on a device in the parent group. That includes the user's own new devices: a silent
+  same-user approval would let a server-inserted row under the victim's user id obtain keys
+  from the victim's own phone. A rotation wraps the new key only for devices that hold the
+  previous one. The approver sees the requesting device's platform and the fingerprint of its
+  public key, which the requester reads off their own screen. The exchange itself is HPKE
+  over X25519 (`02-device.md`), and since 2027-01-01 every wrap is sealed in AuthPSK mode
+  under a secret the two devices held before (the previous generation, the invite's secret,
+  the pairing code's, the parent's key): a device row the server inserted on its own opens no
+  wrap, and a wrap the server made is taken by nobody, whatever its lists say. Clients pin
+  peer device keys.
 - **External**: APNs and FCM, `send_apns` and `send_fcm`, strategy `idempotent`: the only push the
   server sends is a silent "group X advanced" or "key request pending" wake-up, and a duplicate is
   harmless. Directive §6.

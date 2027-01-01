@@ -158,8 +158,10 @@ device to see something syncs it first.
 - F06 create: `createGroup` makes the group, its profile singleton (`groupProfileId`), the
   creator an admin holding key 1; `listGroups` shows it with `holds_keys`.
 - F07 join by invite: A `createInvite`, B `join(link)`; A's `pendingKeyRequests` shows B with
-  `invite_verified` true and B's fingerprint; A approves; B syncs, `keys_received`, reads A's
-  post.
+  `invite_verified` true, `needs_pairing` false and B's fingerprint; A approves with what the
+  screen showed (`approveKeyRequest(request, device, fingerprint, invite_verified)`); B syncs,
+  `keys_received`, reads A's post. Another fingerprint than the request carries is refused
+  `changed`, and a second approval `gone` (2027-01-01).
 - F08 roles: a viewer's `createObject` is refused with `forbidden` before anything enters the
   outbox (the core knows the caller's role from `listGroups`, `GroupView.role`); after
   `setMemberRole(member)` and a sync the same write lands.
@@ -170,29 +172,81 @@ device to see something syncs it first.
 - F11 members: `listMembers` carries every member with role and joined time, in a stable order.
 - F12 profile: two admins edit different fields of the group profile offline; both edits
   survive the sync (field-level rebase); the same field goes to the later push.
-- F51 subgroup trust is parent trust: A makes a subgroup and `addMember`s B; B's device,
-  which holds the parent's key, holds the subgroup's at its next sync with no request and no
-  approval (`pendingKeyRequests` on A stays empty). B's second device, approved into the
-  parent later, asks for the subgroup's keys at its sync, and the next holder's `sync`
-  answers it without a tap. C, added by B (whose device did not mint the subgroup's key),
-  asks, and A's `pendingKeyRequests` answers the request there and lists nothing. A device
-  that holds no key of the parent waits for a person in both groups; once approved into the
-  parent the subgroup follows by itself. A request carrying another key than the one pinned
-  for its device is never answered. A viewer of the subgroup answers nobody else's device.
-  After a rotation in the subgroup `addMember` publishes nothing (no device is left with
-  one generation of two): the device asks, a holder answers with every generation, and it
-  reads what was written under each.
+- F51 subgroup trust is parent trust (as of 2027-01-01, when the answer without a person
+  went): A makes a subgroup and `addMember`s B; B's device, which holds the parent's key,
+  holds the subgroup's at its next sync with no request and no approval (`pendingKeyRequests`
+  on A stays empty), the wrap sealed under the parent's key. B's second device, which joins
+  the parent later, asks for the keys of both, and no sync answers either. The parent's
+  request `needs_pairing` (a tap is refused `needs_pairing`); the subgroup's is approved by a
+  tap, and the device still holds nothing, because its wrap is sealed under the parent's key
+  (its sync says `NoKey` for the subgroup); paired into the parent by its code, it opens
+  both. C, added by B (whose device did not mint the subgroup's key), asks, A's
+  `pendingKeyRequests` lists the request and answers nothing, and a tap hands it over. A
+  viewer of the subgroup answers nobody else's device (`failed`, `permission_denied`). After
+  a rotation in the subgroup `addMember` publishes nothing (no device is left with one
+  generation of two): the device asks, a holder's person approves, every generation goes
+  out, and it reads what was written under each.
 - F53 rotation after a member is gone: C `leaveGroup`s; no screen rotates. The next holder to
   `sync` reports the group in `keys_rotated`, once; what it writes after is under the next
   key generation; the other holder's sync has `keys_received` for the group and rotates
   nothing. After the next departure whoever syncs first rotates and the other does not. An
   admin's `removeMember` followed by `rotateKeys` is one rotation; `removeDevice` of one's
-  own device brings none; a joiner brings none; the device knows across a restart who was
-  there under the latest key.
+  own device brings one, at the next sync of a holder that saw it hold the key (2027-01-01:
+  the device that went still has every key it held), and the server pushes `rotate` for it;
+  a joiner brings none; the device knows across a restart who was there under the latest
+  key.
+
+**A server that lies** (2027-01-01; the core's own suite, `core/src/facade/hostile_tests.rs`,
+over the models' hostile calls: `plant_device`, `plant_wrap`, `plant_request`,
+`swap_request_device`, `swap_public_key`, `wraps_for`, `lie_parent`, `hide_member`. They are
+not in the bindings, so a shell tests the refusals on their wording.)
+- F100 a made-up parent: the server names a parent for a group A holds (another group, the
+  group itself), makes up a request from a device of its own and lists that device among the
+  "parent's" holders. No `sync` and no `pendingKeyRequests` answers it, it is listed with
+  `needs_pairing`, a tap is refused, and nothing is wrapped. In a real subgroup the server's
+  device, listed as a member's on the parent, is wrapped for by `addMember` and by a tap, and
+  opens neither wrap.
+- F101 the tap: between the list and the tap the server puts its own device, or another key,
+  under the request's id: `changed`, nothing wrapped, the request still open. Another verdict
+  of the invite or another fingerprint than shown is `changed` too; an unknown request
+  `gone`; an outage `failed`. As shown, it goes, sealed under the invite's secret.
+- F102 a staged generation: the server seals a key of its own as generation 2 for every
+  holder from a device it made up, in every form it can make (the first format, and each
+  binding under secrets it guesses): no holder takes it, none pins that device, and both go
+  on writing under generation 1. It leaves a member out of `ListMembers` and adds its device
+  to `ListDevices`: the rotation it provoked wraps for that device, which cannot open it.
+- F103 a first key: the server answers a joiner's request itself, and the request of a device
+  that shows a pairing code: neither takes the key, the joiner's sync says `NoKey` and it
+  writes nothing. A code with the right key hash and another secret approves, and the device
+  takes none of what was wrapped.
+- F104 before the second format: a store with keys, pins and no `v` record is opened, reads
+  what it held, and takes a first-format wrap of a generation it had not fetched from a
+  device it had pinned; the same from a device the server names now is refused, and a new
+  store vouches for nobody.
+- F105 the rotation: C mints generation 2 and is removed before anyone syncs: the next holder
+  to sync receives it and rotates, the other receives both and mints none. A member who
+  leaves after a generation was minted, before a holder that did not mint it has synced:
+  that holder rotates. C takes the next two key ids with wraps that are no key, and D leaves:
+  the sync reports the rotation refused (`failed_precondition`) at every sync, names no
+  rotation, `rotateKeys` fails, writes stay under generation 1; once C is removed the
+  rotation goes through.
+- F106 history: a viewer's sync serves no history request and fails nothing, the request
+  stays for a holder that writes. A new device whose only other holder is a viewer's does
+  not wait on a request nobody may answer: it holds the group from the window and writes.
+- F107 a generation that gave way: C publishes generation 2 for A only and is removed; B,
+  which never had it, rotates and the server lets B's take the id; A takes the new key at its
+  next sync, mints nothing, still reads what it wrote under the first (after a restart too),
+  and the two read each other again.
+- F108 a file the bucket holds: an attached file whose bytes are in the bucket already is
+  uploaded at the next sync and its write goes; another file under the key refuses the
+  write (`writes_refused`); a second `uploadFile` into a slot is `already_exists`.
 
 **A second device, history and the window**
 - F13 own device: A2 signs in as A's user, registers, syncs; A's `pendingKeyRequests` shows it
-  with `invite_verified` absent (no invite) and its fingerprint; A approves; A2 holds every row.
+  with `invite_verified` absent (no invite), `needs_pairing` true and its fingerprint. A tap
+  is refused `needs_pairing` and hands over nothing (2027-01-01: nothing is shared with it
+  that its keys could be sealed under); A approves it by its pairing code
+  (`approvePairing(pairingCode())`); A2 holds every row.
 - F14 catch-up after eviction: A posts, every device syncs, `advance(window + 1h)` and `sweep`
   empty the server; B joins; A syncs (serves history); B becomes a holder with every post.
 - F15 no wake-up: the same with no `historyReady` call at all: B's next sync completes.
@@ -252,7 +306,10 @@ edit where the strategy allows, delete, and the other device sees each step)
   history; `supplyFile` with other bytes fails `crypto`, with the file's bytes answers true
   and the bucket has the file again; a second `supplyFile` answers false and sends nothing.
   B's next `sync` has the object in `files_answered` with `restored` true, once, and the same
-  reference downloads. A viewer supplies too; the request survives the requester's restart.
+  reference downloads. A viewer supplies nothing (2027-01-01: the relay takes an answer only
+  from a role that writes): its sync names no file in `files_wanted`, `supplyFile` is
+  `forbidden`, and the request stands until a member answers it; it survives the requester's
+  restart.
   An object that names no file is `invalid`, one not held or never pushed `unknown`. With
   nobody answering, `advance` past the window and `sweep()`: the requester's sync answers
   `restored` false. In a group no other device holds `requestFile` answers false.
@@ -346,7 +403,9 @@ grows: a manifest and cells a test makes from a few fixture tiles)
 - F61 groups: create shows the new group; join by link shows the group without keys and the
   waiting state.
 - F62 approvals: a pending request shows the fingerprint and whether the invite vouches for
-  it; approving removes it.
+  it; approving removes it. A device of one's own, which no invite vouches for, is listed
+  with its fingerprint and offers no tap (or a tap that says to pair it); its pairing code
+  approves it.
 - F63 timeline: posts newest first; compose adds one; edit and delete on own posts only.
 - F64 sync indicator: an outage shows the offline state and clears when the server is back.
 - F65 sections: a group's screen offers Timeline, Chat, Photos, Lists, Notes, Calendar, Polls,
@@ -447,8 +506,10 @@ it once it shows it and asserts what the call answers, never a number of its own
   with the bytes of the avatar and the thumbnail. The other device's `data.json` has the same
   objects. `exportAll()` holds every group the device has a key of, a subgroup named under its
   parent; a group it holds nothing of is refused with `no_key`.
-- F77 pairing: A2 signs in and registers; `pairingCode()` is `deappje://pair/<device>/<hash>`
-  and the same at every call. Scanned before A2 has synced, `approvePairing(text)` on A fails
+- F77 pairing: A2 signs in and registers; `pairingCode()` is
+  `deappje://pair/<device>/<hash>/<secret>`, the same at every call and after a restart, the
+  secret the device's own; a code without a secret is `not_a_code`. The wraps a scan makes
+  are bound to the code's secret. Scanned before A2 has synced, `approvePairing(text)` on A fails
   `no_request`. After A2's sync one scan approves its requests in both of A's groups and
   answers them (fingerprint as A2 shows it), A2's next sync has `keys_received` for both, a
   second scan fails `no_request`, and text that is no code fails `not_a_code`. With another

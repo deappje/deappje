@@ -56,30 +56,63 @@ Unique `(group_id, device_id)`: a row is an open request, a repeat from the same
 it, and fulfilment deletes it. A request is created by a device whose user is a
 member but which holds no key; every device that holds a key for the group is pushed. Fulfilment
 is a human act: the holder's client shows the requesting user, platform and the fingerprint of
-the requesting device's public key (the requester reads it off their own screen), and a tap
-wraps the keys and calls `FulfilKeyRequestRequest`. Three ways the holder's client verifies the
-requesting device's public key before the tap, in order of how often they happen:
+the requesting device's public key (the requester reads it off their own screen), and a person
+has the keys wrapped and `FulfilKeyRequestRequest` called.
 
-1. **Through an invite** (remote, the normal join and the rejoin after a lost phone). The invite
-   link carries a secret in its URL fragment that the server never sees. The joiner's device
-   attaches `invite_tag = HMAC-SHA256(secret, its public key)` to the request. The device that
-   created the invite (or any device it shared the secret with inside the group, as an encrypted
-   `invite_secret` object) recomputes the tag; a match proves the request came through that link
-   and that the key is the one the joining device holds. A server cannot forge it.
-2. **By QR scan** (same room: a user's own new device, a friend sitting next to them). The
-   requesting device shows a QR whose text is `deappje://pair/<device id>/<SHA-256 of its public
-   key, 64 hex>` (the core's `pairingCode`); the holder scans it and the core approves that
-   device's pending requests whose public key hashes to it (`approvePairing`), refusing a
-   mismatch. The whole hash, not the short fingerprint, so a swapped key is caught on 256 bits;
-   the fingerprint a person reads is the start of the same hash.
-3. **By comparing the code** over a channel the two people trust, as the fallback. Until compared
-   the holder's client marks the device unverified and does not wrap.
+Since 2027-01-01 an approval does two things, and needs something for each. It verifies the
+requesting device's public key to the holder, and it hands over keys the requesting device can
+take for real: every wrap is sealed under a secret the two devices shared before it was made
+and the server never had ("Key exchange protocol" below), so the device that asked opens its
+first key only from someone who holds that secret. The ways a person approves, in order of how
+often they happen:
 
-There is no silent path, not even for the same user's devices: a server could insert a device row
-under the victim's own user id and the victim's phone would wrap for it. The server cannot tell a
-verified tap from automation; what it enforces is the trust rule below, and what the clients
-enforce is that nothing is wrapped for a device whose key a person did not verify one of these
-three ways.
+1. **Through an invite** (remote, the normal join and the rejoin after a lost phone; also a
+   member's further device, which opens a link of a group they are in already: the server
+   changes nothing and the request carries the tag). The invite link carries a secret in its
+   URL fragment that the server never sees. The joiner's device attaches `invite_tag =
+   HMAC-SHA256(secret, its public key)` to the request and keeps the secret until its keys are
+   there. The device that created the invite (or any device that holds the secret, which is an
+   encrypted `invite_secret` object of the group) recomputes the tag; a match proves the
+   request came through that link and that the key is the one the joining device holds. A tap
+   approves it, and the wraps are sealed under the invite's secret. A server cannot forge the
+   tag, and a wrap it makes is opened by nobody.
+2. **By the pairing code** (same room: a user's own new device, a friend sitting next to
+   them). The requesting device shows a QR whose text is `deappje://pair/<device id>/<SHA-256
+   of its public key, 64 hex>/<its pairing secret, 64 hex>` (the core's `pairingCode`); the
+   holder scans it, or takes it as pasted text, and the core approves that device's pending
+   requests whose public key hashes to it (`approvePairing`), refusing a mismatch, and seals
+   the wraps under the secret the code carries. The whole hash, not the short fingerprint, so
+   a swapped key is caught on 256 bits; the fingerprint a person reads is the start of the
+   same hash. The secret is 32 bytes of the device's own, kept for as long as it is registered.
+   The code is therefore to be read off the device's screen, or passed along where nobody else
+   reads it: whoever has read it and controls the server could hand that device a first key
+   of their own making. It gives nobody a key of a group.
+3. **A subgroup's request, by a tap**, from a device in the parent group: the wraps are sealed
+   under the parent's key (below, "Subgroup trust is parent trust"), and the person compares
+   the code as before.
+
+**Comparing the code by eye and tapping no longer hands over keys where nothing else is
+shared** (a top-level group, no invite this device can check). The comparison proves the asking
+device to the holder and nothing to the asking device, which would have to take its first key
+from whichever device the server says approved it: a server that answered the request itself
+would be believed. The core refuses that tap (`ApprovalError::NeedsPairing`,
+`PendingRequestView.needs_pairing`), and the device is approved by its pairing code, or by
+opening an invite link. The fingerprint still stands on both screens: it says which device
+asks.
+
+**What is approved is what the screen showed.** The list of requests is the server's answer,
+and so is the request when the tap comes. The shell hands `approveKeyRequest` back the device,
+the fingerprint and the invite's verdict it displayed, the core reads the request again and
+wraps only when it still names that device with that key and the invite still vouches as
+shown; otherwise `ApprovalError::Changed` and nothing is wrapped. Before 2027-01-01 the tap
+carried the request's id alone, and a server that put its own device under that id between
+the list and the tap was handed every generation of the group's key.
+
+There is no silent path, not even for the same user's devices, and since 2027-01-01 not for a
+subgroup's request either: a server could insert a device row under the victim's own user id
+and the victim's phone would wrap for it. The server cannot tell a verified tap from
+automation; what it enforces is the trust rule below, and what the clients enforce is that
+nothing is wrapped without a person, and nothing that a device the server made up could open.
 
 The browser is one of these devices: it pairs by showing the QR after Sign in with Basable
 (round 17; the pairing scan is the only one). Without "remember this browser" its device key and
@@ -91,18 +124,40 @@ the session token it gets back is what `RegisterDeviceRequest` and every later c
 
 The server never seeds trust. A device holds a group's keys only through fulfilment by a device
 that already holds them; a rotation wraps the new key only for devices that hold the previous
-one (`ListDevicesRequest` for a group lists key holders, nothing else). A device row the server
-inserted on its own therefore never receives a key: it appears in no list a wrapping client
-reads, and no person approves it. The first device in a group is the creator's, which mints key
-1 and wraps it for itself.
+one. The first device in a group is the creator's, which mints key 1 and wraps it for itself.
 
-**Subgroup trust is parent trust.** A device that holds the parent's key was verified by a person
-when it joined the parent, so a subgroup needs no second verification: the device that adds a
-member (`AddMemberRequest`, `02-group.md`) lists that user's holder devices on the parent
-(`ListDevicesRequest`) and publishes the subgroup's keys wrapped for each of them at once, and a
-holder's client fulfils a subgroup key request from a device that holds the parent's key without
-a tap. The server checks nothing new: the wraps go through `PublishWrappedKeysRequest` under its
-membership rule, and the "no silent path" rule above stays for top-level groups.
+Until 2027-01-01 that rested on the server's own answers: `ListDevicesRequest` names the
+devices a rotation wraps for, `GetWrappedKeysRequest` hands over the wraps and the public key
+of whoever made them, and a device pinned an unknown key the first time it saw one. A server
+that listed a device of its own among a group's holders was wrapped the next generation, and
+one that sealed a key of its own for every holder, from a device it made up, had that key
+taken as the group's next (the security review of 2026-12-31). Now the rule is held by the
+wrap itself: it is sealed under a secret the wrapping and the receiving device both held
+before, so a device the server names opens nothing, and a wrap the server makes is opened by
+nobody. What the server says still decides who is *asked* (which devices a rotation wraps
+for, which requests a holder is shown); it no longer decides who can *read*.
+
+**Subgroup trust is parent trust.** A device that holds the parent's key was verified by a
+person when it joined the parent, so a subgroup's keys go out sealed under the parent's key:
+only a device that holds it opens them. The device that adds a member (`AddMemberRequest`,
+`02-group.md`) lists that user's holder devices on the parent (`ListDevicesRequest`) and
+publishes the subgroup's key wrapped for each of them at once; a device the server lists
+there that holds no key of the parent has a wrap it cannot open. A subgroup key request is
+approved by a person with a tap, and its wraps are sealed the same way. The parent is the one
+the device first heard the subgroup to have (the one it asked for, on the device that made
+it): a group whose key a device holds takes no parent on the server's later word, and no
+group is its own.
+
+Until 2027-01-01 a holder's client also answered a subgroup's request **without a person**,
+at every sync, when the server listed the asking device among the parent's holders. The
+parent, the request and that list were all the server's answers, so a server could name any
+group a device held as the "parent" of another, make up a request from a device of its own,
+list that device as a holder, and be handed every generation of the key. That path is gone.
+It can come back once the parent and the parent's device set are read from data sealed under
+the parent's key; until then the convenience lost is this: a member's further device that
+joins the parent later, and a member added to a subgroup by someone whose device did not mint
+its key (or after the subgroup's first rotation), wait for a holder's person to tap, where
+before the next holder's sync answered them.
 
 ## Key exchange protocol (client core; the server relays bytes)
 
@@ -112,18 +167,82 @@ membership rule, and the "no silent path" rule above stays for top-level groups.
 | group key | 32 random bytes per `(group_id, key_id)`, minted on a member's device | XChaCha20-Poly1305 for object values, random 24-byte nonce, associated data = `group_id`, `id` and the value's plaintext header (`type`, `schema_version`, `key_id`) so nobody can re-label a ciphertext |
 | blob key | 32 random bytes per file, stored with the file's slot, hash and size inside the owning object's value | XChaCha20-Poly1305 over the file; unchanged by rotation, so a holder re-uploads the same bytes to the same key |
 
-A wrap (`wrapped_key.wrapped`) is HPKE (RFC 9180) in **Auth mode**: DHKEM(X25519, HKDF-SHA256),
-HKDF-SHA256, ChaCha20-Poly1305, sender = the wrapping device's static key, recipient = the target
-device's public key, `info` = `group_id ‖ key_id ‖ device_id ‖ wrapped_by_device`. Auth mode
-makes the recipient verify which device produced the wrap, matching `wrapped_by_device`. A new
-holder receives one wrap per `key_id`, so a new member gets the full history.
+A wrap (`wrapped_key.wrapped`) is HPKE (RFC 9180) with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256
+and ChaCha20-Poly1305, sender = the wrapping device's static key, recipient = the target
+device's public key. A new holder receives one wrap per `key_id`, so a new member gets the
+full history.
+
+**The second wrap format (2027-01-01): a wrap is bound.** It is sealed in HPKE's **AuthPSK
+mode**: the sender's static key as before, and a pre-shared key both devices derive from a
+secret they held before the wrap was made. Without that secret nobody opens the wrap and
+nobody makes one that opens, whatever device keys they hold. Which secret is the wrap's
+**binding**, said in its first bytes:
+
+```text
+wrapped   = 0x02 ‖ kind ‖ what the kind names ‖ enc (32) ‖ ciphertext
+  kind 0  own      (nothing)                              Auth mode, no pre-shared key
+  kind 1  chain    base key id (4, big-endian)            an earlier generation of this group
+  kind 2  invite   invite id (16)                         the secret of that invite link
+  kind 3  pairing  (nothing)                              the receiving device's pairing secret
+  kind 4  parent   parent group id (16) ‖ key id (4)      that generation of the parent's key
+plaintext = group key (32) ‖ roster (16 per user)
+info      = "deappje wrap 2" ‖ group_id ‖ key_id ‖ device_id ‖ wrapped_by_device
+aad       = psk_id = every byte before enc
+psk       = HKDF-SHA256(ikm = the secret, info = label ‖ what the kind names ‖ group_id ‖ device_id)
+            labels: "deappje wrap 2 chain", "… invite", "… pairing", "… parent"
+```
+
+| Binding | Made by | Opened by a device that |
+|---|---|---|
+| `chain` | a rotation, for every holder the server lists, bound to the newest generation the rotating device holds | holds that base generation. A device that never held a key of the group neither makes nor opens the next one. |
+| `invite` | a tap on a request whose invite tag verifies | joined through that link and still keeps its secret (until the group's first keys are there) |
+| `pairing` | `approvePairing`, with the secret in the scanned code | showed that code |
+| `parent` | `addMember` on a subgroup, and a tap on a subgroup's request | holds that generation of the key of the parent it knows the subgroup to have |
+| `own` | a device for itself (generation 1 of a group it makes) | is that device: its own key is the proof, and it uses the key it holds, never the one the server hands back |
+
+The head is the AEAD's associated data and the pre-shared key's id, so a wrap cannot be given
+another head, and the pre-shared key is derived for one group and one receiving device, so a
+secret makes a different key wherever it is used. The **roster** is what the wrapping device
+says about the key: the users who have held it as far as it knows (the members it minted it
+for; for a hand-over, who its own record names). It is what lets a receiving device see that
+someone who had the key is gone ("Key rotation"). A wrap bound to a key that arrives in the
+same answer (the generation before it, the parent's) is opened once that key is in, whatever
+order the server lists them in; one bound to nothing the device holds is not opened and is
+tried again at the next sync.
+
+Why this and not a signature or a roster in the log: both ends already hold exactly the
+secret that defines who may read (the previous generation, the invite's secret, the parent's
+key), the primitives are the ones in the tree (the core's own HPKE, checked against the
+`hpke` crate in both modes; `hkdf`), and nothing changes on the wire: `wrapped` is bytes to
+the server. The invite's secret is 16 bytes, less than the 32 RFC 9180 asks of a pre-shared
+key; it is an HKDF input here and 128 bits of it are out of reach all the same.
+
+**The first format** (80 bytes: `enc ‖ ciphertext`, HPKE Auth mode, `info` = `group_id ‖
+key_id ‖ device_id ‖ wrapped_by_device`, nothing shared) is what every wrap was before
+2027-01-01. It proves which device key sealed it and nothing about that device, which is the
+hole. It is told apart by its length and still opened in two cases, neither of which a server
+can stage: a wrap a device made for itself, and a wrap from a device whose key this device
+had **pinned before it first ran a core that binds its wraps** (the set is written once, at
+that first open, under `v`, and never grows). So a group made before the change opens as it
+did, and a generation published before the change still reaches a device that had not fetched
+it. No device makes a wrap in the first format any more, so a device running an older core
+cannot open what a newer one wraps: every device updates.
 
 Trust in the client core: the fingerprint shown at approval is SHA-256 of the device public key
-as a short code; a device **pins** the public key of every device it has wrapped for or received
-from, and a different key under a known device id is refused and surfaced (a changed safety
-number), which is what stops a server from swapping a holder's public key before a rotation.
-Kratos sessions authorise API calls and carry no key material. Crates: `hpke`,
-`chacha20poly1305`, both wasm-capable.
+as a short code; a device **pins** the public key of every device it has wrapped for, and of
+every device a wrap from which it has opened, and a different key under a known device id is
+refused and surfaced (a changed safety number). A device whose wrap did not open is not
+pinned: it proved nothing. Kratos sessions authorise API calls and carry no key material.
+Crates: the core's own HPKE over `x25519-dalek`, `hkdf` and `chacha20poly1305` (the `hpke`
+crate is its test oracle), all wasm-capable.
+
+**What the bound wrap does not close.** The secret proves that the other end held an earlier
+key, the link or the parent's key; it does not prove that it is still a member. A server that
+works together with someone who did hold such a secret (a removed member, whose device it
+keeps listing among the holders; a member of a parent group, whose device it lists as
+another member's) can still have a later generation wrapped for that person, or a key of
+that person's making taken. Who is a member, and whose a device is, remain the server's word
+until a roster of devices is sealed in the group itself.
 
 ## Key rotation
 
@@ -135,6 +254,35 @@ second insert a no-op per row, and since both batches wrap *different* keys unde
 the handler refuses a batch whose `key_id` already has rows from a different `wrapped_by_device`.
 The loser re-reads and adopts. Old objects stay under old key ids; the keyring on every device
 holds all of them.
+
+The client side, as it stands since 2027-01-01 (`core/src/facade/rotation.rs`):
+
+- **Who rotates.** A wake-up is a hurry-up and a browser gets none, so a device finds out by
+  itself at every sync. It keeps, for the generation it holds as the latest, the users who
+  have held it and the devices that have (`w/<group>`): the members it minted it for, or the
+  roster and the wrapping device of the wrap it received, and every member and holder device
+  it has seen since. When one of those users is no longer a member, or one of those devices
+  no longer among the holders, it mints the next generation. So the rotation follows a member
+  leaving or being removed, **a device taken off its owner's account** (it still has every
+  key it held, and may be the one that was lost), and a generation **minted by someone who
+  then left**, or minted while someone was still here who has left since: the wrap says who
+  it was for, so whichever holder syncs next rotates, not only the device that minted it.
+  Before, a device that received a generation it had kept no company with started its record
+  from who was there at that moment, and a generation published by a member just before their
+  removal was kept for good.
+- **A rotation that cannot be published is not done.** When the next key id is another
+  device's and its wrap cannot be opened here (a member published something that is no key,
+  or left this device out), the rotation tries the id after it, bound to the last generation
+  this device holds, which every holder of that one opens. When that is refused too, the sync
+  says so (`SyncReport.failures`, `rotateKeys` fails), records nothing, and tries again at
+  the next sync. Before, a refused rotation was taken for a finished one and never tried
+  again, and the group went on under a key the removed member held.
+- **A generation that gave way.** The server lets a generation whose publisher is gone give
+  way to another device's under the same id, when the new batch leaves no holder out
+  (`PublishWrappedKeysRequest`). A device that holds a key under that id sees a wrap from
+  another device than its key came from, opens it like any wrap, and when it holds another
+  key takes that one: what it seals from then on is under the key everyone holds. The key it
+  held before is kept for reading what was sealed under it (`k/<group>/<key id>/<n>`).
 
 ## Messages
 
@@ -228,6 +376,44 @@ What the code settled beyond the text above (`nanoservices/device`, 2026-10-30):
   list the holders to learn it; the pin rule above still applies to what it is handed (the
   client core, 2026-10-30).
 
+## Implementation record, 2027-01-01: the client core after the security review
+
+The review of 2026-12-31 (read, not run) found the key exchange resting on the server's
+answers in four places. What the core does now, and what is still open:
+
+- **Fixed: a subgroup's request answered without a person** on the server's word that its
+  device held the parent's key. Removed; see "Subgroup trust is parent trust".
+- **Fixed: an approval of whatever the server returned at the tap.** The tap is of what the
+  screen showed; see the `key_request` section.
+- **Fixed: generations accepted from, and wrapped for, any device the server names.** Wraps
+  are bound; see "Key exchange protocol". A device that held nothing is approved through an
+  invite, its pairing code or the parent's key, never by a comparison of codes alone.
+- **Fixed: the rotation skipped or blocked when the removed member published the latest
+  generation.** See "Key rotation".
+- **With the server's changes of the same day**: a viewer's device neither claims nor serves
+  history and is told of no file to put back (the relay takes an answer only from a role that
+  writes); a device that waits for history only viewers' devices hold stops waiting and holds
+  the group from what the window had; a file whose upload landed unseen is uploaded
+  (`already_exists` from `PresignUploadRequest`, checked against the bytes in the bucket).
+- **Open: deletions, order, the eviction floor and an object's version are not
+  authenticated.** A tombstone is a row with no value, a row's seq is the server's, and an
+  envelope binds neither a version nor what it replaces: a lying server can make member
+  devices drop, re-order or roll back what they hold (it reads nothing that way). Closing it
+  needs sealed tombstones and a version inside the value, which touches the server's model of
+  a delete (`02-relay.md`).
+- **Open: values carry no sender authentication.** Any key holder can seal a value under any
+  author's id. The relay now refuses history from a role that cannot write; a per-device
+  signature inside each value is the lasting answer.
+- **Open: who is a member and whose a device is** are the server's word ("What the bound wrap
+  does not close").
+- **Open: a device that holds wraps it cannot open cannot ask again.** `RequestGroupKeys`
+  refuses a device that holds any key row, so a device whose wraps were made by a device that
+  has since been removed (the server hands no public key for it), or were sealed under a
+  secret it no longer keeps, waits for good; its sync says `NoKey` for the group. Removing
+  the device from the account and registering it again is the way out today.
+- **Open: the browser keeps the device key and the group keys unwrapped in IndexedDB** when
+  it is remembered (`frontend/react`, the `DeviceKey` seam).
+
 ## Tests
 
 - Unit: rotation batch rule (same key id, different wrapper ⇒ refused); wrapped key for a
@@ -237,3 +423,10 @@ What the code settled beyond the text above (`nanoservices/device`, 2026-10-30):
 - Integration: `MemberRemoved` deletes exactly that user's rows and pushes every other device
   once; two racing `PublishWrappedKeysRequest`s for the same key id end with one wrapper.
 - `effecttest`: both push adapters, including ack loss.
+- Client core against a server that lies (`core/src/facade/hostile_tests.rs`, `03-testing.md`
+  F100 to F108; `core/src/keys.rs`, `core/src/keyring.rs`): a made-up parent and holder get no
+  key and no sync answers a request; a request swapped under its id between the list and the
+  tap is refused; a generation sealed by the server is taken by no holder and by no newcomer;
+  a device the server adds to the holders opens no rotation; a store from before the second
+  format still opens and takes what it had not fetched; a generation minted by a member who
+  left is rotated away, and a rotation that cannot be published is said and stays due.
