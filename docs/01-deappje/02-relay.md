@@ -237,7 +237,8 @@ unclaimed, plus claimed more than 5 minutes ago) and claims one:
 `claimed_at` older than 5 minutes) that records the device and the time; the first caller wins
 and the rest are answered `taken` (or `complete`, when the last push landed between the read and
 the update). The claimer itself claiming again, as after a lost answer, is answered `claimed`. A
-caller that is not a holder is refused. Only the claimer
+caller that is not a holder is refused, and so is a caller whose role does not write (a
+`viewer`; below). Only the claimer
 may then push, so one holder uploads, not every holder. A claimer that dies is replaced after 5
 minutes by whoever claims next, and the rows it already restored are skipped on the re-push.
 Client policy: a holder claims a one-object request only if it still has the file; the
@@ -255,9 +256,19 @@ After each call it records `through_seq` on the row (the last seq of the call; `
 complete one, whatever its last entry: the range may end in rows nobody holds) and, on the last
 call, `completed_at`, and sends `HistoryReady { request_id, requester_device, through_seq,
 complete }` to `device`, which wakes the requester. A call from a device that does not hold the
-claim, or for a request that is complete or no longer exists, is refused. Any role may answer:
-serving history is reading, not writing. An answer marked complete is complete: every holder
-holds the whole group, so what the claimer lacked no device has.
+claim, or for a request that is complete or no longer exists, is refused. **A `viewer` neither
+claims nor pushes** (2027-01-01; the role is asked at the claim and again at every push, so a
+claimer made a viewer meanwhile pushes nothing more). The first design let any role answer, as
+"serving what it holds, not writing". It is writing: the entries land in the log as the group's
+rows at the seqs the claimer names, every device that catches up applies them, and a value
+carries nothing that says who wrote it or that it ever was in the log, only that a key holder
+sealed it, which a viewer is. So a viewer could hand a joiner a tombstone for a post, an
+altered value or an object the group never had, and the joiner's own client would carry the
+deletes on as a member. The lasting answer is a signature of the writing device inside each
+value, checked against the author and the role by whoever applies it; until the core has one,
+history is answered by the roles that may write, and a group whose only holders are viewers
+waits for a writer's device like a group whose holders are offline. An answer marked complete
+is complete: every holder holds the whole group, so what the claimer lacked no device has.
 
 The requester pages the restored rows from its ack, which is below them, and acks as it goes;
 every other device's cursor is already past those numbers, so nobody else sees any traffic.
@@ -392,7 +403,8 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
   is refused; a history push is validated whole before anything is locked (oldest first,
   strictly ascending, inside the range, one object when the request names one, never above the
   head); `through_seq` is the last entry's seq (`to_seq` on complete). `unfillable`
-  answers with a nil id. Any role may answer history, as designed.
+  answers with a nil id. Any role may answer history, as designed. (Reversed 2027-01-01,
+  below.)
 - **A request outlives its completion** (2026-10-31): `complete` marks the row (`completed_at`,
   `through_seq = to_seq`) instead of deleting it, and `GetHistoryRequest` reads it, so the
   requester follows its request through the relay and the `history_ready` wake-up is a hurry-up
@@ -442,6 +454,14 @@ What the security review of 2027-01-01 changed:
   that told a caller an id existed in a group they were not in. `ObjectDeleted` already named
   the group, so `storage` deletes under the right prefix as before.
 
+- **History is answered by a role that may write** (`handlers::serves_history`, at
+  `ClaimHistory` and at every `PushHistory`; "History requests" has the reason). The holders a
+  request is announced to are still every device at or above the floor, viewers' included: the
+  relay does not keep roles, a viewer's device that wakes finds its claim refused
+  (`permission_denied`, which the core already takes as "not this device's"), and the request
+  stays open for the next holder. `unfillable` still means no other device is at the floor; a
+  group whose other holders are all viewers gets an open request that waits.
+
 ## Tests
 
 - Unit: CAS-on-seq acceptance matrix (no row, match, mismatch, the same three on a tombstone);
@@ -468,7 +488,9 @@ What the security review of 2027-01-01 changed:
   nobody registered, is refused at the ack (0 and above), the push, the history request, the
   claim and the history push, and no row is made; a bound device's calls ask `device` nothing;
   ids another group holds rows for are created, edited, deleted and restored in this group as
-  if the other did not exist, and the other group's rows stay as they were; the two migrations
+  if the other did not exist, and the other group's rows stay as they were; a viewer's claim
+  is refused and so is the push of a claimer made a viewer since, nothing of theirs is in the
+  log, and the request stays open for a holder that writes; the two migrations
   of 2027-01-01 apply over a database that holds rows, which are all still there after.
 - Property test: random interleavings of push/pull/ack/evict across N simulated devices, with
   history re-inserted by simulated holders and a device that falls behind starting over,

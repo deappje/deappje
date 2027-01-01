@@ -20,8 +20,9 @@ deletion.
 - **Invariants**: a user is in a group at most once; a member of a subgroup is a member of its
   parent (checked on accept and on `AddMemberRequest`, cascaded on leave/remove); only an admin removes members, sets roles
   or revokes invites; the creator is the first admin. Roles are `admin`, `member`, `viewer`; a
-  viewer holds keys and reads, and the server refuses its pushes to the log and its approval of
-  another user's device (a file is inert without an object, so uploads are not role-checked). `MembershipCheck` carries the role,
+  viewer holds keys and reads, and the server refuses its pushes to the log, its answers to
+  history requests (2027-01-01: a history push lands in the log) and its approval of another
+  user's device (a file is inert without an object, so uploads are not role-checked). `MembershipCheck` carries the role,
   so each of those is one comparison in the handler that cares.
 - **Processing object `group_purge`** (prefix `gpr`): created by `DeleteGroupRequest`, one per
   group being deleted. Its pass drives `relay`, `storage` and `device` to hold nothing of the

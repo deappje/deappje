@@ -996,3 +996,64 @@ async fn an_id_in_one_group_holds_nothing_in_another() {
     assert_eq!(page.entries[0].value.as_deref(), Some(&[1u8; 4][..]), "g's bytes, not the squatter's");
     fx.finish().await;
 }
+
+// --- serving history is writing ---
+
+#[tokio::test]
+async fn a_viewer_neither_claims_nor_pushes_history() {
+    let Some(fx) = fx().await else { return };
+    let (a, v, m, b, g) = (user(), user(), user(), user(), Uuid::new_v4());
+    fx.router.member(a, g, Role::Admin);
+    fx.router.member(v, g, Role::Viewer);
+    fx.router.member(m, g, Role::Member);
+    fx.router.member(b, g, Role::Member);
+    let (a1, v1, m1, b1) = (fx.device(a), fx.device(v), fx.device(m), fx.device(b));
+    for (u, d) in [(a, a1), (v, v1), (m, m1)] {
+        fx.ack(u, d, g, 0).await.unwrap();
+    }
+    let ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
+    fx.push_ok(a, a1, g, ids.iter().map(|id| live(*id, 0, 5)).collect()).await; // seqs 1..=3
+    for (u, d) in [(a, a1), (v, v1), (m, m1)] {
+        fx.ack(u, d, g, 3).await.unwrap();
+    }
+    fx.evict().await;
+    assert!(fx.rows(g).await.is_empty());
+
+    // The viewer's device holds the group and the key, so what it pushed
+    // would open on every device: a tombstone for a post, an altered value,
+    // an id the group never had. The claim is refused, and so is the push.
+    fx.ack(b, b1, g, 0).await.unwrap();
+    let req = fx.request_history(b, b1, g, 1, 3).await.unwrap();
+    assert!(fx.router.requested.lock().unwrap()[0].devices.contains(&v1), "a holder, and woken like one");
+    assert_eq!(fx.claimable(v, v1, g).await, vec![req.id], "it may look");
+    assert_eq!(code_of(&fx.claim(v, v1, req.id).await.unwrap_err()), Code::PermissionDenied, "a viewer does not claim");
+    let forged = vec![
+        Entry { id: ids[0], value: None, seq: 1, deleted: true },
+        Entry { id: ids[1], value: Some(vec![6; 4]), seq: 2, deleted: false },
+        Entry { id: Uuid::new_v4(), value: Some(vec![6; 4]), seq: 3, deleted: false },
+    ];
+    assert_eq!(code_of(&fx.push_history(v, v1, req.id, forged.clone(), true).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(fx.get(b, b1, req.id).await.unwrap().status, HistoryStatus::Open, "still open for a holder that may write");
+
+    // A claimer that was made a viewer after its claim pushes nothing
+    // more: the role is asked at every push.
+    assert_eq!(fx.claim(m, m1, req.id).await.unwrap().status, HistoryStatus::Claimed);
+    fx.router.member(m, g, Role::Viewer);
+    assert_eq!(code_of(&fx.push_history(m, m1, req.id, forged, true).await.unwrap_err()), Code::PermissionDenied);
+    assert!(fx.rows(g).await.is_empty(), "nothing a viewer pushed is in the log");
+    assert!(fx.router.ready.lock().unwrap().is_empty(), "and the requester was told nothing");
+
+    // The abandoned claim is taken over by a holder that writes, and the
+    // history that lands is the one that was in the log.
+    fx.age_claim(req.id).await;
+    assert_eq!(fx.claim(a, a1, req.id).await.unwrap().status, HistoryStatus::Claimed);
+    let real: Vec<Entry> = ids.iter().enumerate().map(|(i, id)| Entry { id: *id, value: Some(vec![5; 4]), seq: i as i64 + 1, deleted: false }).collect();
+    let done = fx.push_history(a, a1, req.id, real, true).await.unwrap();
+    assert_eq!((done.inserted, done.skipped, done.complete), (3, 0, true));
+    assert_eq!(fx.rows(g).await, vec![(ids[0], 1, false), (ids[1], 2, false), (ids[2], 3, false)]);
+
+    // A viewer still reads what was restored, and acks it.
+    assert_eq!(fx.pull(v, v1, g, 0, 0).await.entries.len(), 3);
+    fx.ack(v, v1, g, 3).await.unwrap();
+    fx.finish().await;
+}

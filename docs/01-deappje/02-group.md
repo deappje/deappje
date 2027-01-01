@@ -47,8 +47,10 @@ leave while other members remain.
 
 Roles. `admin` manages members, invites and roles and can delete the group. `member` reads and
 writes. `viewer` reads: holds the group keys like anyone else, but `relay` refuses its pushes
-to the log and `device` refuses it as the approver of another user's device. It may answer
-history requests and re-upload files, which is serving what it holds, not writing. An invite carries
+to the log and `device` refuses it as the approver of another user's device. It does not answer
+history requests either (2027-01-01; it did, as "serving what it holds, not writing"): what a
+holder pushes back lands in the log as the group's rows and nothing in a value says who wrote
+it, so serving history is writing (`02-relay.md`, "History requests"). An invite carries
 the role its joiners get (`member` or `viewer`); `SetMemberRoleRequest` (admin) changes it later.
 The server enforces exactly those refusals; the clients hide the controls.
 

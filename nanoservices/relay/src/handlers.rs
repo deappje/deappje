@@ -143,6 +143,18 @@ pub fn row_owner(owner: Option<Uuid>, caller: Uuid) -> RowOwner {
     }
 }
 
+/// Who answers a history request: a role that may write. What a holder
+/// pushes back lands in the log as the group's rows, at the seqs it names,
+/// and nothing in a value says who wrote it or whether it ever was in the
+/// log, so serving history is writing: a viewer neither claims nor pushes.
+pub fn serves_history(role: Role) -> Result<(), AppError> {
+    if role.can_write() {
+        Ok(())
+    } else {
+        Err(AppError::permission_denied("a viewer does not answer history requests"))
+    }
+}
+
 fn not_your_device() -> AppError {
     AppError::permission_denied("not your device")
 }
@@ -487,10 +499,11 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
             .map_err(db("request"))?
             .filter(|r| r.completed_at.is_none())
             .ok_or_else(|| AppError::not_found("history request not found (completed or expired)"))?;
-        self.require_member(ctx, &s, msg.caller, request.group_id).await?;
+        let role = self.require_member(ctx, &s, msg.caller, request.group_id).await?;
         if request.requester_device == msg.device_id {
             return Err(AppError::invalid_argument("a device does not answer its own request"));
         }
+        serves_history(role)?;
         let ack = self.callers_device(ctx, &s, msg.caller, request.group_id, msg.device_id).await?.map(|d| d.acked_seq);
         let floor = repo::get_head(&*self.pool, request.group_id).await.map_err(db("head"))?.map_or(0, |h| h.evicted_through_seq);
         if !is_holder(ack, floor) {
@@ -517,8 +530,9 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
             .map_err(db("request"))?
             .filter(|r| r.completed_at.is_none())
             .ok_or_else(|| AppError::not_found("history request not found (completed or expired)"))?;
-        // Serving history is reading: any role answers.
-        self.require_member(ctx, &s, msg.caller, request.group_id).await?;
+        // The role is asked again at every push: a claimer made a viewer
+        // since its claim pushes nothing more.
+        serves_history(self.require_member(ctx, &s, msg.caller, request.group_id).await?)?;
         if request.claimed_by != Some(msg.device_id) {
             return Err(AppError::permission_denied("the calling device does not hold the claim"));
         }
@@ -642,6 +656,13 @@ mod tests {
         assert_eq!(callers_row(Some(row(Some(a))), a).unwrap().map(|r| r.acked_seq), Some(3));
         assert_eq!(callers_row(Some(row(Some(b))), a).unwrap_err().code(), Code::PermissionDenied);
         assert_eq!(callers_row(Some(row(None)), a).unwrap_err().code(), Code::PermissionDenied, "under the lock an unbound row acts for nobody");
+    }
+
+    #[test]
+    fn history_is_answered_by_a_role_that_may_write() {
+        assert!(serves_history(Role::Admin).is_ok());
+        assert!(serves_history(Role::Member).is_ok());
+        assert_eq!(serves_history(Role::Viewer).unwrap_err().code(), Code::PermissionDenied, "what it pushes would land in the log");
     }
 
     #[test]

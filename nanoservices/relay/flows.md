@@ -86,7 +86,7 @@ stateDiagram-v2
     [*] --> unfillable: no other device at or above the floor (nothing stored)
     [*] --> complete: the restore witness covers the range (nil id, nothing stored)
     [*] --> open: a row, HistoryRequested to the holders (none when an older open request covers it)
-    open --> claimed: ClaimHistory by a holder (first wins; the rest: taken; the claimer again: claimed)
+    open --> claimed: ClaimHistory by a holder whose role writes (first wins; the rest: taken; the claimer again: claimed)
     claimed --> open: 5 minutes without complete (abandoned: claimable again)
     claimed --> claimed: PushHistory, oldest first, rows re-inserted at their original seqs, through_seq recorded; HistoryReady to the requester
     claimed --> complete: PushHistory complete (completed_at, through_seq = to_seq; the row stays)
@@ -101,6 +101,12 @@ caller (`open`, `claimed`, `taken`, `complete`): the requester reads it on
 every sync, so a lost `HistoryReady` costs only the wait for that sync, and
 `not_found` means swept (the requester starts over). Every answer names
 `claimed_by` to the claimer only.
+
+Serving history is writing (`handlers::serves_history`): the entries land
+in the log as the group's rows, and nothing in a value says who wrote it
+or that it was ever there. A viewer's claim is refused, and the role is
+asked again at every push, so a claimer made a viewer since pushes nothing
+more and its claim is taken over after five minutes.
 
 A re-inserted row keeps its seq and gets a fresh `uploaded_at`; an id the
 group already has a row for, at any seq, live or tombstone, is skipped: the
@@ -122,7 +128,7 @@ current row always wins. Neither the head nor the floor moves.
 | # | Trigger | Code path | Behaviour |
 |---|---|---|---|
 | 1 | A push from a device with no row, or below the floor | `handle_push_objects_request` | `BehindFloor { evicted_through_seq }`, whatever the batch holds; the device starts over (ack 0, pull, history) |
-| 2 | A viewer pushes | same | `PermissionDenied`; a viewer pulls, acks and answers history |
+| 2 | A viewer pushes | same | `PermissionDenied`; a viewer pulls and acks |
 | 3 | A value over 1 MiB, an empty value, a live object without one, an id twice | same | `InvalidArgument` for the whole batch |
 | 4 | An id another group holds a row for | same | Nothing: an object is `(group_id, id)`, so the other group's row is another object and is never read |
 | 5 | A delete over a stale base | same | A conflict carrying the current row, like any edit |
@@ -140,3 +146,4 @@ current row always wins. Neither the head nor the floor moves.
 | 17 | A call that names another member's device, or a device nobody registered | `callers_device`, `callers_row` | `PermissionDenied` (`not your device`) at the ack, the push, the history request, the claim and the history push; no row is made or moved |
 | 18 | A row from before the owner column | `callers_device` | `device` is asked once; the row is bound to its owner and answers by itself from then on; anyone else is refused and binds nothing |
 | 19 | An ack of 0 by a device that was removed | `handle_ack_seq_request` | `PermissionDenied`: 0 always asks `device`, so a removed device gets no row back |
+| 20 | A viewer claims a history request, or pushes under a claim it took as a member | `handle_claim_history_request`, `handle_push_history_request` | `PermissionDenied`; nothing lands, the request stays open (or is taken over after five minutes) for a holder whose role writes |
