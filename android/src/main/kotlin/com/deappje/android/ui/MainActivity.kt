@@ -12,6 +12,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.deappje.android.AppGraph
 import com.deappje.android.DeappjeApplication
+import com.deappje.android.Environment
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -67,7 +68,10 @@ class MainActivity : ComponentActivity() {
         when {
             data.scheme == "deappje" && data.host == "auth" -> data.getQueryParameter("code")?.let { code -> graph.run { finishLogin(code) } }
             // https://<environment>/join/<code>#<secret> (AndroidManifest.xml): the core reads the link whole.
-            data.scheme == "https" && data.path.orEmpty().startsWith("/join/") -> graph.run { openLink(data.toString()) }
+            // Only this build's own host: the manifest's filter names it for links the system opens, but
+            // the activity is exported, so another app can hand it an intent with any address in it.
+            data.scheme == "https" && data.host.equals(Uri.parse(Environment.BASE_URL).host, ignoreCase = true) &&
+                data.path.orEmpty().startsWith("/join/") -> graph.run { openLink(data.toString()) }
         }
         // Handled once: a rotation must not join or sign in again.
         intent.data = null
