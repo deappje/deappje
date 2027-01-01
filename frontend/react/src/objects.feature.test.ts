@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FileRef, ObjectBody, ObjectTypeName } from "./wasm/deappje_core.js";
-import { addMember, addOwnDevice, type Browser, failure, fields, invite, newGroup, ofType, post, syncAll, World } from "./core/testing";
+import { addMember, addOwnDevice, type Browser, failure, fields, invite, newGroup, ofType, post, syncAll, tap, World } from "./core/testing";
 
 // Feature suite, "Object types" (docs/01-deappje/03-testing.md): one
 // scenario per type, each create, readObject, listObjects by type, edit
@@ -633,7 +633,7 @@ describe("object types", () => {
     await b.core.join(link);
     const pending = (await a.core.pendingKeyRequests()).filter((r) => r.group_id === g);
     expect(pending[0].invite_verified).toBe(true);
-    await a.core.approveKeyRequest(pending[0].request_id);
+    await tap(a, pending[0]);
     await b.core.sync();
     expect(await b.core.readObject(g, secrets[0].id)).toMatchObject({ author: A, body: { type: "InviteSecret", fields: secret } });
     // Append-only: an edit is refused, the author's too.

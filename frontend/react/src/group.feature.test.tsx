@@ -311,7 +311,7 @@ describe("a group's members, invites and settings", () => {
     await waitFor(() => expect(document.querySelector(".fingerprint-large")!.textContent).toBe(fingerprint));
     // The QR is the core's pairing code, and the same text is beside it to copy where there is no camera.
     const pairing = await a.core.pairingCode();
-    expect(pairing).toMatch(new RegExp(`^deappje://pair/${await a.core.deviceId()}/[0-9a-f]{64}$`));
+    expect(pairing).toMatch(new RegExp(`^deappje://pair/${await a.core.deviceId()}/[0-9a-f]{64}/[0-9a-f]{64}$`));
     expect(scanQr(screen.getByRole("img", { name: "QR code for pairing this browser" }))).toBe(pairing);
     expect(screen.getByText(pairing, { selector: "code" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Copy the code" }));

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { addMember, addOwnDevice, approve, type Browser, HOUR_MS, newGroup, ORIGIN, post, syncAll, WINDOW_MS, World } from "./core/testing";
+import { addMember, addOwnDevice, approve, type Browser, failure, HOUR_MS, newGroup, ORIGIN, post, syncAll, tap, WINDOW_MS, World } from "./core/testing";
 
 // Feature suite, "A second device, history and the window"
 // (docs/01-deappje/03-testing.md). `advance` moves the relay's clock,
@@ -39,11 +39,15 @@ describe("a second device, history and the window", () => {
     const pending = (await a.core.pendingKeyRequests()).filter((r) => r.group_id === g);
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({ user_id: A, platform: "web", device_id: await a2.core.deviceId(), fingerprint: await a2.core.fingerprint() });
-    // No invite vouches for a device of one's own: the field is absent and
-    // the fingerprint decides.
+    // No invite vouches for a device of one's own: the field is absent,
+    // and there is nothing a tap could seal its keys under. Its pairing
+    // code carries what is.
     expect(pending[0].invite_verified).toBeUndefined();
     expect("invite_verified" in pending[0]).toBe(false);
-    await a.core.approveKeyRequest(pending[0].request_id);
+    expect(pending[0].needs_pairing).toBe(true);
+    expect(await failure(tap(a, pending[0]))).toMatchObject({ name: "ApprovalError", kind: "needs_pairing", device_id: pending[0].device_id });
+    expect((await a2.core.sync()).keys_received).toEqual([]);
+    expect(await a.core.approvePairing(await a2.core.pairingCode())).toHaveLength(1);
 
     const report = await a2.core.sync();
     expect(report.keys_received).toEqual([g]);
