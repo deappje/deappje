@@ -7,6 +7,12 @@ import Foundation
 /// Keychain items, so a background sync can open the store whenever it can
 /// read the session token). The device's private key is never in it.
 ///
+/// The directory is kept out of backups, iCloud's and a computer's: the
+/// store holds every group key as the core wrote it, and a backup would
+/// carry those, and the ticket files kept the same way, to a place the
+/// group's encryption does not reach. A phone restored from a backup is a
+/// new device, which joins again and is sent its keys, as any new phone.
+///
 /// A key (`g/<group>/o/<id>`, `k/<group>/<n>`, ...) becomes a file name by
 /// percent-encoding everything but letters, digits, `-` and `_`, so the
 /// listing can turn names back into keys exactly. A write that fails stops
@@ -21,6 +27,12 @@ public final class FileStorage: Storage, @unchecked Sendable {
     /// Over a directory, created if needed.
     public init(directory: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        // On every open, not only when the directory is made: a store an
+        // earlier build made is taken out of the next backup too.
+        var kept = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try kept.setResourceValues(values)
         self.directory = directory
     }
 

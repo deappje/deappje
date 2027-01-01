@@ -41,6 +41,18 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(again.keys(prefix: "g/7f3a-9b/"), ["g/7f3a-9b/o/0001"])
     }
 
+    func testTheStoreIsKeptOutOfBackups() throws {
+        _ = try FileStorage(directory: directory)
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        // A directory an earlier build made without the mark gets it at the next open.
+        var plain = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = false
+        try plain.setResourceValues(values)
+        _ = try FileStorage(directory: directory)
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
     func testAStrayFileIsNotAKey() throws {
         let storage = try FileStorage(directory: directory)
         storage.put(key: "g/1/s", value: Data([1]))
