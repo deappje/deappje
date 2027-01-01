@@ -14,14 +14,16 @@ hours. Directive §2 per table, §7 (counter row under
 
 | column | type | notes |
 |---|---|---|
-| id | uuid | primary key, client-minted |
-| group_id | uuid | |
+| id | uuid | client-minted; primary key with `group_id` |
+| group_id | uuid | primary key with `id`: an object is its group and its id together, and the same id in another group is another object |
 | value | bytes, nullable | ≤ 1 MiB; null on a tombstone. A plaintext header (`type`, `schema_version`, `key_id`) followed by the ciphertext; the server never parses it. A blob reference (slot, hash, size, content key) is inside the ciphertext, and so is a photo's thumbnail |
 | seq | int64 | per group, strictly increasing; an edit takes a new seq, so a row's seq identifies its state |
 | deleted | bool | tombstone flag; the tombstone's own `seq` is its deletion mark; a tombstone is evicted like any row |
 | uploaded_at | timestamp | when this row landed on the server, by push or by a history re-insert; evicted 672 hours later |
 
-Indexes: unique `(group_id, seq)`; `(uploaded_at)` for eviction. The parent of an object lives inside its encrypted value, and
+Indexes: unique `(group_id, seq)`; `(uploaded_at)` for eviction. Every read, write and conflict
+of a row is by `(group_id, id)`: ids are the client's, and some are derived from a group id and
+a user id (`06-object-types.md`), so nothing one group holds may stand in another's way. The parent of an object lives inside its encrypted value, and
 its type, schema version and key id in the value's plaintext header (`06-object-types.md`): the
 server never sees the structure of a group's data, nor what kind of thing a row is, nor who
 wrote it: the author is inside the ciphertext, and the writer of a push is only used to leave
@@ -98,7 +100,7 @@ One transaction:
    server cannot tell a create from an edit of a row it no longer has, so a batch of "creates"
    from such a device could carry a hard-deleted object straight back in. A new member therefore
    gets the history and acks past the floor before its first post.
-3. Per object, in request order, read the current row:
+3. Per object, in request order, read the group's current row under the id:
    - **No row** (new, or evicted) ⇒ accept.
    - **`base_seq == seq`** ⇒ accept: write the object at `seq = head + 1`, head advances. If
      `deleted`: null `value`, `deleted = true`.
@@ -377,7 +379,8 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
 
 - **One row per object.** `object.id` is the primary key; an edit updates the row with the new
   seq and `uploaded_at`, so a row's seq is its state and an evicted object edited by a holder
-  comes back as a new row. An id that belongs to another group refuses the batch.
+  comes back as a new row. An id that belongs to another group refuses the batch. (Reversed
+  2027-01-01, below: the key is `(group_id, id)` and no group's id refuses another's.)
 - **The device id is the caller's word within their membership**, as the plan says; `relay` has
   no route to verify that a device belongs to the caller, and a device id is a client-minted
   random UUID. A first ack above 0 without a row is refused (`a device's first ack in a group is
@@ -427,6 +430,18 @@ What the security review of 2027-01-01 changed:
   still be the caller's, so a row that lost its owner between the check and the lock (a replica
   of the older version writing during a deploy) is refused once and bound by the next call.
 
+- **An object's identity is `(group_id, id)`** (migration `20270101000200`: the primary key is
+  swapped in one statement under one lock; the rows that were there stay, since an id unique on
+  its own is unique within its group). The id alone was the key, a row of any group answered a
+  lookup, and a push that found another group's row was refused (`the id belongs to another
+  group`). A removed member, who knows a group's ids, or anyone who can derive a singleton id,
+  could therefore create those ids in a group of their own, never ack there, and for 672 hours
+  at a time block the other group's edits, deletes and first writes of them, while a history
+  restore skipped them in silence and still reported complete. Now the lookup, the update and
+  the re-insert's conflict are the group's own, the refusal is gone, and with it the answer
+  that told a caller an id existed in a group they were not in. `ObjectDeleted` already named
+  the group, so `storage` deletes under the right prefix as before.
+
 ## Tests
 
 - Unit: CAS-on-seq acceptance matrix (no row, match, mismatch, the same three on a tombstone);
@@ -451,7 +466,10 @@ What the security review of 2027-01-01 changed:
   restores a tombstone as a tombstone, arrives oldest first, and is refused once the request is
   gone or from a device without the claim; a member naming another member's device, or a device
   nobody registered, is refused at the ack (0 and above), the push, the history request, the
-  claim and the history push, and no row is made; a bound device's calls ask `device` nothing.
+  claim and the history push, and no row is made; a bound device's calls ask `device` nothing;
+  ids another group holds rows for are created, edited, deleted and restored in this group as
+  if the other did not exist, and the other group's rows stay as they were; the two migrations
+  of 2027-01-01 apply over a database that holds rows, which are all still there after.
 - Property test: random interleavings of push/pull/ack/evict across N simulated devices, with
   history re-inserted by simulated holders and a device that falls behind starting over,
   converge to the same row per object on every holder; every device holds exactly the group's

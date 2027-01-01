@@ -286,12 +286,9 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
         let mut conflicts = Vec::new();
         let mut tombstones = Vec::new();
         for o in &msg.objects {
-            let current = repo::get_object(&mut *tx, o.id).await.map_err(db("object"))?;
-            if let Some(c) = &current
-                && c.group_id != msg.group_id
-            {
-                return Err(AppError::failed_precondition(format!("object {}: the id belongs to another group", o.id)));
-            }
+            // The group's own row under the id: what another group holds
+            // under the same id is another object, and nothing here reads it.
+            let current = repo::get_object(&mut *tx, msg.group_id, o.id).await.map_err(db("object"))?;
             match cas(current.as_ref().map(|c| c.seq), o.base_seq) {
                 Cas::Conflict => {
                     let c = current.expect("a conflict has a current row");
@@ -301,7 +298,7 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
                     head_seq += 1;
                     let value = if o.deleted { None } else { o.value.as_deref() };
                     if current.is_some() {
-                        repo::update_object(&mut *tx, o.id, value, head_seq, o.deleted, now).await.map_err(db("update object"))?;
+                        repo::update_object(&mut *tx, msg.group_id, o.id, value, head_seq, o.deleted, now).await.map_err(db("update object"))?;
                     } else {
                         let row = model::Object {
                             id: o.id,

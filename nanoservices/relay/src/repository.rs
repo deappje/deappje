@@ -92,8 +92,12 @@ pub(crate) async fn delete_head<'e>(e: impl PgExecutor<'e>, group_id: Uuid) -> R
 
 // --- object: the log ---
 
-pub(crate) async fn get_object<'e>(e: impl PgExecutor<'e>, id: Uuid) -> Result<Option<model::Object>, sqlx::Error> {
-    sqlx::query_as::<_, model::Object>(AssertSqlSafe(format!("SELECT {OBJECT_COLUMNS} FROM object WHERE id = $1")))
+/// The group's row under an id. An object is its group and its id
+/// together (the primary key): the same id in another group is another
+/// object, which this never reads.
+pub(crate) async fn get_object<'e>(e: impl PgExecutor<'e>, group_id: Uuid, id: Uuid) -> Result<Option<model::Object>, sqlx::Error> {
+    sqlx::query_as::<_, model::Object>(AssertSqlSafe(format!("SELECT {OBJECT_COLUMNS} FROM object WHERE group_id = $1 AND id = $2")))
+        .bind(group_id)
         .bind(id)
         .fetch_optional(e)
         .await
@@ -112,8 +116,12 @@ pub(crate) async fn insert_object<'e>(e: impl PgExecutor<'e>, row: &model::Objec
     Ok(())
 }
 
-/// A history re-insert: the row at its original seq unless its id already
-/// has a row, at any seq, live or tombstone (the current row always wins).
+/// A history re-insert: the row at its original seq unless the group
+/// already has a row under its id, at any seq, live or tombstone (the
+/// current row always wins). The conflict is the group's own: the primary
+/// key `(group_id, id)`, or the group's unique seq for an entry that names
+/// a seq another of its objects holds, which no honest holder sends. A row
+/// of another group under the same id is not in the way.
 pub(crate) async fn insert_object_if_absent<'e>(e: impl PgExecutor<'e>, row: &model::Object) -> Result<bool, sqlx::Error> {
     let done = sqlx::query("INSERT INTO object (id, group_id, value, seq, deleted, uploaded_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
         .bind(row.id)
@@ -128,8 +136,9 @@ pub(crate) async fn insert_object_if_absent<'e>(e: impl PgExecutor<'e>, row: &mo
 }
 
 /// A write to an existing row: the new state at a new seq.
-pub(crate) async fn update_object<'e>(e: impl PgExecutor<'e>, id: Uuid, value: Option<&[u8]>, seq: i64, deleted: bool, at: DateTime<Utc>) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE object SET value = $2, seq = $3, deleted = $4, uploaded_at = $5, updated_at = clock_timestamp() WHERE id = $1")
+pub(crate) async fn update_object<'e>(e: impl PgExecutor<'e>, group_id: Uuid, id: Uuid, value: Option<&[u8]>, seq: i64, deleted: bool, at: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE object SET value = $3, seq = $4, deleted = $5, uploaded_at = $6, updated_at = clock_timestamp() WHERE group_id = $1 AND id = $2")
+        .bind(group_id)
         .bind(id)
         .bind(value)
         .bind(seq)

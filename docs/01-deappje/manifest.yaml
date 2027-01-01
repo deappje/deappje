@@ -178,14 +178,17 @@ nanoservices:
     owns:
       tables:
         - name: object
+          # The primary key is (group_id, id) since migration 20270101000200:
+          # an object is its group and its id together.
           columns:
-            - { name: id, type: uuid, primaryKey: true }
+            - { name: id, type: uuid }
             - { name: group_id, type: uuid }
             - { name: value, type: bytes, nullable: true }
             - { name: seq, type: int64 }
             - { name: deleted, type: bool }
             - { name: uploaded_at, type: timestamp }
           indexes:
+            - { columns: [group_id, id], unique: true }
             - { columns: [group_id, seq], unique: true }
             - { columns: [uploaded_at] }
         - name: group_head

@@ -853,3 +853,146 @@ async fn a_device_id_acts_only_for_the_user_who_registered_it() {
     assert_eq!(code_of(&fx.push(m, m1, g, vec![live(Uuid::new_v4(), 0, 1)]).await.unwrap_err()), Code::PermissionDenied);
     fx.finish().await;
 }
+
+/// The migrations directory as the database stood before a version: the
+/// files below it, copied where the harness can read them as a directory.
+fn migrations_before(version: &str) -> std::path::PathBuf {
+    let all = basable_testkit::runfile("db/app/migrations");
+    let tmp = std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let dir = tmp.join(format!("relay-migrations-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(&all).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if name.ends_with(".sql") && name.as_str() < version {
+            std::fs::copy(&path, dir.join(&name)).unwrap();
+        }
+    }
+    dir
+}
+
+#[tokio::test]
+async fn the_2027_migrations_apply_over_rows_that_are_there() {
+    // The database is live: the two relay migrations of 2027-01-01 run on
+    // tables that hold rows. This one builds the schema as it stood, fills
+    // it, applies the rest, and then runs the handlers over what was there.
+    let old = migrations_before("2027");
+    let Some(db) = TestDb::from_env_with_migrations(&old).await else { return };
+    let (a, m, g, h) = (user(), user(), Uuid::new_v4(), Uuid::new_v4());
+    let (a1, gone) = (Uuid::new_v4(), Uuid::new_v4());
+    let (x, y) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, group_id, seq) in [(x, g, 1_i64), (y, g, 2), (Uuid::new_v4(), h, 1)] {
+        sqlx::query("INSERT INTO nano_relay.object (id, group_id, value, seq, deleted, uploaded_at) VALUES ($1, $2, $3, $4, false, clock_timestamp())")
+            .bind(id)
+            .bind(group_id)
+            .bind(vec![7u8; 4])
+            .bind(seq)
+            .execute(db.superuser())
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO nano_relay.group_head (group_id, head_seq, evicted_through_seq, restored_through_seq) VALUES ($1, 2, 0, 0)")
+        .bind(g)
+        .execute(db.superuser())
+        .await
+        .unwrap();
+    for device_id in [a1, gone] {
+        sqlx::query("INSERT INTO nano_relay.group_device (group_id, device_id, acked_seq, updated_at) VALUES ($1, $2, 2, clock_timestamp())")
+            .bind(g)
+            .bind(device_id)
+            .execute(db.superuser())
+            .await
+            .unwrap();
+    }
+
+    let all = basable_db::migrate::read_dir(&basable_testkit::runfile("db/app/migrations")).unwrap();
+    let applied = basable_db::migrate::apply(db.migrator(), &all, &[]).await.unwrap();
+    assert_eq!(applied.iter().filter(|v| v.starts_with("2027")).count(), applied.len(), "only the new versions were missing: {applied:?}");
+    assert!(applied.len() >= 2, "{applied:?}");
+
+    let relay = Relay::with_pool(db.nano_pool::<Schema>().await);
+    let fx = Fx { db, relay: Box::leak(Box::new(relay)), router: Box::leak(Box::new(TestRouter::default())), ctx: Ctx::background() };
+    fx.router.member(a, g, Role::Admin);
+    fx.router.member(m, g, Role::Member);
+    fx.router.register(a, a1);
+
+    // The rows are where they were, and an id is now its group's: the one
+    // h holds no longer stands in g's way, nor g's in h's.
+    assert_eq!(fx.rows(g).await, vec![(x, 1, false), (y, 2, false)]);
+    assert_eq!(fx.rows(h).await.len(), 1);
+    assert_eq!(fx.owner_of(g, a1).await, None, "a row from before the column has no owner yet");
+
+    // Such a row acts for nobody until device says whose the device is:
+    // another member cannot take it, its owner's next call binds it, and
+    // from then on device is not asked.
+    assert_eq!(code_of(&fx.ack(m, a1, g, 2).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(code_of(&fx.ack(m, a1, g, 0).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(code_of(&fx.push(m, a1, g, vec![live(Uuid::new_v4(), 0, 1)]).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(fx.owner_of(g, a1).await, None, "a refused call binds nothing");
+    assert_eq!(fx.push_ok(a, a1, g, vec![live(x, 1, 9)]).await, vec![3], "the owner's first call after the deploy: bound, and a holder as before");
+    assert_eq!(fx.owner_of(g, a1).await, Some(a));
+    let before = fx.router.owner_checks();
+    fx.ack(a, a1, g, 3).await.unwrap();
+    assert_eq!(fx.router.owner_checks(), before);
+    assert_eq!(code_of(&fx.ack(m, a1, g, 3).await.unwrap_err()), Code::PermissionDenied);
+
+    // A row whose device is gone from `device` stays nobody's, for its old
+    // owner too, until the age rule or DeviceLeftGroup takes it.
+    assert_eq!(code_of(&fx.ack(a, gone, g, 2).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(fx.owner_of(g, gone).await, None);
+    std::fs::remove_dir_all(&old).ok();
+    fx.finish().await;
+}
+
+// --- an object is its group and its id ---
+
+#[tokio::test]
+async fn an_id_in_one_group_holds_nothing_in_another() {
+    let Some(fx) = fx().await else { return };
+    // x was removed from g and knows its object ids; it keeps a group of
+    // its own, h, where it is the only member and never acks past 0, so
+    // nothing there is evicted for the whole window.
+    let (a, b, x, g, h) = (user(), user(), user(), Uuid::new_v4(), Uuid::new_v4());
+    fx.router.member(a, g, Role::Admin);
+    fx.router.member(b, g, Role::Member);
+    fx.router.member(x, h, Role::Admin);
+    let (a1, b1, x1) = (fx.device(a), fx.device(b), fx.device(x));
+    fx.ack(a, a1, g, 0).await.unwrap();
+    fx.ack(x, x1, h, 0).await.unwrap();
+    let (post, profile, old) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    assert_eq!(fx.push_ok(a, a1, g, vec![live(post, 0, 1), live(old, 0, 1)]).await, vec![1, 2]);
+    fx.ack(a, a1, g, 2).await.unwrap();
+    fx.evict().await;
+    assert!(fx.rows(g).await.is_empty(), "g's rows are evicted: every device acked them");
+
+    // The squat: the same ids, one byte each, in h.
+    let squat = |id| PushEntry { id, value: Some(vec![0]), base_seq: 0, deleted: false };
+    assert_eq!(fx.push_ok(x, x1, h, vec![squat(post), squat(profile), squat(old)]).await, vec![1, 2, 3]);
+
+    // g edits and deletes its own objects, and creates the one it had not
+    // made yet, as if h did not exist.
+    assert_eq!(fx.push_ok(a, a1, g, vec![live(post, 1, 2)]).await, vec![3], "an edit of an evicted row by a holder");
+    assert_eq!(fx.push_ok(a, a1, g, vec![live(profile, 0, 3)]).await, vec![4], "a derived id nobody in g had used");
+    assert_eq!(fx.push_ok(a, a1, g, vec![tombstone(post, 3)]).await, vec![5]);
+    assert_eq!(fx.rows(g).await, vec![(profile, 4, false), (post, 5, true)]);
+    assert_eq!(fx.rows(h).await, vec![(post, 1, false), (profile, 2, false), (old, 3, false)], "h's rows are h's, untouched");
+    assert_eq!(fx.router.deleted.lock().unwrap().iter().map(|d| (d.group_id, d.object_id)).collect::<Vec<_>>(), vec![(g, post)], "storage hears of g's object");
+
+    // A stale base in g conflicts with g's row, never with h's.
+    match fx.push(a, a1, g, vec![live(profile, 0, 4)]).await.unwrap() {
+        PushResult::Accepted { conflicts, .. } => assert_eq!((conflicts[0].current.seq, conflicts[0].current.value.as_deref()), (4, Some(&[3u8; 4][..]))),
+        other => panic!("{other:?}"),
+    }
+
+    // A history restore in g brings back the row h also has an id for.
+    fx.ack(a, a1, g, 5).await.unwrap();
+    fx.ack(b, b1, g, 0).await.unwrap();
+    let req = fx.request_history(b, b1, g, 1, 2).await.unwrap();
+    assert_eq!(fx.claim(a, a1, req.id).await.unwrap().status, HistoryStatus::Claimed);
+    let back = fx.push_history(a, a1, req.id, vec![Entry { id: old, value: Some(vec![1; 4]), seq: 2, deleted: false }], true).await.unwrap();
+    assert_eq!((back.inserted, back.skipped), (1, 0), "h's row under the id is not the current row of g's object");
+    let page = fx.pull(b, b1, g, 0, 0).await;
+    assert_eq!(page.entries.iter().map(|e| (e.id, e.seq)).collect::<Vec<_>>(), vec![(old, 2), (profile, 4), (post, 5)], "the joiner receives it");
+    assert_eq!(page.entries[0].value.as_deref(), Some(&[1u8; 4][..]), "g's bytes, not the squatter's");
+    fx.finish().await;
+}

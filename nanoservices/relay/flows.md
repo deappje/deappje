@@ -35,8 +35,9 @@ shares its position sends once a minute (`docs/01-deappje/08-map.md`, L6);
 the server cannot tell what a quiet push holds, and its tombstones still
 reach `storage`, which cannot know the object has no files.
 
-The compare-and-set (`handlers::cas`): no row, or `base_seq` equal to the
-row's seq, accepts and takes the next seq; anything else answers the
+The compare-and-set (`handlers::cas`), over the group's own row under the
+id (`repository::get_object`): no row, or `base_seq` equal to the row's
+seq, accepts and takes the next seq; anything else answers the
 current row, tombstone or not. The holder check (`handlers::is_holder`)
 refuses the whole batch when the device has no row or its ack is below the
 eviction floor: a device that has not seen everything the server evicted
@@ -101,9 +102,9 @@ every sync, so a lost `HistoryReady` costs only the wait for that sync, and
 `not_found` means swept (the requester starts over). Every answer names
 `claimed_by` to the claimer only.
 
-A re-inserted row keeps its seq and gets a fresh `uploaded_at`; an id that
-already has a row, at any seq, live or tombstone, is skipped: the current
-row always wins. Neither the head nor the floor moves.
+A re-inserted row keeps its seq and gets a fresh `uploaded_at`; an id the
+group already has a row for, at any seq, live or tombstone, is skipped: the
+current row always wins. Neither the head nor the floor moves.
 
 ## Sweeps
 
@@ -123,7 +124,7 @@ row always wins. Neither the head nor the floor moves.
 | 1 | A push from a device with no row, or below the floor | `handle_push_objects_request` | `BehindFloor { evicted_through_seq }`, whatever the batch holds; the device starts over (ack 0, pull, history) |
 | 2 | A viewer pushes | same | `PermissionDenied`; a viewer pulls, acks and answers history |
 | 3 | A value over 1 MiB, an empty value, a live object without one, an id twice | same | `InvalidArgument` for the whole batch |
-| 4 | An id that belongs to another group | same | `FailedPrecondition` for the batch: ids are the client's, and never shared |
+| 4 | An id another group holds a row for | same | Nothing: an object is `(group_id, id)`, so the other group's row is another object and is never read |
 | 5 | A delete over a stale base | same | A conflict carrying the current row, like any edit |
 | 6 | A live push from the tombstone's seq | same | Accepted: an un-delete is the client's decision |
 | 7 | Two replicas push to one group at once | `lock_head` | Serialized on the counter row: a gap-free sequence |
