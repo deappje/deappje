@@ -68,9 +68,11 @@ pub enum Wakeup {
     },
 }
 
+/// A row of a group's log. An object is `(group, id)`: the same id in two
+/// groups is two objects, so nobody takes an id in one group by writing
+/// it in another.
 #[derive(Debug, Clone)]
 struct Object {
-    group_id: Uuid,
     value: Option<Vec<u8>>,
     seq: i64,
     deleted: bool,
@@ -110,7 +112,7 @@ struct RequestRow {
 #[derive(Default)]
 struct Inner {
     now_ms: i64,
-    objects: BTreeMap<Uuid, Object>,
+    objects: BTreeMap<(Uuid, Uuid), Object>,
     heads: BTreeMap<Uuid, HeadRow>,
     devices: BTreeMap<(Uuid, Uuid), DeviceRow>,
     requests: BTreeMap<Uuid, RequestRow>,
@@ -135,6 +137,11 @@ fn err(code: Code, message: impl Into<String>) -> ApiError {
 }
 
 impl Inner {
+    /// The group's rows, by object.
+    fn rows(&self, group_id: Uuid) -> impl Iterator<Item = (Uuid, &Object)> {
+        self.objects.range((group_id, Uuid::nil())..=(group_id, Uuid::max())).map(|((_, id), o)| (*id, o))
+    }
+
     fn user_of(&self, device_id: Uuid) -> Result<Uuid, ApiError> {
         self.device_user.get(&device_id).copied().ok_or_else(|| err(Code::PermissionDenied, "unknown device"))
     }
@@ -276,7 +283,7 @@ impl RelayModel {
     /// and history request of the group go, and its members with them.
     pub fn purge_group(&self, group_id: Uuid) {
         let mut inner = self.inner.lock().expect("no poison");
-        inner.objects.retain(|_, o| o.group_id != group_id);
+        inner.objects.retain(|(g, _), _| *g != group_id);
         inner.heads.remove(&group_id);
         inner.devices.retain(|(g, _), _| *g != group_id);
         inner.requests.retain(|_, r| r.group_id != group_id);
@@ -322,9 +329,15 @@ impl RelayModel {
     /// The group's rows as the server holds them, seq ascending.
     pub fn log(&self, group_id: Uuid) -> Vec<Entry> {
         let inner = self.inner.lock().expect("no poison");
-        let mut rows: Vec<Entry> = inner.objects.iter().filter(|(_, o)| o.group_id == group_id).map(|(id, o)| Entry { id: *id, value: o.value.clone(), seq: o.seq, deleted: o.deleted }).collect();
+        let mut rows: Vec<Entry> = inner.rows(group_id).map(|(id, o)| Entry { id, value: o.value.clone(), seq: o.seq, deleted: o.deleted }).collect();
         rows.sort_by_key(|e| e.seq);
         rows
+    }
+
+    /// The user a device is registered to, if it is: whose calls may name
+    /// it.
+    pub fn owner(&self, device_id: Uuid) -> Option<Uuid> {
+        self.inner.lock().expect("no poison").device_user.get(&device_id).copied()
     }
 
     /// Where the group stands.
@@ -354,7 +367,7 @@ impl RelayModel {
                 continue;
             }
             if let Some(min) = inner.min_acked(group_id) {
-                inner.objects.retain(|_, o| !(o.group_id == group_id && o.seq <= min));
+                inner.objects.retain(|(g, _), o| !(*g == group_id && o.seq <= min));
                 inner.raise_floor(group_id, min);
                 if min >= 1 {
                     inner.clear_restored(group_id);
@@ -363,9 +376,9 @@ impl RelayModel {
         }
         let cutoff = now - WINDOW_MS;
         let mut taken: BTreeMap<Uuid, (i64, i64)> = BTreeMap::new(); // (lowest, highest) seq per group
-        inner.objects.retain(|_, o| {
+        inner.objects.retain(|(group_id, _), o| {
             if o.uploaded_at < cutoff {
-                let t = taken.entry(o.group_id).or_insert((o.seq, o.seq));
+                let t = taken.entry(*group_id).or_insert((o.seq, o.seq));
                 t.0 = t.0.min(o.seq);
                 t.1 = t.1.max(o.seq);
                 false
@@ -435,12 +448,7 @@ impl Relay for RelayModel {
         let mut accepted = Vec::new();
         let mut conflicts = Vec::new();
         for o in &objects {
-            let current = inner.objects.get(&o.id).cloned();
-            if let Some(c) = &current
-                && c.group_id != group_id
-            {
-                return Err(err(Code::FailedPrecondition, format!("object {}: the id belongs to another group", o.id)));
-            }
+            let current = inner.objects.get(&(group_id, o.id)).cloned();
             match current.as_ref().map(|c| c.seq) {
                 Some(seq) if seq != o.base_seq => {
                     let c = current.expect("a conflict has a current row");
@@ -449,7 +457,7 @@ impl Relay for RelayModel {
                 _ => {
                     head_seq += 1;
                     let value = if o.deleted { None } else { o.value.clone() };
-                    inner.objects.insert(o.id, Object { group_id, value, seq: head_seq, deleted: o.deleted, uploaded_at: now });
+                    inner.objects.insert((group_id, o.id), Object { value, seq: head_seq, deleted: o.deleted, uploaded_at: now });
                     accepted.push(crate::relay::Accepted { id: o.id, seq: head_seq });
                 }
             }
@@ -481,12 +489,7 @@ impl Relay for RelayModel {
         let Some(head) = inner.heads.get(&group_id).cloned() else {
             return Ok(ChangeSet { entries: Vec::new(), head_seq: 0, evicted_through_seq: 0, min_acked_seq: None, more: false });
         };
-        let mut rows: Vec<Entry> = inner
-            .objects
-            .iter()
-            .filter(|(_, o)| o.group_id == group_id && o.seq > since_seq)
-            .map(|(id, o)| Entry { id: *id, value: o.value.clone(), seq: o.seq, deleted: o.deleted })
-            .collect();
+        let mut rows: Vec<Entry> = inner.rows(group_id).filter(|(_, o)| o.seq > since_seq).map(|(id, o)| Entry { id, value: o.value.clone(), seq: o.seq, deleted: o.deleted }).collect();
         rows.sort_by_key(|e| e.seq);
         let more = rows.len() > limit;
         rows.truncate(limit);
@@ -591,9 +594,15 @@ impl Relay for RelayModel {
             .filter(|r| r.completed_at.is_none())
             .cloned()
             .ok_or_else(|| err(Code::NotFound, "history request not found (completed or expired)"))?;
-        inner.require_member(device_id, request.group_id)?;
+        let role = inner.require_member(device_id, request.group_id)?;
         if request.requester_device == device_id {
             return Err(err(Code::InvalidArgument, "a device does not answer its own request"));
+        }
+        // Serving history puts rows into the log: a role that cannot write
+        // does not answer a request. Its devices still count as holders,
+        // so a request only they could answer stays open.
+        if role == Role::Viewer {
+            return Err(err(Code::PermissionDenied, "a viewer does not serve history"));
         }
         if !inner.is_holder(request.group_id, device_id) {
             return Err(err(Code::PermissionDenied, "the calling device does not hold the group"));
@@ -621,7 +630,9 @@ impl Relay for RelayModel {
             .filter(|r| r.completed_at.is_none())
             .cloned()
             .ok_or_else(|| err(Code::NotFound, "history request not found (completed or expired)"))?;
-        inner.require_member(device_id, request.group_id)?;
+        if inner.require_member(device_id, request.group_id)? == Role::Viewer {
+            return Err(err(Code::PermissionDenied, "a viewer does not serve history"));
+        }
         if request.claimed_by != Some(device_id) {
             return Err(err(Code::PermissionDenied, "the calling device does not hold the claim"));
         }
@@ -652,10 +663,10 @@ impl Relay for RelayModel {
             if e.seq > head.head_seq {
                 return Err(err(Code::InvalidArgument, format!("entry {}: seq {} above the head", e.id, e.seq)));
             }
-            match inner.objects.entry(e.id) {
+            match inner.objects.entry((request.group_id, e.id)) {
                 std::collections::btree_map::Entry::Occupied(_) => skipped += 1,
                 std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(Object { group_id: request.group_id, value: if e.deleted { None } else { e.value.clone() }, seq: e.seq, deleted: e.deleted, uploaded_at: now });
+                    slot.insert(Object { value: if e.deleted { None } else { e.value.clone() }, seq: e.seq, deleted: e.deleted, uploaded_at: now });
                     inserted += 1;
                 }
             }
@@ -728,6 +739,60 @@ mod tests {
         block_on(m.ack_seq(d, g, 4)).unwrap();
         assert_eq!(block_on(m.ack_seq(d, g, 2)).unwrap_err().code, Code::FailedPrecondition, "backwards");
         assert_eq!(block_on(m.ack_seq(d2, g, 3)).unwrap_err().code, Code::FailedPrecondition, "a first ack above 0");
+    }
+
+    #[test]
+    fn an_object_is_its_group_and_its_id() {
+        let m = RelayModel::new([1; 32]);
+        let (g, h, u, v, d, e) = (Uuid::from_u128(1), Uuid::from_u128(9), Uuid::from_u128(2), Uuid::from_u128(5), Uuid::from_u128(3), Uuid::from_u128(4));
+        m.register_device(d, u);
+        m.register_device(e, v);
+        m.add_member(g, u, Role::Member);
+        m.add_member(h, v, Role::Member);
+        block_on(m.ack_seq(d, g, 0)).unwrap();
+        block_on(m.ack_seq(e, h, 0)).unwrap();
+        // Someone who knows a group's object ids writes them in a group of
+        // their own: two objects, and the first group's writes go on.
+        block_on(m.push_objects(d, g, vec![live(10, 0)], false)).unwrap();
+        let r = block_on(m.push_objects(e, h, vec![live(10, 0), live(11, 0)], false)).unwrap();
+        assert!(matches!(r, PushResult::Accepted { ref accepted, ref conflicts, head_seq: 2 } if accepted.len() == 2 && conflicts.is_empty()), "{r:?}");
+        let r = block_on(m.push_objects(d, g, vec![live(10, 1), live(11, 0)], false)).unwrap();
+        assert!(matches!(r, PushResult::Accepted { ref accepted, ref conflicts, head_seq: 3 } if accepted.len() == 2 && conflicts.is_empty()), "the edit and the create both go: {r:?}");
+        assert_eq!(m.log(g).iter().map(|row| row.seq).collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(m.log(h).iter().map(|row| row.seq).collect::<Vec<_>>(), vec![1, 2]);
+        m.purge_group(h);
+        assert_eq!(m.log(g).len(), 2, "one group's purge leaves the other's rows");
+    }
+
+    #[test]
+    fn a_viewer_serves_no_history() {
+        let m = RelayModel::new([1; 32]);
+        let (g, u, v, d, viewer) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(7), Uuid::from_u128(3), Uuid::from_u128(4));
+        m.register_device(d, u);
+        m.register_device(viewer, v);
+        m.add_member(g, u, Role::Member);
+        m.add_member(g, v, Role::Viewer);
+        for device in [d, viewer] {
+            block_on(m.ack_seq(device, g, 0)).unwrap();
+        }
+        block_on(m.push_objects(d, g, vec![live(10, 0)], false)).unwrap();
+        for device in [d, viewer] {
+            block_on(m.ack_seq(device, g, 1)).unwrap();
+        }
+        m.evict();
+        let d3 = Uuid::from_u128(5);
+        m.register_device(d3, u);
+        block_on(m.ack_seq(d3, g, 0)).unwrap();
+        let req = block_on(m.request_history(d3, g, 1, 1, None)).unwrap();
+        // The viewer holds the rows and the group's key, so it could seal
+        // anything it liked as the group's history: it is not let to.
+        assert_eq!(block_on(m.claim_history(viewer, req.id)).unwrap_err().code, Code::PermissionDenied);
+        assert_eq!(block_on(m.push_history(viewer, req.id, vec![Entry { id: Uuid::from_u128(10), value: Some(vec![66]), seq: 1, deleted: false }], true)).unwrap_err().code, Code::PermissionDenied);
+        assert!(m.log(g).is_empty(), "nothing went into the log");
+        assert_eq!(block_on(m.claim_history(d, req.id)).unwrap().status, HistoryStatus::Claimed, "a holder that writes answers it");
+        // Made a viewer after it claimed, a device pushes nothing either.
+        m.add_member(g, u, Role::Viewer);
+        assert_eq!(block_on(m.push_history(d, req.id, vec![], true)).unwrap_err().code, Code::PermissionDenied);
     }
 
     #[test]

@@ -23,8 +23,9 @@ use crate::crypto::aead::{xchacha_open, xchacha_seal};
 use crate::crypto::hash::sha256;
 use crate::ids;
 use crate::invite::{join_link, parse_join_link};
-use crate::keyring::{GroupKey, Keyring};
-use crate::keys::{KeyError, KeyEvent, KeyExchange};
+use crate::approval::ApprovalError;
+use crate::keyring::{GroupKey, Keyring, Shared};
+use crate::keys::{Held, KeyError, KeyEvent, KeyExchange};
 use crate::kratos::{Identity, Kratos, KratosError, LoginStart};
 use crate::rng::CoreRng;
 use crate::schema::{Document, Message as _, Meta, ObjectType, SchemaError};
@@ -42,6 +43,10 @@ pub const GENERAL_POOL_TITLE: &str = "General";
 pub const SECRET_DEVICE_ID: &str = "device_id";
 /// The secret the session token lives under.
 pub const SECRET_SESSION_TOKEN: &str = "session_token";
+/// The secret this device's pairing secret lives under, as 64 hexadecimal
+/// digits: what its pairing code carries and a wrap made for a scan of it
+/// is bound to (`crate::pairing`).
+pub const SECRET_PAIRING: &str = "pairing_secret";
 
 /// Why an operation did not go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +160,7 @@ fn code_name(code: Code) -> &'static str {
         Code::FailedPrecondition => "failed_precondition",
         Code::PermissionDenied => "permission_denied",
         Code::NotFound => "not_found",
+        Code::AlreadyExists => "already_exists",
         Code::Internal => "internal",
         Code::Unavailable => "unavailable",
     }
@@ -341,6 +347,12 @@ pub struct PendingRequestView {
     pub invite_verified: Option<bool>,
     /// When it was made.
     pub created_at_ms: i64,
+    /// Whether a tap cannot approve it (`approve_key_request` answers
+    /// `NeedsPairing`): no invite this device holds vouches for it, and
+    /// the group is no subgroup whose parent's key this device holds, so
+    /// there is nothing to bind its keys to. Such a device is approved by
+    /// scanning or pasting its pairing code (`approve_pairing`).
+    pub needs_pairing: bool,
 }
 
 /// A device that holds a group's keys, as the members' screen lists it.
@@ -666,9 +678,18 @@ struct Inner {
     /// kept in the storage: what refuses a viewer's write locally, and
     /// what the groups are when the server cannot be reached.
     roles: std::collections::BTreeMap<Uuid, String>,
-    /// A subgroup's parent, as the server last said, kept in the storage:
-    /// what puts a subgroup's activity in its parent's timeline offline.
+    /// A subgroup's parent, as the device first heard it, kept in the
+    /// storage: what puts a subgroup's activity in its parent's timeline
+    /// offline, and the group whose key a subgroup's wrap may be bound to.
     parents: std::collections::BTreeMap<Uuid, Uuid>,
+    /// Per group, the invite this device joined it through and that
+    /// invite's secret, kept in the storage until the group's first keys
+    /// are here: what a wrap made by whoever approves the join is bound
+    /// to.
+    joined: std::collections::BTreeMap<Uuid, (Uuid, crate::invite::InviteSecret)>,
+    /// The devices whose wraps in the first format are still opened
+    /// (`Held::vouched`): the ones pinned here before 2027-01-01.
+    vouched: std::collections::BTreeSet<Uuid>,
     /// What this device has seen of each group it holds, kept in the
     /// storage and never synced: the unread counts' memory.
     seen: std::collections::BTreeMap<Uuid, crate::unread::Seen>,
@@ -703,6 +724,34 @@ fn parent_path(group_id: Uuid) -> String {
     format!("t/{group_id}")
 }
 
+fn joined_path(group_id: Uuid) -> String {
+    format!("j/{group_id}")
+}
+
+/// Where the wrap format this store has been opened with is kept: its
+/// number, then the devices whose wraps of the first format are still
+/// opened, sixteen bytes each.
+const WRAP_FORMAT_PATH: &str = "v";
+
+/// What this device shares with one that asks for a group's keys, for the
+/// wraps of an approval by tap.
+enum Grant {
+    /// The invite the request came through, whose secret this device
+    /// holds and whose tag the request carries.
+    Invite(Uuid, crate::invite::InviteSecret),
+    /// The parent's key, for a subgroup: its group, generation and key.
+    Parent(Uuid, u32, GroupKey),
+}
+
+impl Grant {
+    fn shared(&self) -> Shared<'_> {
+        match self {
+            Grant::Invite(invite_id, secret) => Shared::Invite { invite_id: *invite_id, secret: secret.bytes() },
+            Grant::Parent(group_id, key_id, key) => Shared::Parent { group_id: *group_id, key_id: *key_id, key },
+        }
+    }
+}
+
 impl Inner {
     fn now(&self) -> i64 {
         self.clock.now_ms()
@@ -716,13 +765,28 @@ impl Inner {
         Syncer { device_id: self.device_id, store: &mut self.store, keyring: &self.keyring, rng: &mut self.rng }
     }
 
-    /// Writes every key the device holds of a group, and every pin.
+    /// Writes every key the device holds of a group, and every pin. A
+    /// key is its 32 bytes and, where it is known, the 16 of the device it
+    /// came from; a key its generation held before is under
+    /// `k/<group>/<key id>/<n>`.
     fn persist_trust(&self, group_id: Option<Uuid>) {
         let groups = group_id.map_or_else(|| self.keyring.groups(), |g| vec![g]);
         for g in groups {
             for key_id in self.keyring.key_ids(g) {
                 if let Some(key) = self.keyring.get(g, key_id) {
-                    self.storage.put(key_path(g, key_id), key.bytes().to_vec());
+                    let mut record = key.bytes().to_vec();
+                    if let Some(wrapper) = self.keyring.wrapper(g, key_id) {
+                        record.extend_from_slice(wrapper.as_bytes());
+                    }
+                    if self.storage.get(key_path(g, key_id)).as_deref() != Some(record.as_slice()) {
+                        self.storage.put(key_path(g, key_id), record);
+                    }
+                }
+                for (n, key) in self.keyring.superseded(g, key_id).iter().enumerate() {
+                    let path = format!("{}/{n}", key_path(g, key_id));
+                    if self.storage.get(path.clone()).is_none() {
+                        self.storage.put(path, key.bytes().to_vec());
+                    }
                 }
             }
         }
@@ -731,12 +795,135 @@ impl Inner {
         }
     }
 
+    /// What this device holds that a wrap for it may be bound to, beside
+    /// its keyring.
+    fn held(&self) -> Held {
+        Held { joined: self.joined.clone(), pairing: self.pairing_secret(), parents: self.parents.clone(), vouched: self.vouched.clone() }
+    }
+
+    /// This device's pairing secret, when it has made one.
+    fn pairing_secret(&self) -> Option<[u8; 32]> {
+        crate::pairing::unhex(&self.secrets.get_secret(SECRET_PAIRING.to_owned())?)
+    }
+
+    /// This device's pairing secret, minted the first time it is asked
+    /// for and kept in the secrets.
+    fn ensure_pairing_secret(&mut self) -> [u8; 32] {
+        if let Some(secret) = self.pairing_secret() {
+            return secret;
+        }
+        let secret = self.rng.bytes32();
+        self.secrets.set_secret(SECRET_PAIRING.to_owned(), crate::pairing::hex(&secret));
+        secret
+    }
+
+    /// The devices whose wraps in the first format are still opened: the
+    /// ones this device had pinned the first time it was opened by a core
+    /// that binds its wraps. Written once; a store that starts under this
+    /// core names none, and none is ever added.
+    fn load_vouched(storage: &dyn Storage, pins: &crate::trust::Pins) -> std::collections::BTreeSet<Uuid> {
+        if let Some(record) = storage.get(WRAP_FORMAT_PATH.to_owned()) {
+            return record.get(1..).unwrap_or_default().chunks(16).filter_map(|c| Uuid::from_slice(c).ok()).collect();
+        }
+        let vouched: std::collections::BTreeSet<Uuid> = pins.iter().map(|(device, _)| *device).collect();
+        let mut record = vec![crate::keyring::WRAP_V2];
+        for device in &vouched {
+            record.extend_from_slice(device.as_bytes());
+        }
+        storage.put(WRAP_FORMAT_PATH.to_owned(), record);
+        vouched
+    }
+
+    fn load_joined(storage: &dyn Storage) -> std::collections::BTreeMap<Uuid, (Uuid, crate::invite::InviteSecret)> {
+        let mut joined = std::collections::BTreeMap::new();
+        for key in storage.keys("j/".to_owned()) {
+            let Some(group_id) = key.strip_prefix("j/").and_then(|s| s.parse::<Uuid>().ok()) else { continue };
+            let Some(record) = storage.get(key.clone()) else { continue };
+            if let (Some(invite_id), Some(secret)) = (record.get(..16).and_then(|b| Uuid::from_slice(b).ok()), record.get(16..).and_then(|b| <[u8; 16]>::try_from(b).ok())) {
+                joined.insert(group_id, (invite_id, crate::invite::InviteSecret::from_bytes(secret)));
+            }
+        }
+        joined
+    }
+
+    /// Keeps the invite a group was joined through, for the wraps of
+    /// whoever approves the join.
+    fn remember_joined(&mut self, group_id: Uuid, invite_id: Uuid, secret: crate::invite::InviteSecret) {
+        let mut record = invite_id.as_bytes().to_vec();
+        record.extend_from_slice(secret.bytes());
+        self.storage.put(joined_path(group_id), record);
+        self.joined.insert(group_id, (invite_id, secret));
+    }
+
+    fn forget_joined(&mut self, group_id: Uuid) {
+        if self.joined.remove(&group_id).is_some() {
+            self.storage.delete(joined_path(group_id));
+        }
+    }
+
+    /// An invite's secret is what a first key is taken on, and everyone
+    /// the link reached holds it: once keys of the group have come it has
+    /// done its work and is dropped.
+    fn settle_joined(&mut self, received: &[Uuid]) {
+        for group_id in received {
+            self.forget_joined(*group_id);
+        }
+    }
+
+    /// The parent's key a subgroup's wrap is bound to: the newest this
+    /// device holds of the parent it knows the group to have.
+    fn parent_grant(&self, group_id: Uuid) -> Option<Grant> {
+        let parent = self.parents.get(&group_id).copied().filter(|p| *p != group_id)?;
+        let (key_id, key) = self.keyring.latest(parent)?;
+        Some(Grant::Parent(parent, key_id, key.clone()))
+    }
+
+    /// What a tap may bind a request's keys to: the invite it came
+    /// through when its tag is that invite's, else the parent's key for a
+    /// subgroup; nothing otherwise.
+    fn grant_for(&self, p: &crate::keys::PendingRequest, secrets: &[(Uuid, crate::invite::InviteSecret)]) -> Option<Grant> {
+        if p.invite_verified == Some(true)
+            && let Some(invite_id) = p.request.invite_id
+            && let Some((_, secret)) = secrets.iter().find(|(id, _)| *id == invite_id)
+        {
+            return Some(Grant::Invite(invite_id, secret.clone()));
+        }
+        self.parent_grant(p.request.group_id)
+    }
+
+    /// A request as the approving screen shows it.
+    fn pending_view(&self, p: crate::keys::PendingRequest, secrets: &[(Uuid, crate::invite::InviteSecret)]) -> PendingRequestView {
+        let needs_pairing = self.grant_for(&p, secrets).is_none();
+        PendingRequestView {
+            request_id: p.request.id,
+            group_id: p.request.group_id,
+            device_id: p.request.device.id,
+            user_id: p.request.device.user_id,
+            platform: p.request.device.platform,
+            fingerprint: p.fingerprint,
+            invite_verified: p.invite_verified,
+            created_at_ms: p.request.created_at_ms,
+            needs_pairing,
+        }
+    }
+
     fn load_trust(storage: &dyn Storage, keyring: &mut Keyring, pins: &mut crate::trust::Pins) {
-        for key in storage.keys("k/".to_owned()) {
+        // The keys held first, then the ones their generations held
+        // before (`k/<group>/<key id>/<n>`).
+        let mut paths = storage.keys("k/".to_owned());
+        paths.sort_by_key(|key| key.matches('/').count());
+        for key in paths {
             let parts: Vec<&str> = key.split('/').collect();
             let (Some(g), Some(k)) = (parts.get(1).and_then(|s| s.parse::<Uuid>().ok()), parts.get(2).and_then(|s| s.parse::<u32>().ok())) else { continue };
-            if let Some(bytes) = storage.get(key.clone()).and_then(|b| <[u8; 32]>::try_from(b).ok()) {
-                keyring.insert(g, k, GroupKey::from_bytes(bytes));
+            let Some(record) = storage.get(key.clone()) else { continue };
+            let Some(bytes) = record.get(..32).and_then(|b| <[u8; 32]>::try_from(b).ok()) else { continue };
+            let group_key = GroupKey::from_bytes(bytes);
+            if parts.len() > 3 {
+                keyring.keep_superseded(g, k, group_key);
+            } else if let Some(wrapper) = record.get(32..).and_then(|b| Uuid::from_slice(b).ok()) {
+                keyring.insert_from(g, k, group_key, wrapper);
+            } else if record.len() == 32 {
+                keyring.insert(g, k, group_key);
             }
         }
         for key in storage.keys("p/".to_owned()) {
@@ -782,16 +969,27 @@ impl Inner {
             if !g.role.is_empty() || !self.roles.contains_key(&g.id) {
                 self.set_role(g.id, &g.role);
             }
-            if let Some(parent) = g.parent_group_id {
+            // A group whose key is here keeps the parent it had when the
+            // key came, or none: the server does not give it one later.
+            if let Some(parent) = g.parent_group_id
+                && !self.keyring.holds(g.id)
+            {
                 self.remember_parent(g.id, parent);
             }
         }
     }
 
+    /// A subgroup's parent, the first time it is heard: a group's parent
+    /// never changes and no group is its own, so what is said against
+    /// that is not taken. A subgroup's keys may be wrapped under its
+    /// parent's (`02-device.md`), which is why the server's later word on
+    /// it counts for nothing.
     fn remember_parent(&mut self, group_id: Uuid, parent: Uuid) {
-        if self.parents.insert(group_id, parent) != Some(parent) {
-            self.storage.put(parent_path(group_id), parent.as_bytes().to_vec());
+        if parent == group_id || self.parents.contains_key(&group_id) {
+            return;
         }
+        self.parents.insert(group_id, parent);
+        self.storage.put(parent_path(group_id), parent.as_bytes().to_vec());
     }
 
     fn load_parents(storage: &dyn Storage) -> std::collections::BTreeMap<Uuid, Uuid> {
@@ -852,6 +1050,7 @@ impl Inner {
         self.forget_file_queue(group_id);
         self.forget_generation(group_id);
         self.forget_heard(group_id);
+        self.forget_joined(group_id);
         if self.parents.remove(&group_id).is_some() {
             self.storage.delete(parent_path(group_id));
         }
@@ -960,49 +1159,48 @@ impl Inner {
         Ok((session_id, text))
     }
 
-    /// Subgroup trust is parent trust (`02-device.md`): a device that holds
-    /// the parent's key was verified by a person when it joined the
-    /// parent, so its request for a subgroup's keys is answered without a
-    /// tap. Hands the keys to every request of the listing that is for a
-    /// subgroup this device holds, from a device the server lists among
-    /// the parent's key holders under the very key the request carries
-    /// (and, where this device has pinned one for it, the pinned one).
-    /// Answers the requests that are left for a person: every other one,
-    /// and any the server refused this device to answer (a viewer answers
-    /// only its own user's devices).
-    async fn answer_subgroup_requests(&mut self, requests: Vec<crate::keys::KeyRequest>) -> Vec<crate::keys::KeyRequest> {
-        let mut holders: std::collections::BTreeMap<Uuid, Vec<crate::keys::DeviceInfo>> = std::collections::BTreeMap::new();
-        let mut left = Vec::new();
-        let mut handed = Vec::new();
-        for request in requests {
-            let parent = self.parents.get(&request.group_id).copied().filter(|p| request.device.id != self.device_id && self.keyring.holds(request.group_id) && self.keyring.holds(*p));
-            let Some(parent) = parent else {
-                left.push(request);
-                continue;
-            };
-            if let std::collections::btree_map::Entry::Vacant(slot) = holders.entry(parent) {
-                slot.insert(crate::keys::Devices::list_devices(&self.connect, self.device_id, parent).await.unwrap_or_default());
-            }
-            let trusted = holders[&parent].iter().any(|d| d.id == request.device.id && d.user_id == request.device.user_id && d.public_key == request.device.public_key);
-            let mut kx = KeyExchange { device_id: self.device_id, device_key: &*self.device_key, keyring: &mut self.keyring, pins: &mut self.pins, rng: &mut self.rng };
-            if trusted && kx.approve(&self.connect, &request).await.is_ok() {
-                handed.push(request.group_id);
-            } else {
-                left.push(request);
-            }
+    /// A device that waits for the group's history waits for a holder to
+    /// answer its request, and the relay takes an answer only from a
+    /// device whose user may write. When no other device that holds the
+    /// group's keys is such a one (the other holders are viewers', or
+    /// there is none), nobody will answer: the device stops waiting and
+    /// holds the group from what the relay's window had. A device that
+    /// could answer and is only away is waited for, as before; a server
+    /// that does not say who holds the keys or who the members are
+    /// decides nothing.
+    async fn go_on_if_unanswerable(&mut self, group_id: Uuid) -> Result<Vec<SyncEvent>, CoreError> {
+        if !self.syncer().awaits_history(group_id) {
+            return Ok(Vec::new());
         }
-        handed.sort();
-        handed.dedup();
-        for group_id in handed {
-            self.persist_trust(Some(group_id));
+        let (Ok(members), Ok(holders)) = (self.connect.list_members(group_id).await, crate::keys::Devices::list_devices(&self.connect, self.device_id, group_id).await) else { return Ok(Vec::new()) };
+        let writes = |user: Uuid| members.iter().any(|m| m.user_id == user && m.role != "viewer");
+        if holders.iter().any(|d| d.id != self.device_id && writes(d.user_id)) {
+            return Ok(Vec::new());
         }
-        left
+        let mut syncer = Syncer { device_id: self.device_id, store: &mut self.store, keyring: &self.keyring, rng: &mut self.rng };
+        Ok(syncer.go_on_without_history(&self.connect, group_id).await?)
     }
 
     /// Puts a sealed file into the bucket under its key: the presign, then
-    /// the bytes.
+    /// the bytes. The bucket never replaces a file (`already_exists`,
+    /// since 2027-01-01). A key that holds these very bytes is this file,
+    /// sent by an upload whose answer never came: there is nothing left to
+    /// send, and the file is in. A key that holds anything else is
+    /// another file's, and the refusal stands.
     async fn put_blob(&self, group_id: Uuid, key: &str, stored: Vec<u8>) -> Result<(), CoreError> {
-        let grant = self.connect.presign_upload(group_id, key, stored.len() as i64).await?;
+        let grant = match self.connect.presign_upload(group_id, key, stored.len() as i64).await {
+            Ok(grant) => grant,
+            Err(e) if e.code == Code::AlreadyExists => {
+                return match self.get_blob(group_id, key).await {
+                    Ok(there) if there == stored => Ok(()),
+                    Ok(_) => Err(e.into()),
+                    // Whether it is this file could not be read: nothing is
+                    // decided, and the upload is tried again.
+                    Err(unread) => Err(unread),
+                };
+            }
+            Err(e) => return Err(e.into()),
+        };
         let response = self
             .connect
             .transport()
@@ -1013,6 +1211,27 @@ impl Inner {
             return Err(CoreError::Api { code: "unavailable".into(), detail: format!("upload: HTTP {}", response.status) });
         }
         Ok(())
+    }
+
+    /// A file as the bucket holds it, sealed. `not_found` when the bucket
+    /// does not have it (it keeps one for 28 days), `unavailable` when the
+    /// bucket or the presign could not be reached.
+    async fn get_blob(&self, group_id: Uuid, key: &str) -> Result<Vec<u8>, CoreError> {
+        let grant = self.connect.presign_download(group_id, key).await?;
+        let response = self
+            .connect
+            .transport()
+            .send(Request { method: "GET".to_owned(), url: grant.url, headers: Vec::new(), body: Vec::new() })
+            .await
+            .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
+        // The bucket answers 404 for a file that is not there (never
+        // uploaded, or expired: `02-storage.md`); anything else is the
+        // bucket failing, and says nothing about the file.
+        if response.status != 200 {
+            let code = if response.status == 404 { "not_found" } else { "unavailable" };
+            return Err(CoreError::Api { code: code.into(), detail: format!("download: HTTP {}", response.status) });
+        }
+        Ok(response.body)
     }
 
     /// A viewer reads only: its write is refused here, before the outbox,
@@ -1045,8 +1264,7 @@ impl Inner {
             None => {
                 let value = row.value.as_ref()?;
                 let envelope = crate::envelope::Envelope::decode(value).ok()?;
-                let key = self.keyring.get(group_id, envelope.header.key_id)?;
-                envelope.open(key, group_id, id).ok()?
+                self.keyring.open_with(group_id, envelope.header.key_id, |key| envelope.open(key, group_id, id))?.ok()?
             }
         };
         let object_type = row.object_type.or_else(|| {
@@ -1088,13 +1306,15 @@ impl Core {
         let mut keyring = Keyring::new();
         let mut pins = crate::trust::Pins::new();
         Inner::load_trust(&*storage, &mut keyring, &mut pins);
+        let vouched = Inner::load_vouched(&*storage, &pins);
         let parents = Inner::load_parents(&*storage);
+        let joined = Inner::load_joined(&*storage);
         let roles = Inner::load_roles(&*storage);
         let file_requests = Inner::load_file_requests(&*storage);
         let file_queue = Inner::load_file_queue(&*storage);
         let seen = Inner::load_seen(&*storage);
         let sharing = Inner::load_sharing(&*storage);
-        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue, sharing };
+        let mut inner = Inner { device_id, user_id: None, device_key, clock, secrets, storage, store, keyring, pins, rng, connect, roles, parents, joined, vouched, seen, gone: std::collections::BTreeMap::new(), note_sessions: std::collections::BTreeMap::new(), note_sessions_opened: 0, file_requests, file_queue, sharing };
         // A group held before this device kept markers starts with all of
         // it seen.
         for group_id in inner.store.groups() {
@@ -1235,12 +1455,15 @@ impl Core {
         let mut inner = self.inner.lock().await;
         let inner = &mut *inner;
         let group = inner.connect.create_group(parent_group_id).await?;
+        let me: Vec<Uuid> = inner.user_id.into_iter().collect();
         let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-        kx.create_group_key(&inner.connect, group.id).await?;
+        kx.create_group_key(&inner.connect, group.id, &me).await?;
         inner.persist_trust(Some(group.id));
         inner.store.ensure(group.id);
         inner.set_role(group.id, "admin");
-        if let Some(parent) = group.parent_group_id {
+        // The parent is the one this device asked for, not the one the
+        // answer names.
+        if let Some(parent) = parent_group_id {
             inner.remember_parent(group.id, parent);
         }
         Ok(group.id)
@@ -1292,23 +1515,28 @@ impl Core {
     /// `viewer`, without an invite (`02-group.md`): the caller is an admin
     /// or member of the subgroup. Subgroup trust is parent trust
     /// (`02-device.md`): the new member's devices that hold the parent's
-    /// key get the subgroup's keys without a person approving anything.
-    /// At once, published by this device, when the subgroup has one key
+    /// key get the subgroup's key at once, published by this device and
+    /// sealed under the parent's key, when the subgroup has one key
     /// generation and this device minted it (the device that made the
-    /// subgroup, before any rotation); otherwise at the devices' next sync
-    /// they ask, and the next holder to sync or to list its requests
-    /// answers them by itself. The membership is the answer either way: a
-    /// hand-over that fails here is left to that second path.
+    /// subgroup, before any rotation). A device the server lists for that
+    /// user and that holds no key of the parent opens nothing. Otherwise
+    /// the devices ask at their next sync, and a holder's person approves
+    /// them like any other request (a tap is enough: the keys go out
+    /// under the parent's key). The membership is the answer either way:
+    /// a hand-over that fails here is left to that second path.
     pub async fn add_member(&self, group_id: Uuid, user_id: Uuid, role: String) -> Result<Membership, CoreError> {
         let mut inner = self.inner.lock().await;
         let membership = inner.connect.add_member(group_id, user_id, &role).await?;
         let inner = &mut *inner;
-        if let Some(parent) = inner.parents.get(&group_id).copied()
-            && let Ok(holders) = crate::keys::Devices::list_devices(&inner.connect, inner.device_id, parent).await
+        if let Some(grant) = inner.parent_grant(group_id)
+            && let Grant::Parent(parent, ..) = &grant
+            && let Ok(holders) = crate::keys::Devices::list_devices(&inner.connect, inner.device_id, *parent).await
         {
             let theirs: Vec<crate::keys::DeviceInfo> = holders.into_iter().filter(|d| d.user_id == user_id).collect();
+            let mut roster = inner.holders_of_latest(group_id);
+            roster.push(user_id);
             let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-            if kx.publish_to(&inner.connect, group_id, &theirs).await.is_ok_and(|landed| !landed.is_empty()) {
+            if kx.publish_to(&inner.connect, group_id, &theirs, grant.shared(), &roster).await.is_ok_and(|landed| !landed.is_empty()) {
                 inner.persist_trust(Some(group_id));
             }
         }
@@ -1352,8 +1580,10 @@ impl Core {
 
     /// Removes one of the signed-in user's devices from the server: its
     /// wrapped keys and key requests go with it. Answers the groups this
-    /// device holds in which the removed one held a key: rotate their keys
-    /// (`rotate_keys`) to keep a lost device out of what is written next.
+    /// device holds in which the removed one held a key. Their keys are
+    /// rotated by the next holder to sync, this device's own next sync
+    /// included (a device that is gone still has every key it held, and
+    /// it may be one that was lost); `rotate_keys` does it at once.
     /// Removing this very device (what a browser that is not remembered
     /// does before it signs out) makes it forget every group and key it
     /// held, so it starts as a new device if it registers again; the
@@ -1376,6 +1606,9 @@ impl Core {
         inner.connect.remove_device(device_id).await?;
         if myself {
             inner.forget_every_group();
+            // A device that registers again is a new one: it shows another
+            // pairing code.
+            inner.secrets.delete_secret(SECRET_PAIRING.to_owned());
         }
         Ok(held)
     }
@@ -1390,6 +1623,7 @@ impl Core {
         let mut inner = self.inner.lock().await;
         let purge_id = inner.connect.delete_account().await?;
         inner.forget_every_group();
+        inner.secrets.delete_secret(SECRET_PAIRING.to_owned());
         inner.forget_identity();
         inner.secrets.delete_secret(SECRET_SESSION_TOKEN.to_owned());
         inner.connect.set_session_token(None);
@@ -1414,6 +1648,11 @@ impl Core {
 
     /// Joins through a link: accepts the invite and asks the holders for
     /// the keys with the invite's tag; a holder approves at its next look.
+    /// The link's secret is kept until the keys are here: it is what the
+    /// approving device seals them under, so this device takes its first
+    /// key only from someone the link reached. A member opens a link of a
+    /// group they are in already to bring another of their devices into
+    /// it: nothing changes on the server, and the request carries the tag.
     pub async fn join(&self, link: String) -> Result<JoinResult, CoreError> {
         let mut inner = self.inner.lock().await;
         let (code, secret) = parse_join_link(&link).ok_or(CoreError::Link)?;
@@ -1421,56 +1660,81 @@ impl Core {
         inner.store.ensure(membership.group_id);
         inner.set_role(membership.group_id, &membership.role);
         let inner = &mut *inner;
+        // Kept before the request is made, so that an answer lost on the
+        // way leaves no request standing whose keys this device could not
+        // open; a request the server refused needs none.
+        inner.remember_joined(membership.group_id, invite.id, secret.clone());
         let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-        let request = kx.request_keys(&inner.connect, membership.group_id, Some((invite.id, &secret))).await?;
+        let request = match kx.request_keys(&inner.connect, membership.group_id, Some((invite.id, &secret))).await {
+            Ok(request) => request,
+            Err(e) => {
+                if !matches!(&e, KeyError::Api(api) if offline::unanswered(api)) {
+                    inner.forget_joined(membership.group_id);
+                }
+                return Err(e.into());
+            }
+        };
         Ok(JoinResult { group_id: membership.group_id, request_id: request.id })
     }
 
-    /// The key requests this device may approve: the ones that need a
-    /// person. A subgroup's request from a device that holds the parent's
-    /// key needs none (subgroup trust is parent trust, `02-device.md`): it
-    /// is answered here and now, and is not in the list.
+    /// The key requests this device may approve. Every one waits for a
+    /// person: nothing is handed over on the server's word that a device
+    /// holds another group's key. `needs_pairing` says which a tap cannot
+    /// approve.
     pub async fn pending_key_requests(&self) -> Result<Vec<PendingRequestView>, CoreError> {
-        let mut inner = self.inner.lock().await;
+        let inner = self.inner.lock().await;
         let requests = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await?;
-        let requests = inner.answer_subgroup_requests(requests).await;
         let secrets = inner.invite_secrets();
         let pending = crate::keys::pending_requests_of(inner.device_id, requests, |invite_id| secrets.iter().find(|(id, _)| *id == invite_id).map(|(_, s)| s.clone()));
-        Ok(pending
-            .into_iter()
-            .map(|p| PendingRequestView {
-                request_id: p.request.id,
-                group_id: p.request.group_id,
-                device_id: p.request.device.id,
-                user_id: p.request.device.user_id,
-                platform: p.request.device.platform,
-                fingerprint: p.fingerprint,
-                invite_verified: p.invite_verified,
-                created_at_ms: p.request.created_at_ms,
-            })
-            .collect())
+        Ok(pending.into_iter().map(|p| inner.pending_view(p, &secrets)).collect())
     }
 
-    /// Approves a request: the person compared the fingerprint, or the
-    /// invite vouched for it.
-    pub async fn approve_key_request(&self, request_id: Uuid) -> Result<(), CoreError> {
+    /// Approves a request as the screen showed it: `device_id`,
+    /// `fingerprint` and `invite_verified` are the `PendingRequestView`'s,
+    /// handed back. The request is read again, and the keys are wrapped
+    /// only when it still names that device with that key and the invite
+    /// still vouches (or does not) as shown; otherwise
+    /// [`ApprovalError::Changed`], and nothing is wrapped. The keys go out
+    /// sealed under what the two devices share: the invite's secret, or
+    /// for a subgroup the parent's key. A request that has neither
+    /// (`needs_pairing`) is [`ApprovalError::NeedsPairing`]: that device
+    /// is approved by its pairing code.
+    pub async fn approve_key_request(&self, request_id: Uuid, device_id: Uuid, fingerprint: String, invite_verified: Option<bool>) -> Result<(), ApprovalError> {
         let mut inner = self.inner.lock().await;
         let inner = &mut *inner;
-        let requests = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await?;
-        let request = requests.into_iter().find(|r| r.id == request_id).ok_or(CoreError::Api { code: "not_found".into(), detail: "the request is gone".into() })?;
+        let requests = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await.map_err(CoreError::from)?;
+        let secrets = inner.invite_secrets();
+        let pending = crate::keys::pending_requests_of(inner.device_id, requests, |invite_id| secrets.iter().find(|(id, _)| *id == invite_id).map(|(_, s)| s.clone()));
+        let p = pending.into_iter().find(|p| p.request.id == request_id).ok_or(ApprovalError::Gone)?;
+        if p.request.device.id != device_id || p.fingerprint != fingerprint || p.invite_verified != invite_verified {
+            return Err(ApprovalError::Changed { device_id, shown: fingerprint, offered: p.fingerprint });
+        }
+        let grant = inner.grant_for(&p, &secrets).ok_or(ApprovalError::NeedsPairing { device_id })?;
+        let roster = inner.holders_of_latest(p.request.group_id);
         let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-        kx.approve(&inner.connect, &request).await?;
-        inner.persist_trust(Some(request.group_id));
+        kx.approve(&inner.connect, &p.request, grant.shared(), &roster).await.map_err(CoreError::from)?;
+        inner.persist_trust(Some(p.request.group_id));
         Ok(())
     }
 
-    /// Mints the next key generation for the group (after a removal).
+    /// Mints the next key generation for the group (after a removal). An
+    /// error when it could not be published and no other device's was
+    /// adopted: the group is then still on the key it was on.
     pub async fn rotate_keys(&self, group_id: Uuid) -> Result<(), CoreError> {
         let mut inner = self.inner.lock().await;
         let inner = &mut *inner;
-        let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
-        kx.rotate(&inner.connect, group_id).await?;
-        inner.persist_trust(Some(group_id));
+        // Who the new generation is for: the members now, or, when the
+        // server does not say, whoever held the last one (a sync then finds
+        // who of them is gone).
+        let users: std::collections::BTreeSet<Uuid> = match inner.connect.list_members(group_id).await {
+            Ok(members) => {
+                inner.remember_members(group_id, &members);
+                members.iter().map(|m| m.user_id).collect()
+            }
+            Err(_) => inner.holders_of_latest(group_id).into_iter().collect(),
+        };
+        let devices = crate::keys::Devices::list_devices(&inner.connect, inner.device_id, group_id).await.map(|devices| devices.into_iter().map(|d| d.id).collect()).unwrap_or_default();
+        inner.rotate(group_id, &rotation::Holders { users, devices }).await?;
         Ok(())
     }
 
@@ -1494,7 +1758,6 @@ impl Core {
         let mut report = SyncReport::default();
         let groups = inner.connect.list_groups().await?;
         inner.remember_roles(&groups);
-        let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
         let wraps = crate::keys::Devices::get_wrapped_keys(&inner.connect, inner.device_id, None).await?;
         // The groups the server holds a key of for this device. A device
         // that kept the keys of a group its user was taken out of and put
@@ -1502,28 +1765,38 @@ impl Core {
         // a device that holds none, or it would never get a later
         // generation.
         let wrapped: std::collections::BTreeSet<Uuid> = wraps.iter().map(|k| k.group_id).collect();
-        for event in kx.take(wraps) {
+        let held = inner.held();
+        let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
+        let events = kx.take(wraps, &held);
+        for event in &events {
             match event {
-                KeyEvent::Received { group_id, .. } => {
-                    if !report.keys_received.contains(&group_id) {
-                        report.keys_received.push(group_id);
+                KeyEvent::Received { group_id, .. } | KeyEvent::Replaced { group_id, .. } => {
+                    if !report.keys_received.contains(group_id) {
+                        report.keys_received.push(*group_id);
                     }
                 }
-                KeyEvent::Pin(PinMismatch { device_id, pinned, offered }) => report.pin_alerts.push(PinAlert { device_id, pinned: fingerprint(&pinned), offered: fingerprint(&offered) }),
+                KeyEvent::Pin(PinMismatch { device_id, pinned, offered }) => report.pin_alerts.push(PinAlert { device_id: *device_id, pinned: fingerprint(pinned), offered: fingerprint(offered) }),
                 _ => {}
             }
         }
         inner.persist_trust(None);
-        // Subgroup trust is parent trust: the requests of devices that
-        // hold a parent's key are answered without a person. Asked for
-        // only by a device that holds a subgroup.
-        if inner.parents.keys().any(|sub| inner.keyring.holds(*sub))
-            && let Ok(requests) = crate::keys::Devices::list_key_requests(&inner.connect, inner.device_id).await
-        {
-            inner.answer_subgroup_requests(requests).await;
-        }
+        // What each wrap said about who has held its key, for the rotation
+        // below; and an invite's secret has done its work once the keys it
+        // vouched for are here.
+        inner.heard_generations(&events);
+        inner.settle_joined(&report.keys_received);
         let listed: Vec<Uuid> = groups.iter().map(|g| g.id).collect();
         for g in groups {
+            if !inner.keyring.holds(g.id) && wrapped.contains(&g.id) {
+                // Its keys are on the server and this device has opened
+                // none: each is sealed under something that is not here
+                // yet (a subgroup's, under a parent's key this device still
+                // waits for) or was made by nobody it shares a secret
+                // with. Asking again would be refused, since the server
+                // counts the device a holder; it waits, and says so.
+                report.fail(g.id, "keys", CoreError::NoKey { group_id: g.id });
+                continue;
+            }
             if !inner.keyring.holds(g.id) || !wrapped.contains(&g.id) {
                 let mut kx = KeyExchange { device_id: inner.device_id, device_key: &*inner.device_key, keyring: &mut inner.keyring, pins: &mut inner.pins, rng: &mut inner.rng };
                 if let Err(e) = kx.request_keys(&inner.connect, g.id, None).await {
@@ -1596,18 +1869,31 @@ impl Core {
                 }
                 changed = true;
             }
+            // A history request that only viewers' devices could answer is
+            // answered by nobody: the device goes on with what the window
+            // had, and its writes go at the next sync.
+            match inner.go_on_if_unanswerable(g.id).await {
+                Ok(events) => changed |= inner.fold_events(g.id, events, &mut report),
+                Err(e) => report.fail(g.id, "history", e),
+            }
             inner.settle_seen(g.id);
             if changed {
                 report.changed.push(g.id);
             }
-            let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
-            match syncer.serve_history(&inner.connect, g.id).await {
-                Ok(events) => {
-                    report.history_served += events.iter().filter(|e| matches!(e, SyncEvent::HistoryServed { .. })).count() as u32;
-                    let wanted: Vec<Uuid> = events.iter().filter_map(|e| if let SyncEvent::FileWanted { object_id, .. } = e { Some(*object_id) } else { None }).collect();
-                    report.files_wanted.extend(inner.wanted_files(g.id, &wanted));
+            // Serving history puts rows into the log, which the relay takes
+            // only from a role that writes: a viewer's device claims
+            // nothing, is told of no file to put back, and leaves every
+            // request to a holder that may answer it.
+            if inner.may_write(g.id).is_ok() {
+                let mut syncer = Syncer { device_id: inner.device_id, store: &mut inner.store, keyring: &inner.keyring, rng: &mut inner.rng };
+                match syncer.serve_history(&inner.connect, g.id).await {
+                    Ok(events) => {
+                        report.history_served += events.iter().filter(|e| matches!(e, SyncEvent::HistoryServed { .. })).count() as u32;
+                        let wanted: Vec<Uuid> = events.iter().filter_map(|e| if let SyncEvent::FileWanted { object_id, .. } = e { Some(*object_id) } else { None }).collect();
+                        report.files_wanted.extend(inner.wanted_files(g.id, &wanted));
+                    }
+                    Err(e) => report.fail(g.id, "history", e),
                 }
-                Err(e) => report.fail(g.id, "history", e),
             }
             inner.follow_file_requests(g.id, &mut report.files_answered).await;
         }
@@ -1851,10 +2137,11 @@ impl Core {
     /// goes into the object's value (the shell edits the object with it).
     /// Refused (`Forbidden`) for a viewer before anything is sent, like
     /// every write: a new file is the first half of a write to its object,
-    /// which a viewer cannot make, and it would only use up the group's
-    /// upload quota. The storage service itself presigns for any member
-    /// (`02-storage.md`): a viewer may put back a file it holds, which is
-    /// serving, not writing.
+    /// which a viewer cannot make; the storage service gives a viewer no
+    /// upload URL either (`02-storage.md`). A slot holds one file for as
+    /// long as the bucket keeps it: a second upload into it is refused by
+    /// the server (`already_exists`), since each call seals under a key of
+    /// its own and the bucket replaces nothing.
     pub async fn upload_file(&self, group_id: Uuid, object_id: Uuid, slot: String, bytes: Vec<u8>) -> Result<FileRef, CoreError> {
         let mut inner = self.inner.lock().await;
         inner.may_write(group_id)?;
@@ -1876,24 +2163,7 @@ impl Core {
         // A file attached here and not yet sent is read where it waits.
         let stored = match inner.queued_file(group_id, object_id, &file) {
             Some(stored) => stored,
-            None => {
-                let key = blob_key(group_id, object_id, &file.slot);
-                let grant = inner.connect.presign_download(group_id, &key).await?;
-                let response = inner
-                    .connect
-                    .transport()
-                    .send(Request { method: "GET".to_owned(), url: grant.url, headers: Vec::new(), body: Vec::new() })
-                    .await
-                    .map_err(|e| CoreError::Api { code: "unavailable".into(), detail: e.to_string() })?;
-                // The bucket answers 404 for a file that is not there (never
-                // uploaded, or expired: `02-storage.md`); anything else is the
-                // bucket failing, and says nothing about the file.
-                if response.status != 200 {
-                    let code = if response.status == 404 { "not_found" } else { "unavailable" };
-                    return Err(CoreError::Api { code: code.into(), detail: format!("download: HTTP {}", response.status) });
-                }
-                response.body
-            }
+            None => inner.get_blob(group_id, &blob_key(group_id, object_id, &file.slot)).await?,
         };
         if sha256(&stored).as_slice() != file.sha256.as_slice() {
             return Err(CoreError::Crypto { detail: "the file's bytes are not the ones the object names".into() });
@@ -1981,6 +2251,8 @@ mod location;
 mod location_tests;
 mod offline;
 mod rotation;
+#[cfg(test)]
+mod hostile_tests;
 pub use files::{FileAnswer, FileWanted};
 pub use location::{LocationFixReport, LocationSharing};
 pub use offline::{KnownGroups, KnownMembers, KnownSession, SECRET_IDENTITY};
@@ -1992,6 +2264,11 @@ mod tests {
     use super::*;
     use crate::harness::{ModelServer, block_on};
     use crate::shell::{FixedClock, MemorySecrets, MemoryStorage, SeededRandom, SoftwareDeviceKey};
+
+    /// A tap on a request, as the holder's screen showed it.
+    fn tap(holder: &Core, request: &PendingRequestView) -> Result<(), ApprovalError> {
+        block_on(holder.approve_key_request(request.request_id, request.device_id, request.fingerprint.clone(), request.invite_verified))
+    }
 
     /// A phone: a core over the in-memory server, signed in as `user`
     /// through a kept session token, its device registered.
@@ -2027,7 +2304,7 @@ mod tests {
         block_on(a.sync()).unwrap();
         block_on(b.join(link)).unwrap();
         let pending = block_on(a.pending_key_requests()).unwrap();
-        block_on(a.approve_key_request(pending[0].request_id)).unwrap();
+        tap(&a, &pending[0]).unwrap();
         block_on(b.sync()).unwrap();
         assert_eq!(block_on(b.list_groups()).unwrap()[0].role, "viewer");
         assert!(matches!(block_on(b.create_object(g, None, ObjectBody::Post(Post { text: "no".into() }))), Err(CoreError::Forbidden { .. })));
@@ -2085,8 +2362,7 @@ mod tests {
         server.relay.evict();
         let a2 = phone(&server, 4, ua);
         block_on(a2.sync()).unwrap();
-        let pending = block_on(a.pending_key_requests()).unwrap();
-        block_on(a.approve_key_request(pending[0].request_id)).unwrap();
+        block_on(a.approve_pairing(block_on(a2.pairing_code()))).unwrap();
         block_on(a2.sync()).unwrap();
         let report = block_on(a.sync()).unwrap();
         assert_eq!(report.history_served, 1, "{report:?}");
@@ -2122,7 +2398,8 @@ mod tests {
         assert_eq!(pending[0].invite_verified, Some(true));
         assert_eq!(pending[0].fingerprint, block_on(b.fingerprint()));
         assert_eq!(pending[0].user_id, ub);
-        block_on(a.approve_key_request(pending[0].request_id)).unwrap();
+        assert!(!pending[0].needs_pairing, "the invite's secret is what the keys are sealed under");
+        tap(&a, &pending[0]).unwrap();
         let report = block_on(b.sync()).unwrap();
         assert_eq!(report.keys_received, vec![g], "{report:?}");
         assert!(report.changed.contains(&g));
@@ -2170,15 +2447,19 @@ mod tests {
         assert!(block_on(a.read_object(g, post)).is_none());
         assert!(block_on(a.read_object(g, photo)).is_none());
 
-        // A's second phone: a member without keys asks, A approves as its
-        // own, and it catches up on everything.
+        // A's second phone: a member without keys asks. No invite vouches
+        // for it, so nothing is shared with it that a tap could seal the
+        // keys under: A scans its pairing code, and it catches up on
+        // everything.
         let a2 = phone(&server, 3, ua);
         let report = block_on(a2.sync()).unwrap();
         assert!(report.keys_received.is_empty() && report.failed.is_empty(), "{report:?}");
         let pending = block_on(a.pending_key_requests()).unwrap();
         assert_eq!(pending.len(), 1, "{pending:?}");
-        assert_eq!(pending[0].invite_verified, None, "no invite: the fingerprint decides");
-        block_on(a.approve_key_request(pending[0].request_id)).unwrap();
+        assert_eq!((pending[0].invite_verified, pending[0].needs_pairing), (None, true), "no invite: its pairing code decides");
+        assert_eq!(tap(&a, &pending[0]), Err(ApprovalError::NeedsPairing { device_id: pending[0].device_id }));
+        assert!(block_on(a2.sync()).unwrap().keys_received.is_empty(), "a tap handed over nothing");
+        assert_eq!(block_on(a.approve_pairing(block_on(a2.pairing_code()))).unwrap().len(), 1);
         let report = block_on(a2.sync()).unwrap();
         assert_eq!(report.keys_received, vec![g]);
         assert_eq!(block_on(a2.read_note(g, note)).unwrap(), "milk\n");
@@ -2207,8 +2488,7 @@ mod tests {
         block_on(fresh.restore_session()).unwrap();
         block_on(fresh.register_device("web".to_owned())).unwrap();
         block_on(fresh.sync()).unwrap();
-        let pending = block_on(a.pending_key_requests()).unwrap();
-        block_on(a.approve_key_request(pending[0].request_id)).unwrap();
+        block_on(a.approve_pairing(block_on(fresh.pairing_code()))).unwrap();
         block_on(fresh.sync()).unwrap();
         let device_id = block_on(fresh.device_id());
         drop(fresh);

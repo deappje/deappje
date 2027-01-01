@@ -104,12 +104,17 @@ pub(super) fn join(holder: &Device, joiner: &Device, g: Uuid) {
     holder.sync();
     block_on(joiner.core.join(link)).unwrap();
     for request in block_on(holder.core.pending_key_requests()).unwrap() {
-        block_on(holder.core.approve_key_request(request.request_id)).unwrap();
+        tap(holder, &request).unwrap();
     }
     joiner.sync();
     holder.sync();
     joiner.sync();
     assert_eq!(block_on(joiner.core.list_groups()).unwrap().iter().find(|v| v.id == g).map(|v| v.phase.clone()), Some("holder".to_owned()));
+}
+
+/// A tap on a request, as `holder`'s screen showed it.
+pub(super) fn tap(holder: &Device, request: &PendingRequestView) -> Result<(), crate::approval::ApprovalError> {
+    block_on(holder.core.approve_key_request(request.request_id, request.device_id, request.fingerprint.clone(), request.invite_verified))
 }
 
 fn photo() -> ObjectBody {
@@ -444,9 +449,7 @@ fn f74_unread_counts_follow_this_devices_own_markers() {
     // seen; what comes after is not, whatever her first phone has looked at.
     let a2 = Device::new(&server, 3, ANNA, NOON + HOUR_MS);
     a2.sync();
-    for request in block_on(a.core.pending_key_requests()).unwrap() {
-        block_on(a.core.approve_key_request(request.request_id)).unwrap();
-    }
+    block_on(a.core.approve_pairing(block_on(a2.core.pairing_code()))).unwrap();
     a2.sync();
     assert_eq!(unread_in(&block_on(a2.core.unread(g))), vec![]);
     b.create(g, None, ObjectBody::Venue(Venue { name: "Bar".into(), ..Default::default() }));
@@ -666,7 +669,10 @@ fn f77_a_scan_approves_the_requests_whose_key_hashes_to_the_code() {
     let code = block_on(a2.core.pairing_code());
     let device = block_on(a2.core.device_id());
     assert!(code.starts_with(&format!("deappje://pair/{device}/")), "{code}");
+    assert_eq!(code.len(), "deappje://pair/".len() + 36 + 1 + 64 + 1 + 64, "the device, the hash of its key, its secret: {code}");
     assert_eq!(block_on(a2.core.pairing_code()), code, "the same at every call");
+    assert_eq!(block_on(a2.reopened(&server).pairing_code()), code, "and after a restart");
+    assert_ne!(block_on(a.core.pairing_code()).rsplit('/').next(), code.rsplit('/').next(), "a secret of each device's own");
     assert_eq!(block_on(a.core.approve_pairing(code.clone())), Err(PairingError::NoRequest { device_id: device }), "it has not asked yet");
     a2.sync();
 
@@ -679,6 +685,11 @@ fn f77_a_scan_approves_the_requests_whose_key_hashes_to_the_code() {
     assert_eq!(groups, expected);
     assert!(approved.iter().all(|r| r.device_id == device && r.user_id == ANNA && r.fingerprint == block_on(a2.core.fingerprint()) && r.invite_verified.is_none()));
     assert!(block_on(a.core.pending_key_requests()).unwrap().is_empty());
+    // What was wrapped is bound to the secret the code carried: the phone
+    // opens it, and a phone that showed another code would not.
+    for wrap in server.devices.wraps_for(device) {
+        assert_eq!(crate::keyring::WrapForm::of(&wrap.wrapped), Some(crate::keyring::WrapForm::Bound(crate::keyring::Binding::Pairing)));
+    }
     let report = a2.sync();
     assert_eq!(report.keys_received.len(), 2, "{report:?}");
     a.sync();
@@ -687,7 +698,7 @@ fn f77_a_scan_approves_the_requests_whose_key_hashes_to_the_code() {
     assert_eq!(block_on(a.core.approve_pairing(code.clone())), Err(PairingError::NoRequest { device_id: device }), "nothing is left to approve");
 
     // What is no code approves nothing.
-    for text in ["", "hello", "https://app.example/join/abc#def", &code[..code.len() - 2]] {
+    for text in ["", "hello", "https://app.example/join/abc#def", &code[..code.len() - 2], &code[..code.len() - 65]] {
         assert_eq!(block_on(a.core.approve_pairing(text.to_owned())), Err(PairingError::NotACode), "{text}");
     }
 
@@ -725,11 +736,12 @@ pub(super) fn api_code<T: std::fmt::Debug>(result: Result<T, CoreError>) -> Stri
 }
 
 /// `device` asks for the keys of the groups it has none of, and `holder`
-/// approves everything pending.
+/// scans its pairing code, which approves every request of it.
 pub(super) fn pair(holder: &Device, device: &Device) {
     device.sync();
-    for request in block_on(holder.core.pending_key_requests()).unwrap() {
-        block_on(holder.core.approve_key_request(request.request_id)).unwrap();
+    match block_on(holder.core.approve_pairing(block_on(device.core.pairing_code()))) {
+        Ok(_) | Err(PairingError::NoRequest { .. }) => {}
+        Err(e) => panic!("the scan approved nothing: {e:?}"),
     }
     device.sync();
     holder.sync();

@@ -190,8 +190,8 @@ pub fn read_plain(store: &Store, keyring: &Keyring, group_id: Uuid, id: Uuid) ->
     match store.row(group_id, id) {
         Some(Row { deleted: false, value: Some(value), .. }) => {
             let envelope = Envelope::decode(value).map_err(SyncError::Envelope)?;
-            let key = keyring.get(group_id, envelope.header.key_id).ok_or(SyncError::NoKey { group_id, key_id: envelope.header.key_id })?;
-            Ok(Some(envelope.open(key, group_id, id).map_err(SyncError::Crypto)?))
+            let opened = keyring.open_with(group_id, envelope.header.key_id, |key| envelope.open(key, group_id, id)).ok_or(SyncError::NoKey { group_id, key_id: envelope.header.key_id })?;
+            Ok(Some(opened.map_err(SyncError::Crypto)?))
         }
         _ => Ok(None),
     }
@@ -224,8 +224,8 @@ impl Syncer<'_> {
 
     fn open(&self, group_id: Uuid, id: Uuid, value: &[u8]) -> Result<(Header, Vec<u8>), SyncError> {
         let envelope = Envelope::decode(value).map_err(SyncError::Envelope)?;
-        let key = self.keyring.get(group_id, envelope.header.key_id).ok_or(SyncError::NoKey { group_id, key_id: envelope.header.key_id })?;
-        let plain = envelope.open(key, group_id, id).map_err(SyncError::Crypto)?;
+        let opened = self.keyring.open_with(group_id, envelope.header.key_id, |key| envelope.open(key, group_id, id)).ok_or(SyncError::NoKey { group_id, key_id: envelope.header.key_id })?;
+        let plain = opened.map_err(SyncError::Crypto)?;
         Ok((envelope.header, plain))
     }
 
@@ -663,6 +663,29 @@ impl Syncer<'_> {
         }
     }
 
+    /// Whether the device waits for a holder to answer its history
+    /// request: it has asked, and the request is not complete.
+    pub fn awaits_history(&self, group_id: Uuid) -> bool {
+        matches!(self.store.group(group_id).map(|g| &g.phase), Some(Phase::CatchingUp { request_id: Some(_), complete: false, .. }))
+    }
+
+    /// Stops waiting for a history request nobody can answer, as when the
+    /// relay says `unfillable`: the device holds the group from what the
+    /// window had, and its outbox goes. The relay counts a viewer's device
+    /// a holder and takes no answer from it (2027-01-01), so a request
+    /// only viewers' devices could answer stays open until it expires;
+    /// the caller knows who else holds the group's keys and calls this
+    /// when none of them may answer. What those devices hold that the
+    /// window does not is not on this one.
+    pub async fn go_on_without_history<R: Relay>(&mut self, relay: &R, group_id: Uuid) -> Result<Vec<Event>, SyncError> {
+        let mut events = Vec::new();
+        let Some(Phase::CatchingUp { request_id: Some(_), floor, complete: false, .. }) = self.store.group(group_id).map(|g| g.phase.clone()) else { return Ok(events) };
+        events.push(Event::Unfillable);
+        let head = self.store.group(group_id).map_or(0, |g| g.head_seq);
+        self.become_holder(relay, group_id, head, floor, &mut events).await?;
+        Ok(events)
+    }
+
     async fn become_holder<R: Relay>(&mut self, relay: &R, group_id: Uuid, head_seq: i64, floor: i64, events: &mut Vec<Event>) -> Result<(), SyncError> {
         let acked = self.store.group(group_id).map_or(0, |g| g.acked_seq);
         if head_seq > acked && !self.ack(relay, group_id, head_seq).await? {
@@ -844,9 +867,9 @@ impl Syncer<'_> {
     ///   the core does not wait on an admin's change of mind. They are
     ///   refused here and the push is settled.
     /// - `invalid_argument` and `failed_precondition`: the request itself
-    ///   is what the server will not take (a value over a megabyte, an id
-    ///   that is another group's). Final for a write pushed **alone**; for
-    ///   a batch the caller finds out which ([`Pushed::Refused`]).
+    ///   is what the server will not take (a value over a megabyte). Final
+    ///   for a write pushed **alone**; for a batch the caller finds out
+    ///   which ([`Pushed::Refused`]).
     /// - Everything else is nothing decided, and the outbox stays:
     ///   `unavailable` and `internal` (an outage, a failing server),
     ///   `permission_denied` with the caller no member any more or the
@@ -1044,7 +1067,10 @@ impl Syncer<'_> {
             let claimed = match relay.claim_history(self.device_id, request.id).await {
                 Ok(c) => c,
                 // Gone meanwhile, or the server does not count this device as
-                // a holder (its next pull finds out): not this device's.
+                // a holder (its next pull finds out), or its user may not
+                // write (a viewer answers no request, and the facade does
+                // not come here for one it knows to be a viewer; a role
+                // that changed since is found out here): not this device's.
                 Err(e) if matches!(e.code, crate::api::Code::NotFound | crate::api::Code::PermissionDenied | crate::api::Code::InvalidArgument) => continue,
                 Err(e) => return Err(e.into()),
             };

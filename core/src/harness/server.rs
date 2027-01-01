@@ -34,6 +34,9 @@ struct InviteRow {
     expires_at_ms: i64,
     max_uses: i32,
     uses: i32,
+    /// Set when a member is removed from the group: the invite admits
+    /// nobody from then on.
+    revoked: bool,
 }
 
 #[derive(Default)]
@@ -92,6 +95,8 @@ pub struct ModelServer {
     bucket: Mutex<BTreeMap<String, Blob>>,
     /// The parts taken down one by one, and whether nothing is reachable.
     down: Mutex<(BTreeSet<ServerPart>, bool)>,
+    /// The members a lying server leaves out of `ListMembers`.
+    hidden: Mutex<BTreeSet<(Uuid, Uuid)>>,
     base_url: String,
 }
 
@@ -134,6 +139,7 @@ impl ModelServer {
             sessions: Mutex::new(BTreeMap::new()),
             bucket: Mutex::new(BTreeMap::new()),
             down: Mutex::new((BTreeSet::new(), false)),
+            hidden: Mutex::new(BTreeSet::new()),
             base_url: base_url.trim_end_matches('/').to_owned(),
         }
     }
@@ -228,6 +234,29 @@ impl ModelServer {
     }
 }
 
+/// A server that lies about its groups, for the tests that play one
+/// (`DevicesModel` has the device service's lies).
+impl ModelServer {
+    /// Names a parent for a group from now on, whatever it was made with:
+    /// `ListGroups` and `GetGroup` say so, and nothing else changes.
+    pub fn lie_parent(&self, group_id: Uuid, parent: Option<Uuid>) {
+        if let Some(group) = self.groups.lock().unwrap().groups.get_mut(&group_id) {
+            group.parent = parent;
+        }
+    }
+
+    /// Leaves a member out of `ListMembers` from now on, or puts them
+    /// back: the membership itself stands.
+    pub fn hide_member(&self, group_id: Uuid, user_id: Uuid, hidden: bool) {
+        let mut hidden_members = self.hidden.lock().unwrap();
+        if hidden {
+            hidden_members.insert((group_id, user_id));
+        } else {
+            hidden_members.remove(&(group_id, user_id));
+        }
+    }
+}
+
 impl ModelServer {
     fn is_down(&self, part: ServerPart) -> bool {
         self.down.lock().unwrap().0.contains(&part)
@@ -244,6 +273,28 @@ impl ModelServer {
         self.groups.lock().unwrap().members.remove(&(group_id, user_id));
         self.relay.remove_member(group_id, user_id);
         self.devices.remove_member(group_id, user_id);
+    }
+
+    /// `RemoveMemberRequest`: the member goes, and every invite of the
+    /// group and of its subgroups is revoked in the same step, or the one
+    /// removed would come back through a link they kept. Leaving revokes
+    /// nothing.
+    fn remove_member(&self, group_id: Uuid, user_id: Uuid) {
+        self.drop_member(group_id, user_id);
+        let groups = self.subtree(group_id);
+        for invite in self.groups.lock().unwrap().invites.values_mut().filter(|i| groups.contains(&i.group_id)) {
+            invite.revoked = true;
+        }
+    }
+
+    /// The device a relay call names must be the caller's own: nobody acks,
+    /// writes, asks or answers as another member's device.
+    fn own_relay_device(&self, user: Uuid, device_id: &str) -> Result<Uuid, ApiError> {
+        let device_id = uuid(device_id, "device_id")?;
+        match self.relay.owner(device_id) {
+            Some(owner) if owner != user => Err(err(Code::PermissionDenied, "not your device")),
+            _ => Ok(device_id),
+        }
     }
 
     fn membership(&self, group_id: Uuid, user_id: Uuid) -> Option<proto::Membership> {
@@ -342,7 +393,7 @@ impl ModelServer {
     }
 
     fn invite_msg(&self, id: Uuid, i: &InviteRow) -> proto::Invite {
-        proto::Invite { id: id.to_string(), group_id: i.group_id.to_string(), code: i.code.clone(), role: role_name(i.role).to_owned(), created_by: i.created_by.to_string(), expires_at_ms: i.expires_at_ms, max_uses: i.max_uses, uses: i.uses, revoked: false }
+        proto::Invite { id: id.to_string(), group_id: i.group_id.to_string(), code: i.code.clone(), role: role_name(i.role).to_owned(), created_by: i.created_by.to_string(), expires_at_ms: i.expires_at_ms, max_uses: i.max_uses, uses: i.uses, revoked: i.revoked }
     }
 
     // ---- group.v1 ----
@@ -393,7 +444,7 @@ impl ModelServer {
                 g.next_code += 1;
                 let code = format!("c{:09}", g.next_code).replace('0', "a").replace('1', "b");
                 let id = Uuid::new_v5(&group_id, code.as_bytes());
-                let row = InviteRow { group_id, code, role, created_by: user, expires_at_ms: r.expires_at_ms, max_uses: r.max_uses, uses: 0 };
+                let row = InviteRow { group_id, code, role, created_by: user, expires_at_ms: r.expires_at_ms, max_uses: r.max_uses, uses: 0, revoked: false };
                 let msg = self.invite_msg(id, &row);
                 g.invites.insert(id, row);
                 proto::CreateInviteResponse { invite: Some(msg) }.encode()
@@ -405,6 +456,9 @@ impl ModelServer {
                     g.invites.iter().find(|(_, i)| i.code == r.code).map(|(id, i)| (*id, i.clone())).ok_or_else(|| err(Code::NotFound, "invite not found"))?
                 };
                 if self.membership(invite.group_id, user).is_none() {
+                    if invite.revoked {
+                        return Err(err(Code::FailedPrecondition, "invite revoked"));
+                    }
                     if invite.expires_at_ms != 0 && invite.expires_at_ms <= now {
                         return Err(err(Code::FailedPrecondition, "the invite expired"));
                     }
@@ -422,10 +476,11 @@ impl ModelServer {
                 let group_id = uuid(&r.group_id, "group_id")?;
                 self.require_role(group_id, user)?;
                 let g = self.groups.lock().unwrap();
+                let hidden = self.hidden.lock().unwrap();
                 let mut members: Vec<(i64, proto::Membership)> = g
                     .members
                     .iter()
-                    .filter(|((gid, _), _)| *gid == group_id)
+                    .filter(|((gid, uid), _)| *gid == group_id && !hidden.contains(&(group_id, *uid)))
                     .map(|((_, uid), (id, role, joined))| (*joined, proto::Membership { id: id.to_string(), group_id: group_id.to_string(), user_id: uid.to_string(), role: role_name(*role).to_owned(), joined_at_ms: *joined }))
                     .collect();
                 members.sort_by_key(|(j, _)| *j);
@@ -438,7 +493,7 @@ impl ModelServer {
                     return Err(err(Code::PermissionDenied, "not an admin"));
                 }
                 let removed = self.membership(group_id, target).ok_or_else(|| err(Code::NotFound, "not a member"))?;
-                self.drop_member(group_id, target);
+                self.remove_member(group_id, target);
                 proto::RemoveMemberResponse { membership: Some(removed) }.encode()
             }
             "SetMemberRole" => {
@@ -499,7 +554,7 @@ impl ModelServer {
 
     // ---- relay.v1 ----
 
-    async fn relay_call(&self, method: &str, body: &[u8]) -> Result<Vec<u8>, ApiError> {
+    async fn relay_call(&self, user: Uuid, method: &str, body: &[u8]) -> Result<Vec<u8>, ApiError> {
         let decode = |e: crate::schema::SchemaError| err(Code::InvalidArgument, e.to_string());
         let sv = "relay.v1.RelayService";
         Ok(match method {
@@ -508,7 +563,7 @@ impl ModelServer {
                 let objects = r.objects.into_iter().map(|o| Ok(crate::relay::PushEntry { id: uuid(&o.id, "id")?, value: if o.deleted || o.value.is_empty() { None } else { Some(o.value) }, base_seq: o.base_seq, deleted: o.deleted })).collect::<Result<Vec<_>, ApiError>>()?;
                 let group_id = uuid(&r.group_id, "group_id")?;
                 let tombstones: Vec<Uuid> = objects.iter().filter(|o| o.deleted).map(|o| o.id).collect();
-                match self.relay.push_objects(uuid(&r.device_id, "device_id")?, group_id, objects, r.quiet).await? {
+                match self.relay.push_objects(self.own_relay_device(user, &r.device_id)?, group_id, objects, r.quiet).await? {
                     crate::relay::PushResult::BehindFloor { evicted_through_seq } => proto::PushObjectsResponse { behind_floor: true, evicted_through_seq, ..Default::default() }.encode(),
                     crate::relay::PushResult::Accepted { accepted, conflicts, head_seq } => {
                         // `storage` on `ObjectDeleted`: a tombstone's files go.
@@ -535,7 +590,7 @@ impl ModelServer {
             }
             "AckSeq" => {
                 let r = proto::AckSeqRequest::decode(body).map_err(decode)?;
-                let a = self.relay.ack_seq(uuid(&r.device_id, "device_id")?, uuid(&r.group_id, "group_id")?, r.seq).await?;
+                let a = self.relay.ack_seq(self.own_relay_device(user, &r.device_id)?, uuid(&r.group_id, "group_id")?, r.seq).await?;
                 proto::AckSeqResponse { evicted_through_seq: a.evicted_through_seq, min_acked_seq: a.min_acked_seq.unwrap_or(0), has_min_acked_seq: a.min_acked_seq.is_some() }.encode()
             }
             "GetHeads" => {
@@ -546,7 +601,7 @@ impl ModelServer {
             }
             "RequestHistory" => {
                 let r = proto::RequestHistoryRequest::decode(body).map_err(decode)?;
-                let h = self.relay.request_history(uuid(&r.device_id, "device_id")?, uuid(&r.group_id, "group_id")?, r.from_seq, r.to_seq, uuid_opt(&r.object_id, "object_id")?).await?;
+                let h = self.relay.request_history(self.own_relay_device(user, &r.device_id)?, uuid(&r.group_id, "group_id")?, r.from_seq, r.to_seq, uuid_opt(&r.object_id, "object_id")?).await?;
                 proto::RequestHistoryResponse { request: Some(history_to(h)) }.encode()
             }
             "GetHistoryRequest" => {
@@ -561,13 +616,13 @@ impl ModelServer {
             }
             "ClaimHistory" => {
                 let r = proto::ClaimHistoryRequest::decode(body).map_err(decode)?;
-                let h = self.relay.claim_history(uuid(&r.device_id, "device_id")?, uuid(&r.request_id, "request_id")?).await?;
+                let h = self.relay.claim_history(self.own_relay_device(user, &r.device_id)?, uuid(&r.request_id, "request_id")?).await?;
                 proto::ClaimHistoryResponse { request: Some(history_to(h)) }.encode()
             }
             "PushHistory" => {
                 let r = proto::PushHistoryRequest::decode(body).map_err(decode)?;
                 let entries = r.entries.into_iter().map(|e| Ok(crate::relay::Entry { id: uuid(&e.id, "id")?, value: if e.deleted || e.value.is_empty() { None } else { Some(e.value) }, seq: e.seq, deleted: e.deleted })).collect::<Result<Vec<_>, ApiError>>()?;
-                let p = self.relay.push_history(uuid(&r.device_id, "device_id")?, uuid(&r.request_id, "request_id")?, entries, r.complete).await?;
+                let p = self.relay.push_history(self.own_relay_device(user, &r.device_id)?, uuid(&r.request_id, "request_id")?, entries, r.complete).await?;
                 proto::PushHistoryResponse { inserted: p.inserted, skipped: p.skipped, through_seq: p.through_seq, complete: p.complete }.encode()
             }
             other => return Err(err(Code::NotFound, format!("{sv}/{other}"))),
@@ -583,9 +638,14 @@ impl ModelServer {
                 let r = proto::RegisterDeviceRequest::decode(body).map_err(decode)?;
                 let device_id = uuid(&r.device_id, "device_id")?;
                 let pk: [u8; 32] = r.public_key.as_slice().try_into().map_err(|_| err(Code::InvalidArgument, "public_key: 32 bytes"))?;
+                // A device already registered to another user stays theirs,
+                // here and in the relay.
+                if self.devices.owner(device_id).is_some_and(|owner| owner != user) {
+                    return Err(err(Code::PermissionDenied, "not the caller's device"));
+                }
                 self.devices.session(device_id, user);
-                self.relay.register_device(device_id, user);
                 self.devices.register_device(device_id, pk, &r.platform).await?;
+                self.relay.register_device(device_id, user);
                 proto::RegisterDeviceResponse { device: Some(proto::Device { id: r.device_id, user_id: user.to_string(), public_key: r.public_key, platform: r.platform, ..Default::default() }) }.encode()
             }
             "SetPushToken" => {
@@ -651,22 +711,28 @@ impl ModelServer {
         Ok(match method {
             "PresignUpload" => {
                 // `handle_presign_upload_request`, in its order: the key's
-                // shape, the size, the member check (any role: a file is
-                // inert without an object, and a viewer may re-upload one
-                // it holds), the slot and its cap. The quota is not
-                // modelled: no test reaches twenty gibibytes.
+                // shape, the size, the member and the role (a viewer is
+                // given no upload URL), the slot and its cap, and whether
+                // the key holds a file already (an upload never replaces
+                // one). The quota is not modelled: no test reaches twenty
+                // gibibytes.
                 let r = proto::PresignUploadRequest::decode(body).map_err(decode)?;
                 let group_id = uuid(&r.group_id, "group_id")?;
                 let slot = parse_key(group_id, &r.key)?;
                 if r.size <= 0 {
                     return Err(err(Code::InvalidArgument, "size: a positive number of bytes"));
                 }
-                self.require_role(group_id, user)?;
+                if self.require_role(group_id, user)? == Role::Viewer {
+                    return Err(err(Code::PermissionDenied, "a viewer uploads no file"));
+                }
                 if !matches!(slot, "full" | "file") {
                     return Err(err(Code::InvalidArgument, format!("key: unknown slot {slot:?}")));
                 }
                 if r.size > SLOT_MAX_BYTES {
                     return Err(err(Code::InvalidArgument, format!("size: over the slot's cap of {SLOT_MAX_BYTES} bytes")));
+                }
+                if self.bucket_has(&r.key) {
+                    return Err(err(Code::AlreadyExists, "key: a file is stored under this key already"));
                 }
                 proto::PresignUploadResponse { key: r.key.clone(), url: format!("{}/bucket/{}?size={}", self.base_url, r.key, r.size), expires_at_ms: now + 900_000 }.encode()
             }
@@ -720,6 +786,7 @@ impl ModelServer {
             Code::FailedPrecondition => (412, "failed_precondition"),
             Code::PermissionDenied => (403, "permission_denied"),
             Code::NotFound => (404, "not_found"),
+            Code::AlreadyExists => (409, "already_exists"),
             Code::Internal => (500, "internal"),
             Code::Unavailable => (503, "unavailable"),
         };
@@ -828,7 +895,7 @@ impl Transport for ModelServer {
         }
         let result = match service {
             "group.v1.GroupService" => self.group_call(user, method, &request.body).await,
-            "relay.v1.RelayService" => self.relay_call(method, &request.body).await,
+            "relay.v1.RelayService" => self.relay_call(user, method, &request.body).await,
             "device.v1.DeviceService" => self.device_call(user, method, &request.body).await,
             "storage.v1.StorageService" => self.storage_call(user, method, &request.body),
             other => Err(err(Code::NotFound, format!("no service {other}"))),

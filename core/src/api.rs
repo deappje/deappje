@@ -16,6 +16,9 @@ pub enum Code {
     PermissionDenied,
     /// A request that is gone.
     NotFound,
+    /// What the call would make is there already (a file under its key in
+    /// the bucket, which never replaces one).
+    AlreadyExists,
     /// The server failed.
     Internal,
     /// The server could not be reached, or the session is gone: nothing
