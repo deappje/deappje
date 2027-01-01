@@ -425,6 +425,20 @@ fn f105_a_generation_minted_by_a_member_who_then_left_is_rotated_away() {
     block_on(d.core.leave_group(g)).unwrap();
     let report = a.sync();
     assert_eq!((report.keys_received.clone(), report.keys_rotated.clone()), (vec![g], vec![g]), "{report:?}");
+
+    // A device that holds a newer generation than its record is of (it
+    // stopped between taking the key and noting who it was for, or kept
+    // its record before wraps said): whoever it knew under the one before
+    // is carried over, so someone gone since still brings a rotation.
+    b.sync();
+    let latest = b.storage.keys(format!("k/{g}/")).len() as u32;
+    let mut record = (latest - 1).to_be_bytes().to_vec();
+    for user in [ANNA, BOB, CARL] {
+        record.extend_from_slice(user.as_bytes());
+    }
+    b.storage.put(format!("w/{g}"), record);
+    let report = block_on(b.reopened(&server).sync()).unwrap();
+    assert_eq!((report.keys_rotated.clone(), report.failed.len()), (vec![g], 0), "{report:?}");
 }
 
 #[test]
