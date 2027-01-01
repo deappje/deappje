@@ -16,6 +16,7 @@ import com.deappje.android.model.Stage
 import com.deappje.android.model.UploadQuality
 import com.deappje.android.model.addMember
 import com.deappje.android.model.addPhotos
+import com.deappje.android.model.approvePairing
 import com.deappje.android.model.closeNote
 import com.deappje.android.model.comment
 import com.deappje.android.model.createInvite
