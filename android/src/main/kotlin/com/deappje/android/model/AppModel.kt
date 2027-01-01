@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.deappje_core.ApprovalException
 import uniffi.deappje_core.Core
 import uniffi.deappje_core.CoreException
 import uniffi.deappje_core.GroupKind
@@ -617,10 +618,25 @@ class AppModel(
         refreshNow()
     }
 
-    /** Approves a key request: the invite vouched for it, or the person compared the code. */
+    /**
+     * Approves a key request as this screen shows it: the core is handed the device, its code and the invite's
+     * verdict back, and wraps only when the server still offers the same under the request. What it refuses is
+     * said in words (Pairing.kt).
+     */
     suspend fun approve(requestId: Uuid) = act {
-        core.approveKeyRequest(requestId)
+        val shown = mutable.value.pending.firstOrNull { it.request.requestId == requestId }?.request
+        var refusal: String? = null
+        if (shown == null) {
+            refusal = "That request is no longer waiting."
+        } else {
+            try {
+                core.approveKeyRequest(shown.requestId, shown.deviceId, shown.fingerprint, shown.inviteVerified)
+            } catch (e: ApprovalException) {
+                refusal = approvalRefusal(e)
+            }
+        }
         refreshNow()
+        refusal?.let { notice(it) }
     }
 
     /** Goes to [screen]; a group opens on its timeline, read from what the phone holds. */

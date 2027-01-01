@@ -17,6 +17,7 @@ import com.deappje.android.model.AppModel
 import com.deappje.android.model.Screen
 import com.deappje.android.model.SignInStep
 import com.deappje.android.model.Stage
+import com.deappje.android.model.approvePairing
 import com.deappje.android.model.deletePost
 import com.deappje.android.model.editPost
 import com.deappje.android.model.post
@@ -211,7 +212,8 @@ class ScreensFeatureTest : HostCoreTest() {
         assertTrue(a.core.pendingKeyRequests().none { it.groupId == g })
         assertEquals(listOf(g), b.core.sync().keysReceived)
 
-        // A device of one's own came through no invite: the code decides.
+        // A device of one's own came through no invite: it is listed with its code, so the person knows which
+        // device asks, and a tap is told to scan it; its pairing code approves it.
         val a2 = world.phone(userA)
         a2.core.sync()
         appA.refresh()
@@ -219,7 +221,12 @@ class ScreensFeatureTest : HostCoreTest() {
         assertEquals(a2.core.fingerprint(), own.request.fingerprint)
         assertEquals(userA, own.request.userId)
         assertNull(own.request.inviteVerified)
+        assertTrue(own.request.needsPairing)
         appA.approve(own.request.requestId)
+        assertTrue(appA.state.value.notice, appA.state.value.notice!!.startsWith("Nothing is shared with that device"))
+        assertEquals(1, appA.state.value.pending.size)
+        assertTrue(a2.core.sync().keysReceived.isEmpty())
+        appA.approvePairing(a2.core.pairingCode())
         assertTrue(appA.state.value.pending.isEmpty())
         assertEquals(listOf(g), a2.core.sync().keysReceived)
     }

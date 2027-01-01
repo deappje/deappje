@@ -48,10 +48,12 @@ class HistoryFeatureTest : HostCoreTest() {
         assertEquals("android", pending[0].platform)
         assertEquals(a2.core.deviceId(), pending[0].deviceId)
         assertEquals(a2.core.fingerprint(), pending[0].fingerprint)
-        // No invite vouches for a device of one's own: the field is absent
-        // and the fingerprint decides.
+        // No invite vouches for a device of one's own: the field is absent,
+        // and there is nothing a tap could seal its keys under. Its pairing
+        // code carries what is.
         assertNull(pending[0].inviteVerified)
-        a.core.approveKeyRequest(pending[0].requestId)
+        assertTrue(pending[0].needsPairing)
+        assertEquals(1, a.core.approvePairing(a2.core.pairingCode()).size)
 
         val report = a2.core.sync()
         assertEquals(listOf(g), report.keysReceived)

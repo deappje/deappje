@@ -698,7 +698,7 @@ class ObjectsFeatureTest : HostCoreTest() {
         b.core.join(link)
         val pending = a.core.pendingKeyRequests().filter { it.groupId == g }
         assertEquals(true, pending[0].inviteVerified)
-        a.core.approveKeyRequest(pending[0].requestId)
+        tap(a, pending[0])
         b.core.sync()
         val seen = b.core.readObject(g, secrets[0].id)!!
         assertEquals(userA, seen.author)

@@ -14,6 +14,7 @@ import uniffi.deappje_core.GroupProfile
 import uniffi.deappje_core.ModelServer
 import uniffi.deappje_core.ObjectBody
 import uniffi.deappje_core.ObjectView
+import uniffi.deappje_core.PendingRequestView
 import uniffi.deappje_core.Post
 import uniffi.deappje_core.SyncFailure
 import uniffi.deappje_core.Uuid
@@ -150,12 +151,18 @@ suspend fun invite(a: Phone, g: Uuid, role: String = "member"): String {
     return ORIGIN + link
 }
 
-/** Holder [a] approves the request of [device], found by its device id. */
+/** A tap on a request as the holder's screen showed it. */
+suspend fun tap(a: Phone, request: PendingRequestView) = a.core.approveKeyRequest(request.requestId, request.deviceId, request.fingerprint, request.inviteVerified)
+
+/**
+ * Holder [a] approves the request of [device], found by its device id: by a tap when the invite it came through
+ * vouches for it (or a parent's key is shared), and by its pairing code when nothing is (`needsPairing`).
+ */
 suspend fun approve(a: Phone, device: Phone) {
     val id = device.core.deviceId()
     val request = a.core.pendingKeyRequests().firstOrNull { it.deviceId == id }
     assertNotNull("a request from $id", request)
-    a.core.approveKeyRequest(request!!.requestId)
+    if (request!!.needsPairing) a.core.approvePairing(device.core.pairingCode()) else tap(a, request)
 }
 
 /** [b] joins [a]'s group through an invite and is approved; afterwards [b] holds the key. */
