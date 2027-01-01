@@ -29,12 +29,21 @@ public final class EventKitCalendar: DeviceCalendar {
         preferences.string(forKey: identifierKey(groupId)).flatMap { store.calendar(withIdentifier: $0) }
     }
 
+    /// Where the phone puts new events; a phone without any account has
+    /// its local source.
+    private var sourceOfNewCalendars: EKSource? {
+        store.defaultCalendarForNewEvents?.source ?? store.sources.first(where: { $0.sourceType == .local }) ?? store.sources.first
+    }
+
+    public func accountOfNewCalendars() async -> String? {
+        guard let source = sourceOfNewCalendars, source.sourceType != .local else { return nil }
+        return source.title
+    }
+
     private func makeCalendar(for groupId: Uuid, title: String) throws -> EKCalendar {
         let calendar = EKCalendar(for: .event, eventStore: store)
         calendar.title = title
-        // Where the phone puts new events; a phone without any account
-        // has its local source.
-        guard let source = store.defaultCalendarForNewEvents?.source ?? store.sources.first(where: { $0.sourceType == .local }) ?? store.sources.first else {
+        guard let source = sourceOfNewCalendars else {
             throw EKError(.calendarHasNoSource)
         }
         calendar.source = source

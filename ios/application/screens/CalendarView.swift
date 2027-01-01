@@ -98,6 +98,9 @@ private struct MirrorSwitch: View {
     let app: AppModel
     let calendar: CalendarModel
     @State private var busy = false
+    /// The account this phone keeps new calendars in, when it is not the
+    /// phone itself: read once, and said under the switch.
+    @State private var account: String?
 
     var body: some View {
         let groupId = calendar.groupId
@@ -125,8 +128,18 @@ private struct MirrorSwitch: View {
                 Text("The group's events and birthdays, in a calendar of their own on this phone. Other apps on this phone that may read your calendar can then read them.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let account {
+                    // The mirror leaves the group's encryption: on a phone
+                    // that keeps its calendars in an account, the copy goes
+                    // to that account too, and the person hears it here,
+                    // before the switch and not after.
+                    Text("This phone keeps new calendars in \u{201C}\(account)\u{201D}, so these events and birthdays are also copied to that account, where deappje's encryption does not protect them.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
         }
+        .task { account = await app.calendarMirror.accountOfNewCalendars() }
     }
 }
 

@@ -40,6 +40,16 @@ public protocol DeviceCalendar: AnyObject {
     func remove(key: String, from groupId: Uuid) async throws
     /// Removes the group's calendar with everything in it.
     func removeCalendar(of groupId: Uuid) async throws
+    /// The account a new calendar of this phone is kept in and copied to
+    /// (iCloud, Google, Exchange, by the name the phone gives it), or nil
+    /// when it stays on the phone. The mirror writes the group's events
+    /// and birthdays in the clear, so a person is told this before they
+    /// switch it on.
+    func accountOfNewCalendars() async -> String?
+}
+
+extension DeviceCalendar {
+    public func accountOfNewCalendars() async -> String? { nil }
 }
 
 /// A calendar in memory: a test's phone, and a phone before anyone gave
@@ -109,6 +119,12 @@ public final class CalendarMirror {
     /// Whether the group is mirrored into this phone's calendar.
     public func isOn(_ groupId: Uuid) -> Bool {
         preferences.mirrorsCalendar(groupId)
+    }
+
+    /// The account the group's calendar would be kept in and copied to, by
+    /// the phone's name for it, or nil when it stays on the phone.
+    public func accountOfNewCalendars() async -> String? {
+        await device.accountOfNewCalendars()
     }
 
     /// Turns the mirror on for a group: asks the person, then writes the
