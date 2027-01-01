@@ -23,8 +23,8 @@ definitive rejection is classified as such.
 
 - **Membership cascade**: parent removal removes subgroup memberships atomically; concurrent
   single-use invite.
-- **Viewer**: a viewer pulls, acks, downloads, answers a history request and re-uploads a file
-  it holds, and is refused on push and on approving another user's device;
+- **Viewer**: a viewer pulls, acks and downloads, and is refused on push, on claiming or
+  answering a history request (2027-01-01) and on approving another user's device;
   promotion to member lifts the refusals without a key change.
 - **Sequence integrity**: N tasks push to one group concurrently; the resulting `seq` set is
   `1..=N` with no gaps; a reader polling during the run never observes a seq it later misses.

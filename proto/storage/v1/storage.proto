@@ -14,7 +14,10 @@ service StorageService {
 
 // A presigned PUT for key under the caller's group, of exactly size bytes
 // (the slot's cap and the group's quota apply; the PUT is signed for that
-// Content-Length).
+// Content-Length). The caller's role must write (a viewer is
+// permission_denied), and a key that already holds a file is
+// already_exists: an upload never replaces a file, and the one that is
+// there is the upload.
 message PresignUploadRequest {
   string group_id = 1;
   string key = 2;

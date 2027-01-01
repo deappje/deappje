@@ -215,6 +215,42 @@ pub(crate) async fn wrapper_of_key<'e>(e: impl PgExecutor<'e>, group_id: Uuid, k
         .await
 }
 
+/// Drops a whole generation, every copy of it whoever wrapped the copy,
+/// when the device that published it (its earliest row's wrapper) is
+/// still `publisher`: one statement, so a generation another device
+/// published meanwhile is never the one that goes. Answers the devices
+/// whose copy went.
+pub(crate) async fn delete_generation_published_by<'e>(e: impl PgExecutor<'e>, group_id: Uuid, key_id: i32, publisher: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        "DELETE FROM wrapped_key WHERE group_id = $1 AND key_id = $2 \
+         AND (SELECT wrapped_by_device FROM wrapped_key WHERE group_id = $1 AND key_id = $2 ORDER BY created_at, id LIMIT 1) = $3 \
+         RETURNING device_id",
+    )
+    .bind(group_id)
+    .bind(key_id)
+    .bind(publisher)
+    .fetch_all(e)
+    .await
+}
+
+/// The devices holding a copy of one key id of the group.
+pub(crate) async fn holders_of_key<'e>(e: impl PgExecutor<'e>, group_id: Uuid, key_id: i32) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>("SELECT DISTINCT device_id FROM wrapped_key WHERE group_id = $1 AND key_id = $2")
+        .bind(group_id)
+        .bind(key_id)
+        .fetch_all(e)
+        .await
+}
+
+/// The key ids of the group the device holds a copy of, ascending.
+pub(crate) async fn key_ids_held<'e>(e: impl PgExecutor<'e>, group_id: Uuid, device_id: Uuid) -> Result<Vec<i32>, sqlx::Error> {
+    sqlx::query_scalar::<_, i32>("SELECT DISTINCT key_id FROM wrapped_key WHERE group_id = $1 AND device_id = $2 ORDER BY key_id")
+        .bind(group_id)
+        .bind(device_id)
+        .fetch_all(e)
+        .await
+}
+
 /// The devices holding a key for the group, with their rows.
 pub(crate) async fn holder_devices<'e>(e: impl PgExecutor<'e>, group_id: Uuid) -> Result<Vec<model::Device>, sqlx::Error> {
     sqlx::query_as::<_, model::Device>(AssertSqlSafe(format!(

@@ -22,9 +22,11 @@ sequenceDiagram
     J->>S: GetWrappedKeys
 ```
 
-Who may fulfil: a device that holds a key for the group, whose user is an
-admin or member, or the requesting device's own user whatever their role
-(`approver_allowed`). A viewer approves nothing but its own devices. The
+Who may fulfil: a device that holds a key for the group and whose user is
+a member of it now: an admin or member, or the requesting device's own
+user whatever their role (`approver_allowed`). A viewer approves nothing but its own devices. What
+it hands over is keys it holds itself (`hands_over_held_keys`): a key id
+it has no copy of refuses the batch. The
 server verifies no tag and no fingerprint: that is the person's tap on the
 holder's device (`docs/01-deappje/02-device.md`, the three ways).
 
@@ -38,11 +40,25 @@ holders: all one handler, with these rules in order.
 2. A rotation (`key_id > 1`) is published by a holder of the previous key.
 3. One publisher per key id (`publisher_allowed`): rows from another device
    under the same id refuse the batch, the loser re-reads and adopts.
+   Unless that device no longer stands (`publisher_stands`: it is gone, or
+   its user is no longer a member): then its generation is deleted whole,
+   in the transaction that inserts this batch, and this device is the
+   publisher. Two bounds: never key 1, and only for a batch that lands a
+   copy for every device that held the old generation and still stands
+   (`replaces_whole`), so giving way takes nobody's row.
 4. A wrap lands for a device that is registered, whose user is a member,
    and, for a rotation, that holds the previous key; the rest of the batch
    is dropped and the answer shows what landed.
 5. `ON CONFLICT DO NOTHING` on the unique `(group_id, key_id, device_id)`,
    so the same publisher's repeat lands nothing twice.
+
+## Whose a device is (`CheckDeviceOwner`, from `relay`)
+
+`relay` keeps a row per device and group and lets a member act only as a
+device of their own. It asks here when its row cannot answer: `owned` is
+true when the device is registered and the named user registered it, the
+rule `own_device` applies to every API call of this nanoservice. A device
+id nobody registered is nobody's, and so is a removed one.
 
 ## Wake-ups (`push.rs`)
 
@@ -52,6 +68,7 @@ holders: all one handler, with these rules in order.
 | `FulfilKeyRequest` | the requesting device | `keys` |
 | `GroupHeadAdvanced` (from `relay`) | every holder device but the writer's, whose user is a member | `head` |
 | `MemberRemoved` (from `group`) | the remaining holder devices | `rotate` |
+| `RemoveDevice` | per group the device held: the remaining holder devices whose user is a member, its owner's others included | `rotate` |
 | `HistoryRequested` (from `relay`) | the devices `relay` listed, the requester excluded | `history` |
 | `HistoryReady` (from `relay`) | the requester device | `history_ready` |
 
@@ -65,7 +82,7 @@ the client polls heads on foreground anyway.
 | Trigger | What goes | `DeviceLeftGroup` to `relay` |
 |---|---|---|
 | `MemberRemoved` | the user's wraps and requests in that group | every device of the user, keys or not (relay may hold a row for a device that acked before its keys came) |
-| `RemoveDevice` | the device's wraps, requests and row | per group the device held a key for |
+| `RemoveDevice` | the device's wraps, requests and row | per group the device held a key for; the remaining holders of each are pushed `rotate` |
 | `PurgeUserDevices` | every device of the user with its wraps and requests | per (group held, device) |
 | `PurgeGroupKeys` | every wrap and request of the group | none: the group is gone, `relay` purges its own |
 
@@ -84,3 +101,7 @@ the client polls heads on foreground anyway.
 | 9 | A device with no push token | `wake` | Not woken; it syncs when opened |
 | 10 | Neither push service configured | `Providers` | Every send refused definitively, logged and dropped; a deploy does not wait for the secrets (`k8s/app/deployment.yaml`) |
 | 11 | A second `MemberRemoved` for the same user | `handle_member_removed` | Nothing to delete; relay is told again, the holders asked to rotate again, all idempotent |
+| 12 | A key id whose only rows were left by a member since removed, or by a device since removed | same | The stale generation is deleted and the batch accepted: a publisher that is gone blocks nobody |
+| 13 | A fulfilment with a key id the fulfilling device holds no copy of | `handle_fulfil_key_request_request` | `PermissionDenied` for the whole batch; nothing lands, the request stays open |
+| 14 | A removed member whose key rows are still there (`MemberRemoved` lost) | `handle_list_devices_request`, `handle_list_key_requests_request`, `approver_allowed` | `PermissionDenied` on the holder list, an empty request list, no fulfilment even for its own device; members do not see its devices among the holders |
+| 15 | A generation every device holds, whose publisher is gone, published again by a device that lacks it, for itself or for some | same | `FailedPrecondition`: the batch leaves a standing holder without a copy, so nothing gives way. Key 1 gives way to no batch |

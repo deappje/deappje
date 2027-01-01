@@ -14,14 +14,16 @@ hours. Directive §2 per table, §7 (counter row under
 
 | column | type | notes |
 |---|---|---|
-| id | uuid | primary key, client-minted |
-| group_id | uuid | |
+| id | uuid | client-minted; primary key with `group_id` |
+| group_id | uuid | primary key with `id`: an object is its group and its id together, and the same id in another group is another object |
 | value | bytes, nullable | ≤ 1 MiB; null on a tombstone. A plaintext header (`type`, `schema_version`, `key_id`) followed by the ciphertext; the server never parses it. A blob reference (slot, hash, size, content key) is inside the ciphertext, and so is a photo's thumbnail |
 | seq | int64 | per group, strictly increasing; an edit takes a new seq, so a row's seq identifies its state |
 | deleted | bool | tombstone flag; the tombstone's own `seq` is its deletion mark; a tombstone is evicted like any row |
 | uploaded_at | timestamp | when this row landed on the server, by push or by a history re-insert; evicted 672 hours later |
 
-Indexes: unique `(group_id, seq)`; `(uploaded_at)` for eviction. The parent of an object lives inside its encrypted value, and
+Indexes: unique `(group_id, seq)`; `(uploaded_at)` for eviction. Every read, write and conflict
+of a row is by `(group_id, id)`: ids are the client's, and some are derived from a group id and
+a user id (`06-object-types.md`), so nothing one group holds may stand in another's way. The parent of an object lives inside its encrypted value, and
 its type, schema version and key id in the value's plaintext header (`06-object-types.md`): the
 server never sees the structure of a group's data, nor what kind of thing a row is, nor who
 wrote it: the author is inside the ciphertext, and the writer of a push is only used to leave
@@ -45,11 +47,13 @@ Created with zeros on the first push to a group.
 |---|---|---|
 | group_id | uuid | primary key (with device_id) |
 | device_id | uuid | |
+| user_id | uuid, nullable | the user who registered the device, as `device` answered when the row was made (`CheckDeviceOwnerRequest`); every call that writes as a device is refused when the row carries another user. Null only on a row older than the column (2027-01-01), until the device's next call binds it |
 | acked_seq | int64 | the device holds every row of the group with `seq ≤` this, from seq 1 up; 0 for a device that has just joined or started over |
 | updated_at | timestamp | the last ack |
 
 Index `(device_id)`. A device's first act in a group is `AckSeqRequest { seq: 0 }`, which creates
-the row; a device that starts over sends the same. Deleted on `DeviceLeftGroup` from `device`,
+the row for the caller once `device` has answered that the device is theirs; a device that
+starts over sends the same. Deleted on `DeviceLeftGroup` from `device`,
 and by the age rule of `evict_objects` when the device's ack is below the floor and it has not
 acked for 672 hours: a device that has not acked a row that gets evicted is evicted with it. A
 row with `acked_seq ≥ evicted_through_seq` is a **holder**: it has the whole group. A row below
@@ -66,7 +70,7 @@ group's rows, so nothing it has not acked can be evicted by ack from under it.
 | from_seq | int64 | 1 for a device that joins or starts over |
 | to_seq | int64 | the eviction floor the requester saw; rows above it are still on the server |
 | object_id | uuid, nullable | a request for one object instead of a range |
-| claimed_by | uuid, nullable | the holder device answering it; named to that device only, never to another (a device id is the caller's word, so another member holding it could push as the claimer) |
+| claimed_by | uuid, nullable | the holder device answering it; named to that device only, never to another (no other device has a use for it) |
 | claimed_at | timestamp, nullable | a claim older than 5 minutes without `complete` counts as abandoned |
 | through_seq | int64 | the last seq a holder pushed back so far: `from_seq - 1` before any, `to_seq` once complete; the requester acks no further |
 | completed_at | timestamp, nullable | set by the claimer's last call; the row stays, marked, for the requester to read |
@@ -96,7 +100,7 @@ One transaction:
    server cannot tell a create from an edit of a row it no longer has, so a batch of "creates"
    from such a device could carry a hard-deleted object straight back in. A new member therefore
    gets the history and acks past the floor before its first post.
-3. Per object, in request order, read the current row:
+3. Per object, in request order, read the group's current row under the id:
    - **No row** (new, or evicted) ⇒ accept.
    - **`base_seq == seq`** ⇒ accept: write the object at `seq = head + 1`, head advances. If
      `deleted`: null `value`, `deleted = true`.
@@ -160,10 +164,27 @@ commit after a higher one and a client that pulled in between misses it forever 
   act in a group and whenever it starts over, and which creates or resets its row. `seq >
   head_seq` is refused. A device acks after applying a `ChangeSet` with `more = false`, with
   that response's `head_seq`, and a device catching up acks each page of history as it applies
-  it (below). Upserts `group_device` on the device's word.
+  it (below). Upserts `group_device`, for the caller's own device only ("Whose a device is").
 - `GetHeadsRequest { group_ids }` → `HeadList [{ group_id, head_seq, evicted_through_seq,
   min_acked_seq? }]`, one `CheckMembershipRequest` per id, so a device sees at once where it
   stands in every group.
+
+**Whose a device is.** A device id is not the caller's word: it is a device the caller
+registered with `device`, and `relay` holds that on the `group_device` row (`user_id`). An ack,
+a push, a history request, a claim and a history push are refused with `permission_denied`
+(`not your device`) when the device they name belongs to another user or to nobody. `device`
+is asked (`CheckDeviceOwnerRequest { device_id, user_id }` → `DeviceOwnerCheck { owned }`, its
+rule, its answer) in three cases only: an ack of 0, every time, since that is what makes a row
+or starts it over, so a row is never made for a device that is not the caller's or that was
+removed since; a call by a device that has no row; and a call that finds a row without an
+owner, from before the column, which is bound to the caller on the spot when the device is
+theirs and acts for nobody until then. Every other call reads the owner off the row it reads
+anyway, so a device that has acked costs no messenger round trip per ack. The reads
+(`PullChanges`, `GetHeads`, `GetHistoryRequest`, `ListHistoryRequests`) are the member's,
+whatever device id they carry: they change nothing and answer nothing a member may not see.
+Without this a member could name another member's device: an ack of 0 under it took that
+device out of the holders, its next push was answered `behind_floor`, and it threw the group
+away to start over, with nobody left at the floor to give the history back.
 
 **The path of a new device**, taken on joining and on starting over: ack 0, which gives it a row
 and pins the group's minimum ack at 0; pull from 0 and apply the window, to have something to
@@ -216,7 +237,8 @@ unclaimed, plus claimed more than 5 minutes ago) and claims one:
 `claimed_at` older than 5 minutes) that records the device and the time; the first caller wins
 and the rest are answered `taken` (or `complete`, when the last push landed between the read and
 the update). The claimer itself claiming again, as after a lost answer, is answered `claimed`. A
-caller that is not a holder is refused. Only the claimer
+caller that is not a holder is refused, and so is a caller whose role does not write (a
+`viewer`; below). Only the claimer
 may then push, so one holder uploads, not every holder. A claimer that dies is replaced after 5
 minutes by whoever claims next, and the rows it already restored are skipped on the re-push.
 Client policy: a holder claims a one-object request only if it still has the file; the
@@ -234,9 +256,19 @@ After each call it records `through_seq` on the row (the last seq of the call; `
 complete one, whatever its last entry: the range may end in rows nobody holds) and, on the last
 call, `completed_at`, and sends `HistoryReady { request_id, requester_device, through_seq,
 complete }` to `device`, which wakes the requester. A call from a device that does not hold the
-claim, or for a request that is complete or no longer exists, is refused. Any role may answer:
-serving history is reading, not writing. An answer marked complete is complete: every holder
-holds the whole group, so what the claimer lacked no device has.
+claim, or for a request that is complete or no longer exists, is refused. **A `viewer` neither
+claims nor pushes** (2027-01-01; the role is asked at the claim and again at every push, so a
+claimer made a viewer meanwhile pushes nothing more). The first design let any role answer, as
+"serving what it holds, not writing". It is writing: the entries land in the log as the group's
+rows at the seqs the claimer names, every device that catches up applies them, and a value
+carries nothing that says who wrote it or that it ever was in the log, only that a key holder
+sealed it, which a viewer is. So a viewer could hand a joiner a tombstone for a post, an
+altered value or an object the group never had, and the joiner's own client would carry the
+deletes on as a member. The lasting answer is a signature of the writing device inside each
+value, checked against the author and the role by whoever applies it; until the core has one,
+history is answered by the roles that may write, and a group whose only holders are viewers
+waits for a writer's device like a group whose holders are offline. An answer marked complete
+is complete: every holder holds the whole group, so what the claimer lacked no device has.
 
 The requester pages the restored rows from its ack, which is below them, and acks as it goes;
 every other device's cursor is already past those numbers, so nobody else sees any traffic.
@@ -340,6 +372,7 @@ a member" and purges locally. Idempotent.
 | Sends | Response | To |
 |---|---|---|
 | CheckMembershipRequest | MembershipCheck | group |
+| CheckDeviceOwnerRequest | DeviceOwnerCheck | device: is this device one this user registered; asked at an ack of 0, for a device without a row, and for a row without an owner |
 | GroupHeadAdvanced | (void) | device |
 | ObjectDeleted | (void) | storage |
 | HistoryRequested | (void) | device |
@@ -357,18 +390,21 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
 
 - **One row per object.** `object.id` is the primary key; an edit updates the row with the new
   seq and `uploaded_at`, so a row's seq is its state and an evicted object edited by a holder
-  comes back as a new row. An id that belongs to another group refuses the batch.
+  comes back as a new row. An id that belongs to another group refuses the batch. (Reversed
+  2027-01-01, below: the key is `(group_id, id)` and no group's id refuses another's.)
 - **The device id is the caller's word within their membership**, as the plan says; `relay` has
   no route to verify that a device belongs to the caller, and a device id is a client-minted
   random UUID. A first ack above 0 without a row is refused (`a device's first ack in a group is
-  0`), so a row is only ever created at 0.
+  0`), so a row is only ever created at 0. (Reversed 2027-01-01, below: the id is not a secret,
+  `ListDevices` hands every holder's to every holder.)
 - **Pull** pages 500 by default and 2000 at most. `GetHeads` leaves out the groups the caller is
   not in rather than refusing, so a device learns of a removal while offline.
 - **History**: the requester cannot claim its own request; a claim by a device below the floor
   is refused; a history push is validated whole before anything is locked (oldest first,
   strictly ascending, inside the range, one object when the request names one, never above the
   head); `through_seq` is the last entry's seq (`to_seq` on complete). `unfillable`
-  answers with a nil id. Any role may answer history, as designed.
+  answers with a nil id. Any role may answer history, as designed. (Reversed 2027-01-01,
+  below.)
 - **A request outlives its completion** (2026-10-31): `complete` marks the row (`completed_at`,
   `through_seq = to_seq`) instead of deleting it, and `GetHistoryRequest` reads it, so the
   requester follows its request through the relay and the `history_ready` wake-up is a hurry-up
@@ -396,6 +432,36 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
   as an option, on the wire a value plus `has_min_acked_seq`. The API maps one to one; `value`
   passes through untouched and an empty value on the wire is none.
 
+What the security review of 2027-01-01 changed:
+
+- **A device id is bound to its user** ("Whose a device is"). `group_device` carries `user_id`
+  (migration `20270101000100`, nullable: the database holds rows from before it, and no
+  migration reads `device`'s table to fill them, so a row takes its owner on its device's next
+  call). `relay` sends `CheckDeviceOwnerRequest` to `device`, the one new message. An ack of 0
+  always asks; a bound row never does. Under the counter lock the row is read again and must
+  still be the caller's, so a row that lost its owner between the check and the lock (a replica
+  of the older version writing during a deploy) is refused once and bound by the next call.
+
+- **An object's identity is `(group_id, id)`** (migration `20270101000200`: the primary key is
+  swapped in one statement under one lock; the rows that were there stay, since an id unique on
+  its own is unique within its group). The id alone was the key, a row of any group answered a
+  lookup, and a push that found another group's row was refused (`the id belongs to another
+  group`). A removed member, who knows a group's ids, or anyone who can derive a singleton id,
+  could therefore create those ids in a group of their own, never ack there, and for 672 hours
+  at a time block the other group's edits, deletes and first writes of them, while a history
+  restore skipped them in silence and still reported complete. Now the lookup, the update and
+  the re-insert's conflict are the group's own, the refusal is gone, and with it the answer
+  that told a caller an id existed in a group they were not in. `ObjectDeleted` already named
+  the group, so `storage` deletes under the right prefix as before.
+
+- **History is answered by a role that may write** (`handlers::serves_history`, at
+  `ClaimHistory` and at every `PushHistory`; "History requests" has the reason). The holders a
+  request is announced to are still every device at or above the floor, viewers' included: the
+  relay does not keep roles, a viewer's device that wakes finds its claim refused
+  (`permission_denied`, which the core already takes as "not this device's"), and the request
+  stays open for the next holder. `unfillable` still means no other device is at the floor; a
+  group whose other holders are all viewers gets an open request that waits.
+
 ## Tests
 
 - Unit: CAS-on-seq acceptance matrix (no row, match, mismatch, the same three on a tombstone);
@@ -418,7 +484,14 @@ What the code settled beyond the text above (`nanoservices/relay`, 2026-10-30):
   and the second claimer's re-push skips what the first restored; a history re-insert keeps the
   original seqs, moves neither head nor floor, skips ids that have a row (live or tombstone),
   restores a tombstone as a tombstone, arrives oldest first, and is refused once the request is
-  gone or from a device without the claim.
+  gone or from a device without the claim; a member naming another member's device, or a device
+  nobody registered, is refused at the ack (0 and above), the push, the history request, the
+  claim and the history push, and no row is made; a bound device's calls ask `device` nothing;
+  ids another group holds rows for are created, edited, deleted and restored in this group as
+  if the other did not exist, and the other group's rows stay as they were; a viewer's claim
+  is refused and so is the push of a claimer made a viewer since, nothing of theirs is in the
+  log, and the request stays open for a holder that writes; the two migrations
+  of 2027-01-01 apply over a database that holds rows, which are all still there after.
 - Property test: random interleavings of push/pull/ack/evict across N simulated devices, with
   history re-inserted by simulated holders and a device that falls behind starting over,
   converge to the same row per object on every holder; every device holds exactly the group's

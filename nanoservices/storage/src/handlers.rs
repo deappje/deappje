@@ -1,8 +1,9 @@
 //! The handler trait implementation: one method per message this
 //! nanoservice handles (routing.yaml). A plain executor: it checks who is
-//! asking (`group` answers membership), where (the key under the caller's
-//! group prefix, the slot's cap, the group's quota), and hands out a
-//! presigned URL; on a tombstone or a purge it lists a prefix and deletes
+//! asking (`group` answers membership and the role), where (the key under
+//! the caller's group prefix, the slot's cap, the group's quota, and for an
+//! upload that the key holds no file yet), and hands out a presigned URL;
+//! on a tombstone or a purge it lists a prefix and deletes
 //! what it finds, `Unfenced` (no claim on a request path).
 
 use basable_core::{AppError, Code, Ctx};
@@ -86,6 +87,24 @@ pub fn hour_of(t: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp(secs - secs.rem_euclid(3600), 0).unwrap_or(t)
 }
 
+/// Who is given an upload URL: a role that may write. A file is not inert:
+/// its key is derived from an object's id, which every member reads in the
+/// log, so a URL for it is a write to the group's data.
+pub fn uploads(role: Role) -> Result<(), AppError> {
+    if role.can_write() {
+        Ok(())
+    } else {
+        Err(AppError::permission_denied("a viewer does not upload"))
+    }
+}
+
+/// Whether a listing under `key` as a prefix shows `key` itself: the
+/// bucket answers keys in order, so the key comes before any longer one
+/// that merely starts with it.
+pub fn holds_key(listed: &[String], key: &str) -> bool {
+    listed.iter().any(|k| k == key)
+}
+
 /// The quota rule: the group's declared bytes over the window, this upload
 /// included, stay within the cap.
 pub fn within_quota(used_including_this: i64, cap: i64) -> bool {
@@ -123,6 +142,15 @@ impl Storage {
             .map_err(config_err("quota"))?
             .map(|o| o.message.max_bytes_per_168h)
             .ok_or_else(|| AppError::failed_precondition("storage: no storage quota configured"))
+    }
+
+    /// Whether the bucket holds a file under exactly this key: a read, by
+    /// the listing the deletes already use.
+    async fn key_exists(&self, ctx: &Ctx, key: &str) -> Result<bool, AppError> {
+        let listed = (self.calls.list_keys)(ctx.clone(), key.to_owned(), 1)
+            .await
+            .map_err(|e| AppError::wrap(Code::Unavailable, "storage: list", e))?;
+        Ok(holds_key(&listed, key))
     }
 
     fn presign(&self, method: PresignMethod, key: &str, expires: std::time::Duration, now: DateTime<Utc>) -> Result<String, AppError> {
@@ -163,15 +191,22 @@ impl<R: StorageRoutes> StorageHandler<R> for Storage {
         if msg.size <= 0 {
             return Err(AppError::invalid_argument("size: a positive number of bytes"));
         }
-        // Any role: a file is inert without an object, and a viewer may
-        // re-upload one it holds.
-        self.require_member(ctx, &s, msg.caller, msg.group_id).await?;
+        uploads(self.require_member(ctx, &s, msg.caller, msg.group_id).await?)?;
         let cap = self
             .slot_cap(&object.slot)
             .await?
             .ok_or_else(|| AppError::invalid_argument(format!("key: unknown slot {:?}", object.slot)))?;
         if msg.size > cap {
             return Err(AppError::invalid_argument(format!("size: over the slot's cap of {cap} bytes")));
+        }
+        // An upload never replaces a file: a key that holds one gets no URL,
+        // whoever asks, and costs the group's quota nothing. The PUT itself
+        // cannot carry the condition (a presigned `If-None-Match` is a
+        // header the uploader must send, and the clients that are out do
+        // not), so this is where it is refused; a URL handed out while the
+        // key was empty stays good for its fifteen minutes.
+        if self.key_exists(ctx, &msg.key).await? {
+            return Err(AppError::already_exists("key: a file is already there; an upload does not replace one"));
         }
         let quota = self.quota().await?;
         let now = Utc::now();
@@ -242,6 +277,21 @@ mod tests {
         }
         let other = Uuid::from_u128(3);
         assert_eq!(parse_key(g, &format!("g/{other}/o/{o}/full")).unwrap_err().code(), Code::PermissionDenied);
+    }
+
+    #[test]
+    fn a_viewer_is_given_no_upload_url() {
+        assert!(uploads(Role::Admin).is_ok());
+        assert!(uploads(Role::Member).is_ok());
+        assert_eq!(uploads(Role::Viewer).unwrap_err().code(), Code::PermissionDenied);
+    }
+
+    #[test]
+    fn a_key_is_held_only_by_itself() {
+        let key = "g/a/o/b/file";
+        assert!(holds_key(&[key.to_owned()], key));
+        assert!(!holds_key(&["g/a/o/b/filex".to_owned()], key), "a longer key that starts with it is another file");
+        assert!(!holds_key(&[], key));
     }
 
     #[test]

@@ -19,6 +19,7 @@ sequenceDiagram
     participant S as storage
     D->>R: PushObjects (group, objects with base_seq, quiet)
     R->>G: CheckMembership: admin or member
+    R->>R: the device's row carries the caller (else: not your device)
     R->>R: lock group_head; holder? (ack >= floor) else behind_floor
     R->>R: per object: no row or base == seq: write at head+1; else conflict with the current row
     R->>R: commit
@@ -34,19 +35,45 @@ shares its position sends once a minute (`docs/01-deappje/08-map.md`, L6);
 the server cannot tell what a quiet push holds, and its tombstones still
 reach `storage`, which cannot know the object has no files.
 
-The compare-and-set (`handlers::cas`): no row, or `base_seq` equal to the
-row's seq, accepts and takes the next seq; anything else answers the
+The compare-and-set (`handlers::cas`), over the group's own row under the
+id (`repository::get_object`): no row, or `base_seq` equal to the row's
+seq, accepts and takes the next seq; anything else answers the
 current row, tombstone or not. The holder check (`handlers::is_holder`)
 refuses the whole batch when the device has no row or its ack is below the
 eviction floor: a device that has not seen everything the server evicted
 cannot be trusted with an empty slot, `base_seq = 0` included.
+
+## Whose a device is
+
+Every call that writes as a device (`AckSeq`, `PushObjects`,
+`RequestHistory`, `ClaimHistory`, `PushHistory`) is the caller's own
+device or `PermissionDenied` (`not your device`). The `group_device` row
+carries the user who registered the device (`user_id`), so a device that
+has acked is checked against the row the handler reads anyway
+(`handlers::row_owner`). `device` is asked, through
+`CheckDeviceOwnerRequest`, only where the row cannot answer:
+
+```mermaid
+stateDiagram-v2
+    [*] --> no_row: the device never acked in this group
+    no_row --> bound: AckSeq 0, after device answered "the caller's"
+    no_row --> no_row: any call by another user, or for an unregistered id (refused, nothing made)
+    unbound --> bound: the owner's next call, after device answered "the caller's"
+    unbound --> unbound: any other caller (refused, nothing bound)
+    bound --> bound: AckSeq 0 again (device asked again: a removed device does not start over)
+    bound --> [*]: DeviceLeftGroup, the age rule, the purge
+```
+
+`unbound` is a row from before the owner column (2027-01-01). The check
+before the transaction is `callers_device`; the row read under the counter
+lock must still be the caller's (`callers_row`).
 
 ## Pull, ack, heads
 
 - `PullChanges` pages rows with `seq > since_seq`, oldest first, with the
   head, the floor, the lowest ack among the group's devices and `more`.
 - `AckSeq` (`handlers::ack_allowed`): a device's first act in a group is 0,
-  which creates its row; acks are monotone, never above the head; 0 again
+  which creates its row, for the caller's own device; acks are monotone, never above the head; 0 again
   starts over. The row's ack pins the group's minimum, so nothing it has
   not acked is evicted by ack from under it.
 - `GetHeads` answers the groups the caller is a member of among those
@@ -59,7 +86,7 @@ stateDiagram-v2
     [*] --> unfillable: no other device at or above the floor (nothing stored)
     [*] --> complete: the restore witness covers the range (nil id, nothing stored)
     [*] --> open: a row, HistoryRequested to the holders (none when an older open request covers it)
-    open --> claimed: ClaimHistory by a holder (first wins; the rest: taken; the claimer again: claimed)
+    open --> claimed: ClaimHistory by a holder whose role writes (first wins; the rest: taken; the claimer again: claimed)
     claimed --> open: 5 minutes without complete (abandoned: claimable again)
     claimed --> claimed: PushHistory, oldest first, rows re-inserted at their original seqs, through_seq recorded; HistoryReady to the requester
     claimed --> complete: PushHistory complete (completed_at, through_seq = to_seq; the row stays)
@@ -75,9 +102,15 @@ every sync, so a lost `HistoryReady` costs only the wait for that sync, and
 `not_found` means swept (the requester starts over). Every answer names
 `claimed_by` to the claimer only.
 
-A re-inserted row keeps its seq and gets a fresh `uploaded_at`; an id that
-already has a row, at any seq, live or tombstone, is skipped: the current
-row always wins. Neither the head nor the floor moves.
+Serving history is writing (`handlers::serves_history`): the entries land
+in the log as the group's rows, and nothing in a value says who wrote it
+or that it was ever there. A viewer's claim is refused, and the role is
+asked again at every push, so a claimer made a viewer since pushes nothing
+more and its claim is taken over after five minutes.
+
+A re-inserted row keeps its seq and gets a fresh `uploaded_at`; an id the
+group already has a row for, at any seq, live or tombstone, is skipped: the
+current row always wins. Neither the head nor the floor moves.
 
 ## Sweeps
 
@@ -95,9 +128,9 @@ row always wins. Neither the head nor the floor moves.
 | # | Trigger | Code path | Behaviour |
 |---|---|---|---|
 | 1 | A push from a device with no row, or below the floor | `handle_push_objects_request` | `BehindFloor { evicted_through_seq }`, whatever the batch holds; the device starts over (ack 0, pull, history) |
-| 2 | A viewer pushes | same | `PermissionDenied`; a viewer pulls, acks and answers history |
+| 2 | A viewer pushes | same | `PermissionDenied`; a viewer pulls and acks |
 | 3 | A value over 1 MiB, an empty value, a live object without one, an id twice | same | `InvalidArgument` for the whole batch |
-| 4 | An id that belongs to another group | same | `FailedPrecondition` for the batch: ids are the client's, and never shared |
+| 4 | An id another group holds a row for | same | Nothing: an object is `(group_id, id)`, so the other group's row is another object and is never read |
 | 5 | A delete over a stale base | same | A conflict carrying the current row, like any edit |
 | 6 | A live push from the tombstone's seq | same | Accepted: an un-delete is the client's decision |
 | 7 | Two replicas push to one group at once | `lock_head` | Serialized on the counter row: a gap-free sequence |
@@ -110,3 +143,7 @@ row always wins. Neither the head nor the floor moves.
 | 14 | A history push for a request that was completed or expired | same | `NotFound` |
 | 15 | Eviction by age while a device is catching up | `evict_by_age` | The device's row stays while its ack is recent; it loses it after a window without acks |
 | 16 | A purge of a group with many rows | `handle_purge_group_objects_request` | Ten thousand rows per call, the counter and the devices with the last batch; `remaining` says what is left |
+| 17 | A call that names another member's device, or a device nobody registered | `callers_device`, `callers_row` | `PermissionDenied` (`not your device`) at the ack, the push, the history request, the claim and the history push; no row is made or moved |
+| 18 | A row from before the owner column | `callers_device` | `device` is asked once; the row is bound to its owner and answers by itself from then on; anyone else is refused and binds nothing |
+| 19 | An ack of 0 by a device that was removed | `handle_ack_seq_request` | `PermissionDenied`: 0 always asks `device`, so a removed device gets no row back |
+| 20 | A viewer claims a history request, or pushes under a claim it took as a member | `handle_claim_history_request`, `handle_push_history_request` | `PermissionDenied`; nothing lands, the request stays open (or is taken over after five minutes) for a holder whose role writes |

@@ -52,10 +52,10 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 
 | Feature | Decision | Note | Rationale |
 |---|---|---|---|
-| Create group, invite by link/code, accept | include | code with expiry, max uses and the joiner's role; no admin approval of joins | Load-bearing. Approval of join requests was not asked for; an admin controls exposure through max uses and revocation. |
+| Create group, invite by link/code, accept | include | code with expiry, max uses and the joiner's role; no admin approval of joins | Load-bearing. Approval of join requests was not asked for; an admin controls exposure through max uses and revocation. Revocation is what removing a member does to the group's invites (2027-01-01); revoking one by hand has no API yet. |
 | Leave group, remove member (admin) | include | triggers key rotation | Load-bearing. |
 | Subgroups (members ⊆ parent, own key) | include | since round 20 (2026-10-29): `AddMemberRequest` adds a parent member directly, no invite and no tap, the adder's device wrapping the subgroup keys for the devices that hold the parent's key; `group_profile.kind` renders a subgroup as a side chat or a full group | Requested; cheap once groups exist. A chat without one person (a present) is a subgroup: a key boundary is the only thing that hides it, and the subgroup's expenses and photos are hidden with it. |
-| Roles: admin, member, viewer | include | viewer reads only: the server refuses its pushes to the log and its approval of other users' devices; it may answer history requests and re-upload files, which is serving, not writing; invites carry the role; admins change it | Round 9 (2026-10-26). A read-only member is one role check in two handlers. |
+| Roles: admin, member, viewer | include | viewer reads only: the server refuses its pushes to the log, its approval of other users' devices and, since 2027-01-01, its answers to history requests (a history push lands in the log, and values carry no proof of who wrote them, so serving history is writing until they do; `02-relay.md`); invites carry the role; admins change it | Round 9 (2026-10-26). A read-only member is one role check in two handlers. The security review of 2027-01-01 made it four: the two history handlers. |
 | Group deletion | include | a `group_purge` processing object in `group` drives the purge of relay, storage and device until each reports nothing left; subgroups are purged first | Round 1. A purge must finish, so it is driven by a reconciler with direct requests, not an event. |
 | Data export | include | client-side: everything the device holds, bundled on the device | Round 1. No server work: the server cannot produce a readable export. |
 | Account deletion | include | a `user_purge` processing object in `group`: leave every group (promoting the longest-standing member where the user was the only admin, deleting groups where they were the only member), purge the user's devices and keys, delete the Kratos identity | Round 4 (2026-10-17). App stores require it; a purge must finish, so it is a reconciler. |
@@ -70,7 +70,7 @@ Decision: `include` is in the backend plan now; `later` is designed around but n
 | Key rotation on removal | include | | Cheap; closes the ex-member hole. |
 | Push tokens (APNs, FCM) | include | silent push on group head advance | Replaces polling. |
 | Key backup / recovery without another member | exclude | | Rejoin via another member's device is the chosen path. |
-| Remove a device | include | the owner drops a lost or dead device; its keys go and `relay` stops asking it for history | Round 7. Since round 12 a dead device blocks nothing beyond the window: the eviction that passes its ack takes its row. |
+| Remove a device | include | the owner drops a lost or dead device; its keys go, `relay` stops asking it for history, and the remaining holders are asked to rotate (2027-01-01); its session is not ended (`02-device.md`) | Round 7. Since round 12 a dead device blocks nothing beyond the window: the eviction that passes its ack takes its row. |
 
 ### Object log
 

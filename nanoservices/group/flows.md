@@ -16,6 +16,10 @@ are what commits:
   member is a no-op that consumes no use);
 - a removal or leave in a parent cascades to its subgroups in the same
   transaction, one `MemberRemoved` per group, sent after the commit;
+- a removal also revokes every invite of those groups in that transaction
+  (`repository::revoke_invites_in_tree`): the person removed knows the
+  link they came in through, and an old link must not undo a removal. An
+  admin hands out a new one. A leave revokes nothing;
 - the last admin cannot leave or be demoted while other members remain;
 - the last member cannot leave: they delete the group instead (an empty
   group would be unreachable forever);
@@ -92,3 +96,5 @@ group already stamped has its purge ensured and this user's rows dropped.
 | 10 | No `KRATOS_ADMIN_URL` (local dev) | `NoopProvider` | The lookup errors, the pass retries with backoff: an account purge waits at `identity` until Kratos is reachable |
 | 11 | The last admin wants out of a group with members | `handle_leave_group_request`, `handle_set_member_role_request` | `FailedPrecondition`; promote someone first |
 | 12 | A viewer calls `AddMember` on a subgroup | `handle_add_member_request` | `PermissionDenied`: adding is writing |
+| 13 | A removed member accepts the invite they joined through, or one they made | `handle_remove_member_request`, `invite_admits` | `FailedPrecondition: invite revoked`: the removal revoked the group's and its subgroups' invites in its own transaction; a new invite from an admin admits |
+| 14 | An accept and a removal of the same user at once | `lock_group` | Serialized on the group row: the accept finds the user still a member (nothing to do) or the invite revoked |

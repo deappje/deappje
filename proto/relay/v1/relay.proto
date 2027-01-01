@@ -4,7 +4,10 @@ package relay.v1;
 
 // RelayService: the API of nanoservice `relay`, the group log. Every method
 // needs a Kratos session; the caller is the session's identity, and every
-// request names the calling device. Ids are UUIDs as text; a value is the
+// request names the calling device, which is one the caller registered
+// (DeviceService.RegisterDevice): a call that writes as another user's
+// device, or as one nobody registered, is permission_denied. Ids are UUIDs
+// as text; a value is the
 // object's envelope (plaintext header, ciphertext), which the server never
 // parses; a seq numbers a group's writes (docs/01-deappje/02-relay.md).
 service RelayService {
@@ -131,9 +134,8 @@ message GetHeadsResponse {
 // id is empty) or "complete" (the claimer pushed its last call; the row
 // stays a window from its completion, then the sweep drops it).
 // through_seq is the last seq pushed back so far: from_seq - 1 before any,
-// to_seq once complete. claimed_by is set only for the claimer itself: a
-// device id is the caller's word, so the relay names the claimer to no
-// other device.
+// to_seq once complete. claimed_by is set only for the claimer itself: the
+// relay names the claimer to no other device.
 message HistoryRequest {
   string id = 1;
   string group_id = 2;

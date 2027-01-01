@@ -27,7 +27,8 @@ pub mod reason {
     pub const KEY_REQUEST: &str = "key_request";
     /// The keys the device asked for arrived: fetch them.
     pub const KEYS: &str = "keys";
-    /// A member left: one holder mints and publishes the next key.
+    /// A member left, or a member removed one of their devices: one
+    /// holder mints and publishes the next key.
     pub const ROTATE: &str = "rotate";
     /// A history request to answer, if this device holds the range.
     pub const HISTORY: &str = "history";
@@ -42,7 +43,10 @@ pub enum Wakeup {
     Head { group_id: Uuid, head_seq: i64 },
     KeyRequest { group_id: Uuid, request_id: Uuid },
     Keys { group_id: Uuid, request_id: Uuid },
-    Rotate { group_id: Uuid, removed_user: Uuid },
+    /// `gone` is who no longer holds the group's keys: the user that was
+    /// removed, or the device its owner removed. It names the event for
+    /// the effect key and is not sent.
+    Rotate { group_id: Uuid, gone: Uuid },
     History { request_id: Uuid, group_id: Uuid, from_seq: i64, to_seq: i64, object_id: Option<Uuid> },
     HistoryReady { request_id: Uuid, through_seq: i64, complete: bool },
 }
@@ -101,7 +105,7 @@ impl Wakeup {
             Wakeup::Head { group_id, head_seq } => format!("head:{device_id}:{group_id}:{head_seq}"),
             Wakeup::KeyRequest { request_id, .. } => format!("key_request:{device_id}:{request_id}"),
             Wakeup::Keys { request_id, .. } => format!("keys:{device_id}:{request_id}"),
-            Wakeup::Rotate { group_id, removed_user } => format!("rotate:{device_id}:{group_id}:{removed_user}"),
+            Wakeup::Rotate { group_id, gone } => format!("rotate:{device_id}:{group_id}:{gone}"),
             Wakeup::History { request_id, .. } => format!("history:{device_id}:{request_id}"),
             Wakeup::HistoryReady { request_id, through_seq, .. } => format!("history_ready:{device_id}:{request_id}:{through_seq}"),
         }

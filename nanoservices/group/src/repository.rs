@@ -258,6 +258,24 @@ pub(crate) async fn record_invite_use<'e>(e: impl PgExecutor<'e>, id: Uuid) -> R
     Ok(())
 }
 
+/// Revokes every invite of a group and of the groups below it that is
+/// not revoked yet: the groups a removal takes a membership from. Answers
+/// how many it revoked. A revoked invite admits nobody (`invite_admits`),
+/// whatever uses and time it had left.
+pub(crate) async fn revoke_invites_in_tree<'e>(e: impl PgExecutor<'e>, group_id: Uuid) -> Result<u64, sqlx::Error> {
+    let done = sqlx::query(
+        "WITH RECURSIVE sub AS ( \
+             SELECT id FROM groups WHERE id = $1 \
+             UNION ALL \
+             SELECT g.id FROM groups g JOIN sub ON g.parent_group_id = sub.id) \
+         UPDATE invite i SET revoked = TRUE, updated_at = clock_timestamp() FROM sub WHERE i.group_id = sub.id AND NOT i.revoked",
+    )
+    .bind(group_id)
+    .execute(e)
+    .await?;
+    Ok(done.rows_affected())
+}
+
 pub(crate) async fn delete_invites_of_groups<'e>(e: impl PgExecutor<'e>, ids: &[Uuid]) -> Result<u64, sqlx::Error> {
     let done = sqlx::query("DELETE FROM invite WHERE group_id = ANY($1)").bind(ids).execute(e).await?;
     Ok(done.rows_affected())

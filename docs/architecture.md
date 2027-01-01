@@ -24,7 +24,7 @@ Owns devices, push tokens, wrapped group keys and key requests; sends silent pus
 
 - Plain tables: `device`, `wrapped_key`, `key_request`.
 - External systems: `apns` (send_apns: idempotent), `fcm` (send_fcm: idempotent).
-- Handles: `RegisterDeviceRequest` → `Device`, `SetPushTokenRequest` → `Device`, `ListDevicesRequest` → `DeviceList`, `RequestGroupKeysRequest` → `KeyRequest`, `ListKeyRequestsRequest` → `KeyRequestList`, `FulfilKeyRequestRequest` → `KeyRequest`, `PublishWrappedKeysRequest` → `WrappedKeyList`, `GetWrappedKeysRequest` → `WrappedKeyList`, `RemoveDeviceRequest` → `Device`, `GroupHeadAdvanced`, `MemberRemoved`, `HistoryRequested`, `HistoryReady`, `PurgeGroupKeysRequest` → `PurgeResult`, `PurgeUserDevicesRequest` → `PurgeResult`.
+- Handles: `RegisterDeviceRequest` → `Device`, `SetPushTokenRequest` → `Device`, `ListDevicesRequest` → `DeviceList`, `RequestGroupKeysRequest` → `KeyRequest`, `ListKeyRequestsRequest` → `KeyRequestList`, `FulfilKeyRequestRequest` → `KeyRequest`, `PublishWrappedKeysRequest` → `WrappedKeyList`, `GetWrappedKeysRequest` → `WrappedKeyList`, `RemoveDeviceRequest` → `Device`, `GroupHeadAdvanced`, `MemberRemoved`, `HistoryRequested`, `HistoryReady`, `PurgeGroupKeysRequest` → `PurgeResult`, `PurgeUserDevicesRequest` → `PurgeResult`, `CheckDeviceOwnerRequest` → `DeviceOwnerCheck`.
 - Sends: `CheckMembershipRequest`, `DeviceLeftGroup`.
 - API: `DeviceService` (RegisterDevice, SetPushToken, ListDevices, RequestGroupKeys, ListKeyRequests, FulfilKeyRequest, PublishWrappedKeys, GetWrappedKeys, RemoveDevice).
 
@@ -35,7 +35,7 @@ The relay — ciphertext per group until every holder has acked it, 672 hours at
 - Plain tables: `object`, `group_head`, `group_device`, `history_request`.
 - Schedules (ticker workers): `evict_objects` every 1h, `expire_history_requests` every 1h.
 - Handles: `PushObjectsRequest` → `PushResult`, `PullChangesRequest` → `ChangeSet`, `AckSeqRequest` → `AckResult`, `GetHeadsRequest` → `HeadList`, `RequestHistoryRequest` → `HistoryRequest`, `GetHistoryRequestRequest` → `HistoryRequest`, `ListHistoryRequestsRequest` → `HistoryRequestList`, `ClaimHistoryRequest` → `HistoryRequest`, `PushHistoryRequest` → `PushHistoryResult`, `DeviceLeftGroup`, `PurgeGroupObjectsRequest` → `PurgeResult`.
-- Sends: `CheckMembershipRequest`, `GroupHeadAdvanced`, `ObjectDeleted`, `HistoryRequested`, `HistoryReady`.
+- Sends: `CheckMembershipRequest`, `CheckDeviceOwnerRequest`, `GroupHeadAdvanced`, `ObjectDeleted`, `HistoryRequested`, `HistoryReady`.
 - API: `RelayService` (PushObjects, PullChanges, AckSeq, GetHeads, RequestHistory, GetHistoryRequest, ListHistoryRequests, ClaimHistory, PushHistory).
 
 ### `storage`
@@ -85,6 +85,7 @@ Presigns uploads and downloads under the caller's group prefix, deletes an objec
 | `HistoryRequested` | (event) | `relay`  | `device`  |
 | `HistoryReady` | (event) | `relay`  | `device`  |
 | `DeviceLeftGroup` | (event) | `device`  | `relay`  |
+| `CheckDeviceOwnerRequest` | `DeviceOwnerCheck` | `relay`  | `device`  |
 | `PushObjectsRequest` | `PushResult` |  | `relay`  |
 | `PullChangesRequest` | `ChangeSet` |  | `relay`  |
 | `AckSeqRequest` | `AckResult` |  | `relay`  |

@@ -3,9 +3,11 @@
 //! the one piece of concurrency control in the system is here: every write
 //! to a group's log, and every move of its floor, runs under the group's
 //! counter row locked `FOR UPDATE` (`repository::lock_head`, the Directive
-//! §7). Membership is `group`'s to answer and is asked per request; the
-//! device id is the caller's word, within their membership, as the plan
-//! says (a device id is an unguessable client-minted UUID).
+//! §7). Membership is `group`'s to answer and is asked per request. A
+//! device id is bound to its user: the `group_device` row carries the user
+//! who registered the device, which `device` answers when the row is made
+//! (`CheckDeviceOwnerRequest`), and every call that writes as a device is
+//! refused when the device is another user's (`callers_device`).
 //!
 //! A messenger send is remote I/O (invariant 7): every event goes out
 //! after the transaction it announces has committed.
@@ -14,8 +16,8 @@ use basable_core::{AppError, Code, Ctx};
 use chrono::{DateTime, Duration, Utc};
 use interfaces::{RelayHandler, RelayRoutes, RelaySender};
 use messages::{
-    Accepted, CheckMembershipRequest, Conflict, Entry, GroupHeadAdvanced, Head, HistoryReady, HistoryRequested, HistoryStatus, ObjectDeleted, PushEntry,
-    PushResult, Role,
+    Accepted, CheckDeviceOwnerRequest, CheckMembershipRequest, Conflict, Entry, GroupHeadAdvanced, Head, HistoryReady, HistoryRequested, HistoryStatus,
+    ObjectDeleted, PushEntry, PushResult, Role,
 };
 use uuid::Uuid;
 
@@ -46,9 +48,8 @@ fn entry(o: &model::Object) -> Entry {
 }
 
 /// A request as the calling device sees it. The claimer is named only to
-/// itself: a device id is the caller's word (`02-relay.md`), so the
-/// claimer's id in another member's hands would let it push as the
-/// claimer.
+/// itself: no other device has a use for it, and a device id is not
+/// handed around without one.
 fn history_msg(r: &model::HistoryRequest, device_id: Uuid, status: HistoryStatus) -> messages::HistoryRequest {
     messages::HistoryRequest {
         id: r.id,
@@ -118,6 +119,54 @@ pub fn ack_allowed(seq: i64, current: Option<i64>, head_seq: i64) -> Result<(), 
         None => Err(AppError::failed_precondition("a device's first ack in a group is 0")),
         Some(c) if seq < c => Err(AppError::failed_precondition("ack below the device's own cursor")),
         Some(_) => Ok(()),
+    }
+}
+
+/// Who a `group_device` row acts for, as a pure function of its owner
+/// column and the caller.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RowOwner {
+    /// The row carries the caller.
+    Caller,
+    /// The row carries another user: the call is refused.
+    Another,
+    /// A row from before the owner column: `device` is asked, and the row
+    /// is bound to the caller when the device is theirs.
+    Unbound,
+}
+
+pub fn row_owner(owner: Option<Uuid>, caller: Uuid) -> RowOwner {
+    match owner {
+        Some(u) if u == caller => RowOwner::Caller,
+        Some(_) => RowOwner::Another,
+        None => RowOwner::Unbound,
+    }
+}
+
+/// Who answers a history request: a role that may write. What a holder
+/// pushes back lands in the log as the group's rows, at the seqs it names,
+/// and nothing in a value says who wrote it or whether it ever was in the
+/// log, so serving history is writing: a viewer neither claims nor pushes.
+pub fn serves_history(role: Role) -> Result<(), AppError> {
+    if role.can_write() {
+        Ok(())
+    } else {
+        Err(AppError::permission_denied("a viewer does not answer history requests"))
+    }
+}
+
+fn not_your_device() -> AppError {
+    AppError::permission_denied("not your device")
+}
+
+/// The row a transaction read under the counter lock, which must still be
+/// the caller's: a row that changed hands, or lost its owner, between the
+/// check before the transaction and the lock is refused, and the device's
+/// next call settles it.
+fn callers_row(row: Option<model::GroupDevice>, caller: Uuid) -> Result<Option<model::GroupDevice>, AppError> {
+    match row {
+        Some(r) if row_owner(r.user_id, caller) != RowOwner::Caller => Err(not_your_device()),
+        other => Ok(other),
     }
 }
 
@@ -191,12 +240,38 @@ impl Relay {
             .ok_or_else(|| AppError::permission_denied("not a member of this group"))
     }
 
-    /// Whether the device holds the group now: its row at or above the
-    /// current floor.
-    async fn holder(&self, group_id: Uuid, device_id: Uuid) -> Result<bool, AppError> {
-        let floor = repo::get_head(&*self.pool, group_id).await.map_err(db("head"))?.map_or(0, |h| h.evicted_through_seq);
-        let ack = repo::get_group_device(&*self.pool, group_id, device_id).await.map_err(db("group device"))?.map(|d| d.acked_seq);
-        Ok(is_holder(ack, floor))
+    /// Refuses a device that is not the caller's, on `device`'s word: a
+    /// device id nobody registered is nobody's.
+    async fn require_own_device<R: RelayRoutes>(&self, ctx: &Ctx, s: &RelaySender<'_, R>, user_id: Uuid, device_id: Uuid) -> Result<(), AppError> {
+        if s.send_check_device_owner_request(ctx, CheckDeviceOwnerRequest { device_id, user_id }).await?.owned {
+            Ok(())
+        } else {
+            Err(not_your_device())
+        }
+    }
+
+    /// The calling device's row in the group, or none when it has none,
+    /// after making sure the device is the caller's. A row that carries
+    /// its owner answers from the row alone, which is every call of a
+    /// device that has acked since the column came; `device` is asked only
+    /// for a device without a row and for a row without an owner, which is
+    /// bound to the caller on the spot. Runs before any transaction (a
+    /// messenger send is remote I/O, invariant 7).
+    async fn callers_device<R: RelayRoutes>(&self, ctx: &Ctx, s: &RelaySender<'_, R>, caller: Uuid, group_id: Uuid, device_id: Uuid) -> Result<Option<model::GroupDevice>, AppError> {
+        let Some(row) = repo::get_group_device(&*self.pool, group_id, device_id).await.map_err(db("group device"))? else {
+            self.require_own_device(ctx, s, caller, device_id).await?;
+            return Ok(None);
+        };
+        match row_owner(row.user_id, caller) {
+            RowOwner::Caller => Ok(Some(row)),
+            RowOwner::Another => Err(not_your_device()),
+            RowOwner::Unbound => {
+                self.require_own_device(ctx, s, caller, device_id).await?;
+                // Whoever bound it first has it: the row as it stands now.
+                let bound = repo::adopt_group_device(&*self.pool, group_id, device_id, caller).await.map_err(db("bind group device"))?;
+                callers_row(bound, caller)
+            }
+        }
     }
 }
 
@@ -208,10 +283,12 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
         if !self.require_member(ctx, &s, msg.caller, msg.group_id).await?.can_write() {
             return Err(AppError::permission_denied("a viewer does not write to the log"));
         }
+        self.callers_device(ctx, &s, msg.caller, msg.group_id, msg.device_id).await?;
         let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(db("begin"))?;
         let head = repo::lock_head(&mut tx, msg.group_id).await.map_err(db("lock head"))?;
-        let ack = repo::get_group_device(&mut *tx, msg.group_id, msg.device_id).await.map_err(db("group device"))?.map(|d| d.acked_seq);
+        let row = callers_row(repo::get_group_device(&mut *tx, msg.group_id, msg.device_id).await.map_err(db("group device"))?, msg.caller)?;
+        let ack = row.map(|d| d.acked_seq);
         if !is_holder(ack, head.evicted_through_seq) {
             // Not a holder: its word is worth nothing, base_seq 0 included.
             return Ok(PushResult::BehindFloor { evicted_through_seq: head.evicted_through_seq });
@@ -221,12 +298,9 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
         let mut conflicts = Vec::new();
         let mut tombstones = Vec::new();
         for o in &msg.objects {
-            let current = repo::get_object(&mut *tx, o.id).await.map_err(db("object"))?;
-            if let Some(c) = &current
-                && c.group_id != msg.group_id
-            {
-                return Err(AppError::failed_precondition(format!("object {}: the id belongs to another group", o.id)));
-            }
+            // The group's own row under the id: what another group holds
+            // under the same id is another object, and nothing here reads it.
+            let current = repo::get_object(&mut *tx, msg.group_id, o.id).await.map_err(db("object"))?;
             match cas(current.as_ref().map(|c| c.seq), o.base_seq) {
                 Cas::Conflict => {
                     let c = current.expect("a conflict has a current row");
@@ -236,7 +310,7 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
                     head_seq += 1;
                     let value = if o.deleted { None } else { o.value.as_deref() };
                     if current.is_some() {
-                        repo::update_object(&mut *tx, o.id, value, head_seq, o.deleted, now).await.map_err(db("update object"))?;
+                        repo::update_object(&mut *tx, msg.group_id, o.id, value, head_seq, o.deleted, now).await.map_err(db("update object"))?;
                     } else {
                         let row = model::Object {
                             id: o.id,
@@ -294,12 +368,27 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
 
     async fn handle_ack_seq_request(&self, ctx: &Ctx, msg: messages::AckSeqRequest, s: RelaySender<'_, R>) -> Result<messages::AckResult, AppError> {
         self.require_member(ctx, &s, msg.caller, msg.group_id).await?;
+        // An ack of 0 makes the device's row or starts it over, so `device`
+        // is asked every time: a row is never made for a device that is
+        // not the caller's, nor for one that was removed since. Any other
+        // ack moves a row that is there, and the row says whose it is.
+        if msg.seq == 0 {
+            self.require_own_device(ctx, &s, msg.caller, msg.device_id).await?;
+        } else {
+            self.callers_device(ctx, &s, msg.caller, msg.group_id, msg.device_id).await?;
+        }
         let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(db("begin"))?;
         let head = repo::lock_head(&mut tx, msg.group_id).await.map_err(db("lock head"))?;
-        let current = repo::get_group_device(&mut *tx, msg.group_id, msg.device_id).await.map_err(db("group device"))?.map(|d| d.acked_seq);
-        ack_allowed(msg.seq, current, head.head_seq)?;
-        repo::upsert_ack(&mut *tx, msg.group_id, msg.device_id, msg.seq, now).await.map_err(db("ack"))?;
+        let row = repo::get_group_device(&mut *tx, msg.group_id, msg.device_id).await.map_err(db("group device"))?;
+        // At 0 `device` has just vouched for the caller, so a row without
+        // an owner is theirs to take; above 0 only the row's word counts.
+        let row = match row {
+            Some(r) if msg.seq == 0 && row_owner(r.user_id, msg.caller) == RowOwner::Unbound => Some(r),
+            other => callers_row(other, msg.caller)?,
+        };
+        ack_allowed(msg.seq, row.map(|d| d.acked_seq), head.head_seq)?;
+        repo::upsert_ack(&mut *tx, msg.group_id, msg.device_id, msg.caller, msg.seq, now).await.map_err(db("ack"))?;
         let min_acked_seq = repo::min_acked(&mut *tx, msg.group_id).await.map_err(db("min ack"))?;
         tx.commit().await.map_err(db("commit"))?;
         Ok(messages::AckResult { evicted_through_seq: head.evicted_through_seq, min_acked_seq })
@@ -330,6 +419,9 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
         if msg.from_seq < 1 || msg.to_seq < msg.from_seq {
             return Err(AppError::invalid_argument("from_seq is at least 1 and to_seq at least from_seq"));
         }
+        // The requester is woken and answered by its id: it is the
+        // caller's own device, never one the caller names for another.
+        self.callers_device(ctx, &s, msg.caller, msg.group_id, msg.device_id).await?;
         let now = Utc::now();
         let head = repo::get_head(&*self.pool, msg.group_id).await.map_err(db("head"))?;
         let floor = head.as_ref().map_or(0, |h| h.evicted_through_seq);
@@ -407,11 +499,14 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
             .map_err(db("request"))?
             .filter(|r| r.completed_at.is_none())
             .ok_or_else(|| AppError::not_found("history request not found (completed or expired)"))?;
-        self.require_member(ctx, &s, msg.caller, request.group_id).await?;
+        let role = self.require_member(ctx, &s, msg.caller, request.group_id).await?;
         if request.requester_device == msg.device_id {
             return Err(AppError::invalid_argument("a device does not answer its own request"));
         }
-        if !self.holder(request.group_id, msg.device_id).await? {
+        serves_history(role)?;
+        let ack = self.callers_device(ctx, &s, msg.caller, request.group_id, msg.device_id).await?.map(|d| d.acked_seq);
+        let floor = repo::get_head(&*self.pool, request.group_id).await.map_err(db("head"))?.map_or(0, |h| h.evicted_through_seq);
+        if !is_holder(ack, floor) {
             return Err(AppError::permission_denied("the calling device does not hold the group"));
         }
         let now = Utc::now();
@@ -435,11 +530,15 @@ impl<R: RelayRoutes> RelayHandler<R> for Relay {
             .map_err(db("request"))?
             .filter(|r| r.completed_at.is_none())
             .ok_or_else(|| AppError::not_found("history request not found (completed or expired)"))?;
-        // Serving history is reading: any role answers.
-        self.require_member(ctx, &s, msg.caller, request.group_id).await?;
+        // The role is asked again at every push: a claimer made a viewer
+        // since its claim pushes nothing more.
+        serves_history(self.require_member(ctx, &s, msg.caller, request.group_id).await?)?;
         if request.claimed_by != Some(msg.device_id) {
             return Err(AppError::permission_denied("the calling device does not hold the claim"));
         }
+        // The claim is a device's, and the device is the caller's: nobody
+        // pushes under a claim another member's device took.
+        self.callers_device(ctx, &s, msg.caller, request.group_id, msg.device_id).await?;
         validate_history_entries(&request, &msg.entries)?;
         let now = Utc::now();
         let mut tx = self.pool.begin().await.map_err(db("begin"))?;
@@ -544,6 +643,26 @@ mod tests {
         assert!(!is_holder(Some(2), 3));
         assert!(is_holder(Some(3), 3));
         assert!(is_holder(Some(9), 3));
+    }
+
+    #[test]
+    fn a_row_acts_for_the_user_it_carries() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert_eq!(row_owner(Some(a), a), RowOwner::Caller);
+        assert_eq!(row_owner(Some(a), b), RowOwner::Another, "another member's device");
+        assert_eq!(row_owner(None, a), RowOwner::Unbound, "a row from before the column: device is asked");
+        let row = |owner| model::GroupDevice { group_id: Uuid::from_u128(9), device_id: Uuid::from_u128(8), user_id: owner, acked_seq: 3, updated_at: Utc::now() };
+        assert!(callers_row(None, a).unwrap().is_none(), "no row is nobody's to refuse");
+        assert_eq!(callers_row(Some(row(Some(a))), a).unwrap().map(|r| r.acked_seq), Some(3));
+        assert_eq!(callers_row(Some(row(Some(b))), a).unwrap_err().code(), Code::PermissionDenied);
+        assert_eq!(callers_row(Some(row(None)), a).unwrap_err().code(), Code::PermissionDenied, "under the lock an unbound row acts for nobody");
+    }
+
+    #[test]
+    fn history_is_answered_by_a_role_that_may_write() {
+        assert!(serves_history(Role::Admin).is_ok());
+        assert!(serves_history(Role::Member).is_ok());
+        assert_eq!(serves_history(Role::Viewer).unwrap_err().code(), Code::PermissionDenied, "what it pushes would land in the log");
     }
 
     #[test]

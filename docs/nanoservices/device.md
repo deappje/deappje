@@ -15,7 +15,7 @@ Design: `docs/01-deappje/02-device.md`. Code:
 
 ## Messages
 
-- Handles: `RegisterDeviceRequest`, `SetPushTokenRequest`, `ListDevicesRequest`, `RequestGroupKeysRequest`, `ListKeyRequestsRequest`, `FulfilKeyRequestRequest`, `PublishWrappedKeysRequest`, `GetWrappedKeysRequest`, `RemoveDeviceRequest`, `GroupHeadAdvanced`, `MemberRemoved`, `HistoryRequested`, `HistoryReady`, `PurgeGroupKeysRequest`, `PurgeUserDevicesRequest`.
+- Handles: `RegisterDeviceRequest`, `SetPushTokenRequest`, `ListDevicesRequest`, `RequestGroupKeysRequest`, `ListKeyRequestsRequest`, `FulfilKeyRequestRequest`, `PublishWrappedKeysRequest`, `GetWrappedKeysRequest`, `RemoveDeviceRequest`, `GroupHeadAdvanced`, `MemberRemoved`, `HistoryRequested`, `HistoryReady`, `PurgeGroupKeysRequest`, `PurgeUserDevicesRequest`, `CheckDeviceOwnerRequest`.
 - Sends: `CheckMembershipRequest`, `DeviceLeftGroup`.
 
 ## Directive sections that bind

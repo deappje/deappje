@@ -91,7 +91,7 @@ the session token it gets back is what `RegisterDeviceRequest` and every later c
 
 The server never seeds trust. A device holds a group's keys only through fulfilment by a device
 that already holds them; a rotation wraps the new key only for devices that hold the previous
-one (`ListDevicesRequest` for a group lists key holders, nothing else). A device row the server
+one (`ListDevicesRequest` for a group lists key holders whose user is a member, nothing else). A device row the server
 inserted on its own therefore never receives a key: it appears in no list a wrapping client
 reads, and no person approves it. The first device in a group is the creator's, which mints key
 1 and wraps it for itself.
@@ -128,7 +128,11 @@ Kratos sessions authorise API calls and carry no key material. Crates: `hpke`,
 ## Key rotation
 
 On `MemberRemoved`, after deleting the removed user's wrapped keys, `device` pushes a
-`rotate` wake-up to every remaining key-holder device. One of them mints key `n+1`, wraps it for
+`rotate` wake-up to every remaining key-holder device. On `RemoveDeviceRequest` it does the
+same for each group the removed device held a key for (2027-01-01): that device still has
+every key it held, and the one a person removes is often the one they lost. The payload is the
+same (`reason: rotate`, the group), so a client needs nothing new to hear it; whether it
+rotates on it is the core's rule, which so far rotates when a member is gone. One of them mints key `n+1`, wraps it for
 every device listed by `ListDevicesRequest` (holders of key `n`), and calls `PublishWrappedKeysRequest` with the whole
 batch. Two devices racing produce two batches with the same `key_id`; the unique index makes the
 second insert a no-op per row, and since both batches wrap *different* keys under the same id,
@@ -136,25 +140,56 @@ the handler refuses a batch whose `key_id` already has rows from a different `wr
 The loser re-reads and adopts. Old objects stay under old key ids; the keyring on every device
 holds all of them.
 
+The refusal holds while the device that published the generation stands: it is registered and
+its user is a member of the group. A generation whose publisher is gone, or whose user is no
+longer a member, **gives way** (2027-01-01): the next device to publish that key id is
+accepted, and every row of the old generation is deleted in the same transaction, whoever
+wrapped the copy. Without this a member who expected to be removed could publish the next key
+id with one wrap for someone else's device: the removal deleted only the rows wrapped *for* the
+removed user's devices, that row stayed, it named a publisher nobody could adopt from, and
+every rotation after it was refused, so the group went on encrypting under the key the removed
+member holds.
+
+Giving way is bounded twice, because a publisher that no longer stands is also the ordinary
+state of a generation the group lives on: the phone that published it was replaced, or the
+member who rotated has left since.
+
+- **It takes no holder's copy.** The new batch must land a wrap for every device that holds the
+  old generation, is registered and whose user is a member; a batch that leaves one of them out
+  is refused like any second publisher (`adopt it`). An honest rotation wraps for every holder
+  `ListDevices` names, which covers them. Without this bound a member could give a second
+  device of their own every key but the latest and publish the latest again for that device
+  alone: every other device would lose its row, and with it its standing as a holder of that
+  generation, so nobody could rotate past it or hand it to a joiner.
+- **Never key 1.** The first generation has none before it to say who may publish (a rotation
+  is published by a holder of the previous key; a first key by any member's device), so it
+  stays its publisher's whether that device stands or not. It cannot be squatted either: a
+  group's id is the server's, and its creator is its only member when key 1 is published.
+
+What goes is the server's rows. A device that had taken the old generation into its keyring
+still holds that key locally and skips the new wrap under the same id, which is the core's to
+mend (it re-reads its wraps and takes the copy whose wrapper changed, or rotates once more).
+
 ## Messages
 
 | Handles | Response | Behaviour |
 |---|---|---|
 | RegisterDeviceRequest | Device | upsert for the caller |
 | SetPushTokenRequest | Device | |
-| ListDevicesRequest | DeviceList | the devices holding a key for a group, with public keys; caller must be a holder |
+| ListDevicesRequest | DeviceList | the devices holding a key for a group whose user is a member, with public keys; the caller must be a member of the group now and the calling device a holder |
 | RequestGroupKeysRequest | KeyRequest | caller's user must be a member; insert the row with optional `invite_id` and `invite_tag`, relayed opaque; push every holder device |
-| ListKeyRequestsRequest | KeyRequestList | open requests in groups the caller holds a key for, with the requesting device's platform and public key |
-| FulfilKeyRequestRequest | KeyRequest | caller must hold a key for the group, and be `admin` or `member` unless the requesting device is the caller's own; insert the wrapped keys for the requesting device and delete the row in one transaction, push it; the requester sees its keys arrive, which is the fulfilment |
-| PublishWrappedKeysRequest | WrappedKeyList | batch insert, rotation rule above |
+| ListKeyRequestsRequest | KeyRequestList | open requests in the groups the calling device holds a key for and its user is a member of now, with the requesting device's platform and public key |
+| FulfilKeyRequestRequest | KeyRequest | caller must hold a key for the group, be a member of it, and be `admin` or `member` unless the requesting device is the caller's own; every key id handed over is one the fulfilling device holds a copy of (2027-01-01: a row under a key id nobody published would make the fulfiller its publisher); insert the wrapped keys for the requesting device and delete the row in one transaction, push it; the requester sees its keys arrive, which is the fulfilment |
+| PublishWrappedKeysRequest | WrappedKeyList | batch insert, rotation rule above; a generation whose publisher no longer stands gives way |
 | GetWrappedKeysRequest | WrappedKeyList | every wrapped key for the calling device, optionally one group |
 | GroupHeadAdvanced | (void) | silent push to every member device except the writer's |
 | MemberRemoved | (void) | delete the wrapped keys and key requests of the user's devices; send `DeviceLeftGroup` per device of the user; push `rotate` to remaining devices |
 | HistoryRequested | (void) | from `relay`: push `history` wake-up (request id, range) to the listed devices, which `relay` chose as the group's holders (every device whose ack is at or above the eviction floor), the requester excluded |
 | HistoryReady | (void) | from `relay`: push `history_ready` wake-up (request id, `through_seq`, `complete`) to the requester device, which hands it to the core and syncs; a dropped one costs nothing, the core reads its request on every sync |
-| RemoveDeviceRequest | Device | the owner removes one of their devices: delete its `wrapped_key` and `key_request` rows and the device; send `DeviceLeftGroup` per group it held a key for |
+| RemoveDeviceRequest | Device | the owner removes one of their devices: delete its `wrapped_key` and `key_request` rows and the device; send `DeviceLeftGroup` per group it held a key for, and push `rotate` to the remaining holder devices of each |
 | PurgeGroupKeysRequest | PurgeResult | from `group`'s purge pass: delete every `wrapped_key` and `key_request` row of the group; answer `remaining`. Idempotent. |
 | PurgeUserDevicesRequest | PurgeResult | from `group`'s account purge: delete every `device`, `wrapped_key` and `key_request` row of the user's devices; answer `remaining`. Idempotent. |
+| CheckDeviceOwnerRequest | DeviceOwnerCheck | from `relay` (2027-01-01): `{ device_id, user_id }` → `{ owned }`, true when the device is registered and that user registered it; a device id nobody registered, a removed one included, is nobody's. The rule every request of this nanoservice applies to its calling device, answered for the nanoservice that keeps a row per device and group |
 
 | Sends | Response | To |
 |---|---|---|
@@ -194,7 +229,8 @@ What the code settled beyond the text above (`nanoservices/device`, 2026-10-30):
   device with a new key is a new device. A repeat refreshes the platform and `last_seen_at`.
 - **Every request names the calling device**, which must be the caller's; the device, not the
   session, is what holds keys. `ListDevices` and `ListKeyRequests` are answered for a device
-  that holds a key for the group; a non-holder lists nothing.
+  that holds a key for the group; a non-holder lists nothing. (Since 2027-01-01 its user must
+  also be a member now, below.)
 - **Publishing a key**: for `key_id > 1` the publishing device must hold `key_id - 1`, and a wrap
   lands only for a registered device whose user is a member and, for a rotation, that holds the
   previous key; the rest of the batch is dropped and the answer shows what landed, so a client
@@ -228,12 +264,58 @@ What the code settled beyond the text above (`nanoservices/device`, 2026-10-30):
   list the holders to learn it; the pin rule above still applies to what it is handed (the
   client core, 2026-10-30).
 
+What the security review of 2027-01-01 changed:
+
+- **A key generation whose publisher no longer stands gives way** ("Key rotation";
+  `handlers::publisher_allowed` answers `Keep`, `Replace` or the refusal, and never `Replace`
+  for key 1; `publisher_stands` asks `group` about the recorded publisher's user;
+  `replaces_whole` is the bound that no standing holder is left out; and
+  `delete_generation_published_by` is one statement that drops the generation only if its
+  publisher is still the one that was checked, so a generation another device published in
+  between is never the one that goes. It answers whose copies went, and a copy that landed for
+  a device the check had not seen rolls the publish back as `unavailable`).
+- **Key rows are no membership.** `ListDevices`, `ListKeyRequests` and a fulfilment for one's
+  own device were answered on the calling device's `wrapped_key` rows alone. Those rows go with
+  `MemberRemoved`, which `group` sends after its commit and nobody retries, so a removal whose
+  event was lost left the removed member's devices listing every holder's device (id, user,
+  public key) and every joiner's request, for good. All three ask `group` now: `ListDevices`
+  refuses a caller who is not a member and lists only holders whose user is one
+  (`member_holders`, as the wake-ups always did), `ListKeyRequests` leaves out the groups the
+  caller is not in, and `approver_allowed` refuses a non-member whoever's the device is.
+- **Removing a device asks for a rotation.** `RemoveDevice` deleted the rows and told `relay`,
+  and sent no wake-up: only the device that did the removing knew to rotate, and the others
+  went on under keys the removed device holds. It now pushes `rotate` to the remaining holders
+  whose user is a member, per group the device held (`Wakeup::Rotate { group_id, gone }`, where
+  `gone` is the device and, after `MemberRemoved`, the user; it names the event in the effect
+  key and is not sent). With the relay's device check (`02-relay.md`, "Whose a device is") a
+  removed device also gets no row back: an ack of 0 asks this nanoservice, which no longer
+  knows it. **Not done: ending the removed device's Kratos session.** The session is the
+  user's, not the device's; nothing here records which session a device registered under, and
+  `device` has no Kratos adapter (`group` has the one, for `delete_identity`). Revoking it
+  means a session id on the `device` row taken from the validated session at `RegisterDevice`,
+  and a `revoke_session` adapter on the admin API with its simulator and audit. Until then a
+  removed device whose session is still valid (24 hours at most) can register again under a
+  new id, and is a member's device like any other: it pulls ciphertext the rotation has put
+  out of its reach, and can write as its owner.
+- **A fulfilment hands over only keys the fulfilling device holds**
+  (`handlers::hands_over_held_keys`, `permission_denied` for the whole batch otherwise). The
+  core hands over its keyring, every key of which it holds a row for, so nothing honest changes.
+
 ## Tests
 
-- Unit: rotation batch rule (same key id, different wrapper ⇒ refused); wrapped key for a
+- Unit: rotation batch rule (same key id, different wrapper ⇒ refused; unless that wrapper no
+  longer stands ⇒ replaced); a fulfilment naming a key id the fulfiller does not hold ⇒ refused; wrapped key for a
   non-member device refused; `FulfilKeyRequest` from a non-holder refused; `ListDevices` omits a
   registered device with no key. Client core vectors: a request with a tag under the wrong secret
   or the wrong public key is not verified; the right one is.
 - Integration: `MemberRemoved` deletes exactly that user's rows and pushes every other device
-  once; two racing `PublishWrappedKeysRequest`s for the same key id end with one wrapper.
+  once; two racing `PublishWrappedKeysRequest`s for the same key id end with one wrapper; a
+  wrap a member left under the next key id before being removed, or before removing the device
+  that published it, does not refuse the next rotation, and no copy of that generation is left;
+  a generation every device holds, whose publisher was removed, is not given up to a batch that
+  leaves a holder out, and key 1 is given up to nobody;
+  a removed member whose key rows are still there (the event lost) lists no devices and no
+  requests and fulfils nothing, and is not listed among the holders; removing a device pushes
+  `rotate` once to each remaining holder of each group it held, and to nobody for a device that
+  held nothing.
 - `effecttest`: both push adapters, including ack loss.

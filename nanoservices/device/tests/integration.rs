@@ -205,6 +205,14 @@ impl Fx {
         Ok(ids)
     }
 
+    async fn owned(&self, device_id: Uuid, user_id: Uuid) -> bool {
+        self.device
+            .handle_check_device_owner_request(&self.ctx, CheckDeviceOwnerRequest { device_id, user_id }, self.sender())
+            .await
+            .unwrap()
+            .owned
+    }
+
     async fn remove(&self, caller: Uuid, device_id: Uuid) -> Result<messages::Device, AppError> {
         self.device
             .handle_remove_device_request(&self.ctx, RemoveDeviceRequest { caller, device_id }, self.sender())
@@ -288,9 +296,15 @@ async fn devices_belong_to_their_user_and_keep_their_key() {
     assert_eq!(fx.set_push(a, id, None).await.unwrap().push, None);
     assert_eq!(code_of(&fx.set_push(a, Uuid::new_v4(), None).await.unwrap_err()), Code::NotFound);
 
+    // What relay asks before it gives a device a row: whose the device is.
+    assert!(fx.owned(id, a).await);
+    assert!(!fx.owned(id, b).await, "another user's device");
+    assert!(!fx.owned(Uuid::new_v4(), a).await, "a device id nobody registered is nobody's");
+
     let removed = fx.remove(a, id).await.unwrap();
     assert_eq!(removed.id, id);
     assert_eq!(code_of(&fx.remove(a, id).await.unwrap_err()), Code::NotFound);
+    assert!(!fx.owned(id, a).await, "a removed device is nobody's");
     assert!(fx.router.left().is_empty(), "no keys were held");
     fx.finish().await;
 }
@@ -388,6 +402,173 @@ async fn a_key_id_has_one_publisher_and_a_rotation_reaches_previous_holders_only
     assert!(fx.keys_of(b, b2, Some(g)).await.is_empty());
     // b1, a holder of key 2, rotates to 3.
     assert_eq!(fx.publish(b, b1, g, 3, &[a1, b1]).await.unwrap().len(), 2);
+    fx.finish().await;
+}
+
+impl Fx {
+    /// The devices that wrapped the copies of one key id, distinct.
+    async fn wrappers(&self, group_id: Uuid, key_id: i32) -> Vec<Uuid> {
+        sqlx::query_scalar::<_, Uuid>("SELECT DISTINCT wrapped_by_device FROM nano_device.wrapped_key WHERE group_id = $1 AND key_id = $2")
+            .bind(group_id)
+            .bind(key_id)
+            .fetch_all(self.db.superuser())
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_generation_whose_publisher_is_gone_gives_way() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, x, y) = (user(), user(), user(), user());
+    let g = Uuid::new_v4();
+    fx.router.member(a, g, Role::Admin);
+    fx.router.member(b, g, Role::Member);
+    fx.router.member(x, g, Role::Viewer);
+    fx.router.member(y, g, Role::Member);
+    let a1 = fx.device(a, Platform::Ios).await;
+    let b1 = fx.device(b, Platform::Android).await;
+    let x1 = fx.device(x, Platform::Web).await;
+    let y1 = fx.device(y, Platform::Web).await;
+    fx.publish(a, a1, g, 1, &[a1, b1, x1, y1]).await.unwrap();
+
+    // x, about to be removed, leaves one wrap under the next key id, for a
+    // device that is not its own; the removal drops x's own rows and that
+    // one stays, naming x1 as the publisher of key 2.
+    assert_eq!(fx.publish(x, x1, g, 2, &[b1]).await.unwrap(), vec![b1]);
+    assert_eq!(code_of(&fx.publish(a, a1, g, 2, &[a1, b1]).await.unwrap_err()), Code::FailedPrecondition, "while x is a member its generation stands");
+    fx.router.not_member(x, g);
+    fx.member_removed(g, x).await;
+    assert_eq!(fx.wrappers(g, 2).await, vec![x1], "the squatted row outlives the removal");
+
+    // The rotation the removal asks for is not refused for it: the stale
+    // generation is dropped whole and a1's is the generation.
+    let mut landed = fx.publish(a, a1, g, 2, &[a1, b1, y1]).await.unwrap();
+    landed.sort();
+    let mut expected = vec![a1, b1, y1];
+    expected.sort();
+    assert_eq!(landed, expected);
+    assert_eq!(fx.wrappers(g, 2).await, vec![a1], "no copy of x's generation is left");
+    let b_keys = fx.keys_full(b, b1, Some(g)).await;
+    assert_eq!(b_keys.iter().map(|k| (k.key_id, k.wrapped_by_device)).collect::<Vec<_>>(), vec![(1, a1), (2, a1)]);
+    assert_eq!(code_of(&fx.publish(b, b1, g, 2, &[a1, b1]).await.unwrap_err()), Code::FailedPrecondition, "a1 stands, so its generation does");
+
+    // The same for a publisher whose device is gone while its user stays:
+    // y1 publishes key 3 for one device and is removed by its owner.
+    assert_eq!(fx.publish(y, y1, g, 3, &[b1]).await.unwrap(), vec![b1]);
+    fx.remove(y, y1).await.unwrap();
+    assert_eq!(fx.wrappers(g, 3).await, vec![y1]);
+    assert_eq!(fx.publish(b, b1, g, 3, &[a1, b1]).await.unwrap().len(), 2);
+    assert_eq!(fx.wrappers(g, 3).await, vec![b1]);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn giving_way_takes_no_holders_copy() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, c, d) = (user(), user(), user(), user());
+    let g = Uuid::new_v4();
+    for (u, role) in [(a, Role::Admin), (b, Role::Member), (c, Role::Viewer), (d, Role::Member)] {
+        fx.router.member(u, g, role);
+    }
+    let a1 = fx.device(a, Platform::Ios).await;
+    let b1 = fx.device(b, Platform::Android).await;
+    let c1 = fx.device(c, Platform::Android).await;
+    fx.publish(a, a1, g, 1, &[a1, b1, c1]).await.unwrap();
+    fx.publish(a, a1, g, 2, &[a1, b1, c1]).await.unwrap();
+
+    // The usual state of a group that has lived a while: the phone that
+    // published its keys was replaced. Both generations are the group's,
+    // held by every device, and their publisher no longer stands.
+    fx.remove(a, a1).await.unwrap();
+    assert_eq!(fx.wrappers(g, 2).await, vec![a1]);
+
+    // c gives a second device of its own key 1 only, so that device holds
+    // the generation before 2 and not 2: what a rotating device looks like.
+    let c2 = fx.device(c, Platform::Web).await;
+    let own = fx.request_keys(c, c2, g).await.unwrap();
+    fx.fulfil(c, c1, own.id, &[1]).await.unwrap();
+
+    // It does not take generation 2 from the devices that hold it: a batch
+    // that leaves one of them out is refused like any second publisher.
+    assert_eq!(code_of(&fx.publish(c, c2, g, 2, &[c2]).await.unwrap_err()), Code::FailedPrecondition, "b1 and c1 would lose their copy");
+    assert_eq!(code_of(&fx.publish(c, c2, g, 2, &[c2, c1]).await.unwrap_err()), Code::FailedPrecondition, "b1 would");
+    assert_eq!(fx.key_rows(g, 2).await, 2, "generation 2 is where it was");
+    assert_eq!(fx.wrappers(g, 2).await, vec![a1]);
+    assert_eq!(fx.keys_of(b, b1, Some(g)).await, vec![(g, 1), (g, 2)]);
+
+    // Nor does key 1 ever give way: nothing before it says who may publish.
+    let d1 = fx.device(d, Platform::Web).await; // a member's device nobody approved
+    assert_eq!(code_of(&fx.publish(d, d1, g, 1, &[d1]).await.unwrap_err()), Code::FailedPrecondition);
+    assert_eq!(code_of(&fx.publish(d, d1, g, 1, &[d1, b1, c1, c2]).await.unwrap_err()), Code::FailedPrecondition, "not even for everyone");
+    assert_eq!(fx.wrappers(g, 1).await.len(), 2, "a1's copies and the one c1 handed c2");
+    assert_eq!(code_of(&fx.list_devices(d, d1, g).await.unwrap_err()), Code::PermissionDenied, "d1 made itself no holder");
+
+    // The rotation that is due still goes: b1, a holder of 2, publishes 3.
+    assert_eq!(fx.publish(b, b1, g, 3, &[b1, c1]).await.unwrap().len(), 2);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_fulfilment_hands_over_only_keys_the_fulfiller_holds() {
+    let Some(fx) = fx().await else { return };
+    let (a, b) = (user(), user());
+    let g = Uuid::new_v4();
+    fx.router.member(a, g, Role::Admin);
+    fx.router.member(b, g, Role::Member);
+    let a1 = fx.device(a, Platform::Ios).await;
+    let b1 = fx.device(b, Platform::Android).await;
+    let b2 = fx.device(b, Platform::Web).await;
+    fx.publish(a, a1, g, 1, &[a1, b1]).await.unwrap();
+
+    // b1 holds key 1 only. Handing its own second device a "key 2" would
+    // put a row under a key id nobody published, with b1 as its publisher.
+    let req = fx.request_keys(b, b2, g).await.unwrap();
+    assert_eq!(code_of(&fx.fulfil(b, b1, req.id, &[1, 2]).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(code_of(&fx.fulfil(b, b1, req.id, &[2]).await.unwrap_err()), Code::PermissionDenied);
+    assert_eq!(fx.key_rows(g, 2).await, 0, "nothing landed under the next key id");
+    assert!(fx.keys_of(b, b2, Some(g)).await.is_empty(), "nor was the batch taken in part");
+    assert_eq!(fx.list_requests(a, a1).await.len(), 1, "the request is still open");
+    fx.publish(a, a1, g, 2, &[a1, b1]).await.unwrap();
+    fx.fulfil(b, b1, req.id, &[1, 2]).await.unwrap();
+    assert_eq!(fx.keys_of(b, b2, Some(g)).await, vec![(g, 1), (g, 2)]);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn key_rows_without_a_membership_list_nothing() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, c, d) = (user(), user(), user(), user());
+    let g = Uuid::new_v4();
+    for (u, role) in [(a, Role::Admin), (b, Role::Member), (c, Role::Member), (d, Role::Member)] {
+        fx.router.member(u, g, role);
+    }
+    let a1 = fx.device(a, Platform::Ios).await;
+    let b1 = fx.device(b, Platform::Android).await;
+    let c1 = fx.device(c, Platform::Android).await;
+    let c2 = fx.device(c, Platform::Web).await;
+    let d1 = fx.device(d, Platform::Web).await;
+    fx.publish(a, a1, g, 1, &[a1, b1, c1]).await.unwrap();
+    let own = fx.request_keys(c, c2, g).await.unwrap();
+
+    // c is removed and the event that would drop its key rows never
+    // arrives (the process died between group's commit and the send): c1
+    // still has its row, and that row is all the old handlers asked for.
+    fx.router.not_member(c, g);
+    assert_eq!(fx.keys_of(c, c1, Some(g)).await, vec![(g, 1)], "the rows are still there");
+    let joiner = fx.request_keys(d, d1, g).await.unwrap();
+
+    assert_eq!(code_of(&fx.list_devices(c, c1, g).await.unwrap_err()), Code::PermissionDenied, "no holder list for a removed member");
+    assert!(fx.list_requests(c, c1).await.is_empty(), "nor the joiners' devices and invite tags");
+    assert_eq!(code_of(&fx.fulfil(c, c1, own.id, &[1]).await.unwrap_err()), Code::PermissionDenied, "nor keys for a device of its own");
+    assert!(fx.keys_of(c, c2, Some(g)).await.is_empty());
+
+    // The members are answered as before, without the removed member's
+    // device among the holders to wrap the next key for.
+    let mut holders = vec![a1, b1];
+    holders.sort();
+    assert_eq!(fx.list_devices(a, a1, g).await.unwrap(), holders, "c1 holds a row and is not listed");
+    assert_eq!(fx.list_requests(a, a1).await.iter().map(|r| r.id).collect::<Vec<_>>(), vec![own.id, joiner.id]);
     fx.finish().await;
 }
 
@@ -545,5 +726,41 @@ async fn removing_a_device_tells_relay_per_group_it_held() {
     fx.remove(a, a2).await.unwrap();
     assert_eq!(fx.router.left().iter().map(|l| (l.group_id, l.device_id)).collect::<Vec<_>>(), vec![(g, a2)]);
     assert_eq!(fx.list_devices(a, a1, g).await.unwrap(), vec![a1]);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn removing_a_device_asks_the_remaining_holders_to_rotate() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, c) = (user(), user(), user());
+    let (g, h) = (Uuid::new_v4(), Uuid::new_v4());
+    for grp in [g, h] {
+        fx.router.member(a, grp, Role::Admin);
+        fx.router.member(b, grp, Role::Member);
+        fx.router.member(c, grp, Role::Member);
+    }
+    let a1 = fx.device(a, Platform::Ios).await;
+    let lost = fx.device(a, Platform::Android).await; // the phone that was left on a train
+    let b1 = fx.device(b, Platform::Android).await;
+    let c1 = fx.device(c, Platform::Web).await;
+    fx.publish(a, a1, g, 1, &[a1, lost, b1, c1]).await.unwrap();
+    fx.publish(a, a1, h, 1, &[a1, b1]).await.unwrap(); // the lost phone never held h
+    fx.router.not_member(c, g); // c's rows are still here; c is no holder to wake
+
+    fx.remove(a, lost).await.unwrap();
+    let rotate = |device: Uuid| -> Vec<String> {
+        fx.sim.pushes_to(&device.to_string()).into_iter().filter(|p| p.data["reason"] == reason::ROTATE).map(|p| p.data["group_id"].clone()).collect()
+    };
+    assert_eq!(rotate(a1), vec![g.to_string()], "the owner's other device, for the group the lost one held");
+    assert_eq!(rotate(b1), vec![g.to_string()], "and every other member's holder device");
+    assert!(rotate(lost).is_empty(), "the device that went is told nothing");
+    assert!(rotate(c1).is_empty(), "nor a holder whose user is no longer a member");
+    assert_eq!(fx.router.left().iter().map(|l| (l.group_id, l.device_id)).collect::<Vec<_>>(), vec![(g, lost)]);
+
+    // A device that held nothing asks nobody for anything.
+    let spare = fx.device(a, Platform::Web).await;
+    let before = fx.sim.pushes().len();
+    fx.remove(a, spare).await.unwrap();
+    assert_eq!(fx.sim.pushes().len(), before);
     fx.finish().await;
 }

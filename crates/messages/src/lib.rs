@@ -500,6 +500,25 @@ pub struct HistoryReady {
     pub complete: bool,
 }
 
+/// `CheckDeviceOwnerRequest` — answered with `DeviceOwnerCheck`: whether
+/// `device_id` is a device `user_id` registered. `relay` asks it before it
+/// gives a device a row in a group (an ack of 0) and for a row that
+/// predates its owner column; `device` is the one that knows who
+/// registered which device id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckDeviceOwnerRequest {
+    pub device_id: Uuid,
+    pub user_id: Uuid,
+}
+
+/// The answer to `CheckDeviceOwnerRequest`: `owned` when the device is
+/// registered and its user is the one asked about; false for another
+/// user's device and for a device id nobody registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceOwnerCheck {
+    pub owned: bool,
+}
+
 /// `DeviceLeftGroup` — a void fan-out event from `device` to `relay`: the
 /// device lost its keys for the group (member removed, device removed,
 /// account purged), so `relay` stops waiting for its ack.

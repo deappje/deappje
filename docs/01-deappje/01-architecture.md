@@ -19,9 +19,10 @@ deletion.
   role, joined), `invite` (group, code, creator, expiry, max uses, uses, revoked). Directive §2.
 - **Invariants**: a user is in a group at most once; a member of a subgroup is a member of its
   parent (checked on accept and on `AddMemberRequest`, cascaded on leave/remove); only an admin removes members, sets roles
-  or revokes invites; the creator is the first admin. Roles are `admin`, `member`, `viewer`; a
-  viewer holds keys and reads, and the server refuses its pushes to the log and its approval of
-  another user's device (a file is inert without an object, so uploads are not role-checked). `MembershipCheck` carries the role,
+  or revokes invites (removing a member revokes the group's invites, so an old link does not undo it; 2027-01-01); the creator is the first admin. Roles are `admin`, `member`, `viewer`; a
+  viewer holds keys and reads, and the server refuses its pushes to the log, its answers to
+  history requests (2027-01-01: a history push lands in the log) and its approval of another
+  user's device, and `storage` gives it no upload URL (2027-01-01: a file's key is derived from an object's id, so an upload is a write). `MembershipCheck` carries the role,
   so each of those is one comparison in the handler that cares.
 - **Processing object `group_purge`** (prefix `gpr`): created by `DeleteGroupRequest`, one per
   group being deleted. Its pass drives `relay`, `storage` and `device` to hold nothing of the
@@ -80,7 +81,8 @@ for another device and hands it back.
   and `MemberRemoved` (from `group`), each turned into pushes; `PurgeUserDevicesRequest` from `group`'s account purge; `RemoveDeviceRequest`
   so a user can drop a dead device, which otherwise stays a candidate for history requests.
 - **Sends**: `CheckMembershipRequest`; `DeviceLeftGroup` to `relay` whenever a device loses its
-  keys for a group (member removed, device removed, account purged).
+  keys for a group (member removed, device removed, account purged). It answers `relay`'s
+  `CheckDeviceOwnerRequest`: whether a device is one a given user registered (2027-01-01).
 - **API**: `DeviceService`.
 
 ### `relay`
@@ -92,7 +94,7 @@ server keeps a row, tombstones included, until every device has acked it, 672 ho
 - **Tables**: `object` (id, group, value, seq, `deleted`; the type, schema
   version and key id are a plaintext header inside the value, the parent and any file
   references are inside its ciphertext), `group_head` (group, head seq, `evicted_through_seq`): the
-  counter row; `group_device` (group, device, `acked_seq`); `history_request`. Directive §2, §7
+  counter row; `group_device` (group, device, the user who registered it, `acked_seq`); `history_request`. Directive §2, §7
   (serialize on a counter row under `FOR UPDATE`).
 - **Push**: one transaction per batch: lock `group_head`; refuse the batch as `behind_floor`
   when the device is not a holder, whatever the batch holds: no `group_device` row, or an ack
@@ -327,6 +329,7 @@ browser is a bug in a shell.
 | HistoryRequested | (void) | relay | device |
 | HistoryReady | (void) | relay | device |
 | DeviceLeftGroup | (void) | device | relay |
+| CheckDeviceOwnerRequest | DeviceOwnerCheck | relay | device |
 | PushObjectsRequest | PushResult | api | relay |
 | PullChangesRequest | ChangeSet | api | relay |
 | AckSeqRequest | AckResult | api | relay |
@@ -340,7 +343,7 @@ browser is a bug in a shell.
 | PresignDownloadRequest | DownloadGrant | api | storage |
 
 Every cross-nanoservice message binds Directive §7. The only derived state that crosses is a
-boolean, a role or an id (`MembershipCheck`, `DeviceLeftGroup`); no nanoservice re-derives another's rule.
+boolean, a role or an id (`MembershipCheck`, `DeviceOwnerCheck`, `DeviceLeftGroup`); no nanoservice re-derives another's rule.
 
 ## What is deliberately not on the server
 
