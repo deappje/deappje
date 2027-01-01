@@ -20,6 +20,8 @@ spec:
         app: dbmate
     spec:
       restartPolicy: Never
+      # The migrations talk to Postgres and to nothing of the cluster's.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -51,6 +53,9 @@ spec:
               value: public.schema_migrations
           securityContext:
             allowPrivilegeEscalation: false
+            # Nothing in this container writes to its own filesystem, so
+            # code that gets to run in it cannot leave a file behind.
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           # The CPU limit fits the free tier's quota beside the running

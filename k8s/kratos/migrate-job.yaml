@@ -15,6 +15,8 @@ spec:
         app: kratos-migrate
     spec:
       restartPolicy: Never
+      # The migration talks to Postgres and to nothing of the cluster's.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -40,6 +42,9 @@ spec:
               value: postgres://$(PGUSER):$(PGPASSWORD)@app-postgres-rw:5432/kratos?sslmode=require
           securityContext:
             allowPrivilegeEscalation: false
+            # Nothing in this container writes to its own filesystem, so
+            # code that gets to run in it cannot leave a file behind.
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           # The CPU limit fits the free tier's quota beside the running

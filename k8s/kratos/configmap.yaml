@@ -69,6 +69,11 @@ data:
           passwordless_enabled: false
         passkey:
           enabled: false
+        # On by default in Kratos: the settings flow's own form, through
+        # which a signed-in person could rewrite the email trait. The email
+        # is the verified one Basable's id token carried, and nothing else.
+        profile:
+          enabled: false
         oidc:
           # The provider list is SELFSERVICE_METHODS_OIDC_CONFIG_PROVIDERS in
           # k8s/kratos/deployment.yaml (its secret comes from a Secret). To
@@ -82,6 +87,14 @@ data:
     session:
       lifespan: 24h
       cookie:
+        # The __Host- prefix makes a browser accept this cookie only from
+        # this exact host, over https, with no Domain: every project on the
+        # platform is a sibling under basable.live (or basable.dev), and
+        # without the prefix a page of another project could set a cookie
+        # of this name for the whole domain and so sign a visitor in here
+        # as someone else. Kratos already sets it Secure, at path /, with
+        # no Domain, which is what the prefix demands.
+        name: __Host-deappje_session
         same_site: Lax
     # Nothing sends mail (no code, no recovery, no verification); Kratos's
     # configuration wants a courier all the same, so this is a dead end.

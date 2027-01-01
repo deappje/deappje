@@ -27,7 +27,7 @@ spec:
         # The same for the config's own text: the SHA-256 of
         # k8s/kratos/configmap.yaml. //:kratos_restarts_on_config_change
         # fails, naming the value, when the file changed and this did not.
-        deappje.nl/kratos-config-sha256: "732618a6844cd6bb29c0eb82bca387de3c91db9e186ce900b72d39e9b4aef7b8"
+        deappje.nl/kratos-config-sha256: "708bbdb68664ffb5f311245c5e70b29aacff36edfbbd4f89508d409e95a50338"
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -113,6 +113,9 @@ spec:
             initialDelaySeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
+            # Nothing in this container writes to its own filesystem, so
+            # code that gets to run in it cannot leave a file behind.
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           # The CPU limit fits the free tier's quota beside the app and

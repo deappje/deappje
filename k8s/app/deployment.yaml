@@ -126,6 +126,9 @@ spec:
             periodSeconds: 10
           securityContext:
             allowPrivilegeEscalation: false
+            # Nothing in this container writes to its own filesystem, so
+            # code that gets to run in it cannot leave a file behind.
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           # CPU limits are sized to the free tier's namespace quota: the
