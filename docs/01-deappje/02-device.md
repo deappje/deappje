@@ -91,7 +91,7 @@ the session token it gets back is what `RegisterDeviceRequest` and every later c
 
 The server never seeds trust. A device holds a group's keys only through fulfilment by a device
 that already holds them; a rotation wraps the new key only for devices that hold the previous
-one (`ListDevicesRequest` for a group lists key holders, nothing else). A device row the server
+one (`ListDevicesRequest` for a group lists key holders whose user is a member, nothing else). A device row the server
 inserted on its own therefore never receives a key: it appears in no list a wrapping client
 reads, and no person approves it. The first device in a group is the creator's, which mints key
 1 and wraps it for itself.
@@ -156,10 +156,10 @@ publishes under its id again, which only a device that lacks it would do.
 |---|---|---|
 | RegisterDeviceRequest | Device | upsert for the caller |
 | SetPushTokenRequest | Device | |
-| ListDevicesRequest | DeviceList | the devices holding a key for a group, with public keys; caller must be a holder |
+| ListDevicesRequest | DeviceList | the devices holding a key for a group whose user is a member, with public keys; the caller must be a member of the group now and the calling device a holder |
 | RequestGroupKeysRequest | KeyRequest | caller's user must be a member; insert the row with optional `invite_id` and `invite_tag`, relayed opaque; push every holder device |
-| ListKeyRequestsRequest | KeyRequestList | open requests in groups the caller holds a key for, with the requesting device's platform and public key |
-| FulfilKeyRequestRequest | KeyRequest | caller must hold a key for the group, and be `admin` or `member` unless the requesting device is the caller's own; every key id handed over is one the fulfilling device holds a copy of (2027-01-01: a row under a key id nobody published would make the fulfiller its publisher); insert the wrapped keys for the requesting device and delete the row in one transaction, push it; the requester sees its keys arrive, which is the fulfilment |
+| ListKeyRequestsRequest | KeyRequestList | open requests in the groups the calling device holds a key for and its user is a member of now, with the requesting device's platform and public key |
+| FulfilKeyRequestRequest | KeyRequest | caller must hold a key for the group, be a member of it, and be `admin` or `member` unless the requesting device is the caller's own; every key id handed over is one the fulfilling device holds a copy of (2027-01-01: a row under a key id nobody published would make the fulfiller its publisher); insert the wrapped keys for the requesting device and delete the row in one transaction, push it; the requester sees its keys arrive, which is the fulfilment |
 | PublishWrappedKeysRequest | WrappedKeyList | batch insert, rotation rule above; a generation whose publisher no longer stands gives way |
 | GetWrappedKeysRequest | WrappedKeyList | every wrapped key for the calling device, optionally one group |
 | GroupHeadAdvanced | (void) | silent push to every member device except the writer's |
@@ -209,7 +209,8 @@ What the code settled beyond the text above (`nanoservices/device`, 2026-10-30):
   device with a new key is a new device. A repeat refreshes the platform and `last_seen_at`.
 - **Every request names the calling device**, which must be the caller's; the device, not the
   session, is what holds keys. `ListDevices` and `ListKeyRequests` are answered for a device
-  that holds a key for the group; a non-holder lists nothing.
+  that holds a key for the group; a non-holder lists nothing. (Since 2027-01-01 its user must
+  also be a member now, below.)
 - **Publishing a key**: for `key_id > 1` the publishing device must hold `key_id - 1`, and a wrap
   lands only for a registered device whose user is a member and, for a rotation, that holds the
   previous key; the rest of the batch is dropped and the answer shows what landed, so a client
@@ -250,6 +251,14 @@ What the security review of 2027-01-01 changed:
   asks `group` about the recorded publisher's user, and `delete_generation_published_by` is one
   statement that drops the generation only if its publisher is still the one that was checked,
   so a generation another device published in between is never the one that goes).
+- **Key rows are no membership.** `ListDevices`, `ListKeyRequests` and a fulfilment for one's
+  own device were answered on the calling device's `wrapped_key` rows alone. Those rows go with
+  `MemberRemoved`, which `group` sends after its commit and nobody retries, so a removal whose
+  event was lost left the removed member's devices listing every holder's device (id, user,
+  public key) and every joiner's request, for good. All three ask `group` now: `ListDevices`
+  refuses a caller who is not a member and lists only holders whose user is one
+  (`member_holders`, as the wake-ups always did), `ListKeyRequests` leaves out the groups the
+  caller is not in, and `approver_allowed` refuses a non-member whoever's the device is.
 - **A fulfilment hands over only keys the fulfilling device holds**
   (`handlers::hands_over_held_keys`, `permission_denied` for the whole batch otherwise). The
   core hands over its keyring, every key of which it holds a row for, so nothing honest changes.
@@ -264,5 +273,7 @@ What the security review of 2027-01-01 changed:
 - Integration: `MemberRemoved` deletes exactly that user's rows and pushes every other device
   once; two racing `PublishWrappedKeysRequest`s for the same key id end with one wrapper; a
   wrap a member left under the next key id before being removed, or before removing the device
-  that published it, does not refuse the next rotation, and no copy of that generation is left.
+  that published it, does not refuse the next rotation, and no copy of that generation is left;
+  a removed member whose key rows are still there (the event lost) lists no devices and no
+  requests and fulfils nothing, and is not listed among the holders.
 - `effecttest`: both push adapters, including ack loss.

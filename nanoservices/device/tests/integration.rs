@@ -490,6 +490,43 @@ async fn a_fulfilment_hands_over_only_keys_the_fulfiller_holds() {
 }
 
 #[tokio::test]
+async fn key_rows_without_a_membership_list_nothing() {
+    let Some(fx) = fx().await else { return };
+    let (a, b, c, d) = (user(), user(), user(), user());
+    let g = Uuid::new_v4();
+    for (u, role) in [(a, Role::Admin), (b, Role::Member), (c, Role::Member), (d, Role::Member)] {
+        fx.router.member(u, g, role);
+    }
+    let a1 = fx.device(a, Platform::Ios).await;
+    let b1 = fx.device(b, Platform::Android).await;
+    let c1 = fx.device(c, Platform::Android).await;
+    let c2 = fx.device(c, Platform::Web).await;
+    let d1 = fx.device(d, Platform::Web).await;
+    fx.publish(a, a1, g, 1, &[a1, b1, c1]).await.unwrap();
+    let own = fx.request_keys(c, c2, g).await.unwrap();
+
+    // c is removed and the event that would drop its key rows never
+    // arrives (the process died between group's commit and the send): c1
+    // still has its row, and that row is all the old handlers asked for.
+    fx.router.not_member(c, g);
+    assert_eq!(fx.keys_of(c, c1, Some(g)).await, vec![(g, 1)], "the rows are still there");
+    let joiner = fx.request_keys(d, d1, g).await.unwrap();
+
+    assert_eq!(code_of(&fx.list_devices(c, c1, g).await.unwrap_err()), Code::PermissionDenied, "no holder list for a removed member");
+    assert!(fx.list_requests(c, c1).await.is_empty(), "nor the joiners' devices and invite tags");
+    assert_eq!(code_of(&fx.fulfil(c, c1, own.id, &[1]).await.unwrap_err()), Code::PermissionDenied, "nor keys for a device of its own");
+    assert!(fx.keys_of(c, c2, Some(g)).await.is_empty());
+
+    // The members are answered as before, without the removed member's
+    // device among the holders to wrap the next key for.
+    let mut holders = vec![a1, b1];
+    holders.sort();
+    assert_eq!(fx.list_devices(a, a1, g).await.unwrap(), holders, "c1 holds a row and is not listed");
+    assert_eq!(fx.list_requests(a, a1).await.iter().map(|r| r.id).collect::<Vec<_>>(), vec![own.id, joiner.id]);
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn a_removed_member_loses_every_key_and_the_rest_rotate() {
     let Some(fx) = fx().await else { return };
     let (a, b) = (user(), user());

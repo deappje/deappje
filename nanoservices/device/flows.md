@@ -22,9 +22,9 @@ sequenceDiagram
     J->>S: GetWrappedKeys
 ```
 
-Who may fulfil: a device that holds a key for the group, whose user is an
-admin or member, or the requesting device's own user whatever their role
-(`approver_allowed`). A viewer approves nothing but its own devices. What
+Who may fulfil: a device that holds a key for the group and whose user is
+a member of it now: an admin or member, or the requesting device's own
+user whatever their role (`approver_allowed`). A viewer approves nothing but its own devices. What
 it hands over is keys it holds itself (`hands_over_held_keys`): a key id
 it has no copy of refuses the batch. The
 server verifies no tag and no fingerprint: that is the person's tap on the
@@ -100,3 +100,4 @@ the client polls heads on foreground anyway.
 | 11 | A second `MemberRemoved` for the same user | `handle_member_removed` | Nothing to delete; relay is told again, the holders asked to rotate again, all idempotent |
 | 12 | A key id whose only rows were left by a member since removed, or by a device since removed | same | The stale generation is deleted and the batch accepted: a publisher that is gone blocks nobody |
 | 13 | A fulfilment with a key id the fulfilling device holds no copy of | `handle_fulfil_key_request_request` | `PermissionDenied` for the whole batch; nothing lands, the request stays open |
+| 14 | A removed member whose key rows are still there (`MemberRemoved` lost) | `handle_list_devices_request`, `handle_list_key_requests_request`, `approver_allowed` | `PermissionDenied` on the holder list, an empty request list, no fulfilment even for its own device; members do not see its devices among the holders |

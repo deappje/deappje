@@ -128,16 +128,17 @@ pub(crate) fn hands_over_held_keys(key_ids: &[i32], held: &[i32]) -> Result<(), 
     }
 }
 
-/// Who may approve a key request: the requesting device's own user, or an
-/// admin or member of the group; a viewer approves nothing but its own.
+/// Who may approve a key request: a member of the group, for a device of
+/// their own whatever their role, and as an admin or member for anyone
+/// else's; a viewer approves nothing but its own. Nobody who is not a
+/// member approves anything, their own device included: the key rows a
+/// removed member's devices still have are no standing in the group.
 pub(crate) fn approver_allowed(own_device: bool, role: Option<Role>) -> Result<(), AppError> {
-    if own_device {
-        return Ok(());
-    }
     match role {
+        None => Err(AppError::permission_denied("not a member of this group")),
+        Some(_) if own_device => Ok(()),
         Some(r) if r.can_write() => Ok(()),
         Some(_) => Err(AppError::permission_denied("a viewer does not approve another user's device")),
-        None => Err(AppError::permission_denied("not a member of this group")),
     }
 }
 
@@ -265,10 +266,15 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
         device_msg(&updated)
     }
 
-    async fn handle_list_devices_request(&self, _ctx: &Ctx, msg: messages::ListDevicesRequest, _s: DeviceSender<'_, R>) -> Result<messages::DeviceList, AppError> {
+    async fn handle_list_devices_request(&self, ctx: &Ctx, msg: messages::ListDevicesRequest, s: DeviceSender<'_, R>) -> Result<messages::DeviceList, AppError> {
         self.own_device(msg.device_id, msg.caller).await?;
+        // Membership as `group` holds it now, not the key rows alone: those
+        // go with `MemberRemoved`, an event, and an event can be lost. The
+        // same for who is listed: a holder whose user is no longer a member
+        // is not a device to wrap the next key for.
+        self.require_member(ctx, &s, msg.caller, msg.group_id).await?;
         self.require_holder(msg.group_id, msg.device_id).await?;
-        let holders = repo::holder_devices(&*self.pool, msg.group_id).await.map_err(db("holders"))?;
+        let holders = self.member_holders(ctx, &s, msg.group_id, &[]).await?;
         Ok(messages::DeviceList {
             group_id: msg.group_id,
             devices: holders.iter().map(device_info).collect::<Result<_, _>>()?,
@@ -309,12 +315,28 @@ impl<R: DeviceRoutes> DeviceHandler<R> for Device {
         key_request_msg(&row, &device)
     }
 
-    async fn handle_list_key_requests_request(&self, _ctx: &Ctx, msg: messages::ListKeyRequestsRequest, _s: DeviceSender<'_, R>) -> Result<messages::KeyRequestList, AppError> {
+    async fn handle_list_key_requests_request(&self, ctx: &Ctx, msg: messages::ListKeyRequestsRequest, s: DeviceSender<'_, R>) -> Result<messages::KeyRequestList, AppError> {
         self.own_device(msg.device_id, msg.caller).await?;
         let open = repo::requests_for_holder(&*self.pool, msg.device_id).await.map_err(db("requests"))?;
-        Ok(messages::KeyRequestList {
-            requests: open.iter().map(|o| key_request_msg(&o.request, &o.device)).collect::<Result<_, _>>()?,
-        })
+        // The groups the device holds a key for, narrowed to those its user
+        // is a member of now (one question per group): a removed member's
+        // leftover key rows show it no joiner's device or invite tag.
+        let mut member_of: HashMap<Uuid, bool> = HashMap::new();
+        let mut requests = Vec::new();
+        for o in &open {
+            let member = match member_of.get(&o.request.group_id) {
+                Some(m) => *m,
+                None => {
+                    let m = self.role(ctx, &s, msg.caller, o.request.group_id).await?.is_some();
+                    member_of.insert(o.request.group_id, m);
+                    m
+                }
+            };
+            if member {
+                requests.push(key_request_msg(&o.request, &o.device)?);
+            }
+        }
+        Ok(messages::KeyRequestList { requests })
     }
 
     async fn handle_fulfil_key_request_request(&self, ctx: &Ctx, msg: messages::FulfilKeyRequestRequest, s: DeviceSender<'_, R>) -> Result<messages::KeyRequest, AppError> {
@@ -582,8 +604,9 @@ mod tests {
     }
 
     #[test]
-    fn approval_needs_a_writer_unless_the_device_is_ones_own() {
-        assert!(approver_allowed(true, None).is_ok(), "one's own device, membership aside");
+    fn approval_needs_a_member_and_a_writer_unless_the_device_is_ones_own() {
+        assert!(approver_allowed(true, Some(Role::Viewer)).is_ok(), "one's own device, whatever the role");
+        assert_eq!(approver_allowed(true, None).unwrap_err().code(), Code::PermissionDenied, "but not without a membership");
         assert!(approver_allowed(false, Some(Role::Admin)).is_ok());
         assert!(approver_allowed(false, Some(Role::Member)).is_ok());
         assert_eq!(approver_allowed(false, Some(Role::Viewer)).unwrap_err().code(), Code::PermissionDenied);
